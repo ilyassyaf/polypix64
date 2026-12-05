@@ -29,7 +29,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "0.65.0",
+    version = "0.70.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {

@@ -1,6 +1,6 @@
 [package]
 name = "polypix64"
-version = "0.64.0"
+version = "0.64.1"
 edition = "2021"
 description = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge & Studio"
 

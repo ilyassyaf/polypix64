@@ -1,13 +1,13 @@
 # PolyPix64
 
-> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 17-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI backend.
+> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 19-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI backend.
 
-[![Release v0.80.0](https://img.shields.io/badge/release-v0.80.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x86__64-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v0.80.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.9 MB portable binary with the entire web Studio embedded (`rust-embed`). No Python runtime required unless you use Managed ComfyUI mode.
+**[Download `polypix64-v1.0.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~13.1 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
 
 ![PolyPix64 Studio — PolyPix 64 Dark Cartridge Theme](docs/screenshots/studio-dark.png)
 
@@ -51,15 +51,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU** via **ComfyUI + Z
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v0.80.0-windows-x86_64.exe` from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.0.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v0.80.0-windows-x86_64.exe serve
+.\polypix64-v1.0.0-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v0.80.0-windows-x86_64.exe serve --mock
+.\polypix64-v1.0.0-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source
@@ -156,7 +156,7 @@ Cargo.toml      Rust crate manifest
 - [x] **Animation Tags & Frame Durations**: Named clip tags (`idle`, `walk`, `attack`) with per-frame timings exported to Aseprite `.ase` tags, Godot `SpriteFrames` (`.tres`), Phaser JSON, and Unity slices.
 - [x] **Auto-Tile Sets (16-tile / 47-tile Blob)**: Generate full connected terrain tilesets from a single prompt.
 
-### `v1.0.0` — Cross-Platform CI & Packaging
+### `v1.0.0` — Shipped (Cross-Platform CI & Packaging)
 - [x] **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.
 - [x] **Single-File Project Format (`.pp64`) & Batch CLI**: Portable project archives with embedded palette/layers/history and batch folder pixelation (`polypix64 pixelate ./raw/*.png --out-dir ./out`).
 

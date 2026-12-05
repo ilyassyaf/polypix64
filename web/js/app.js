@@ -16,6 +16,12 @@ const $ = (id) => document.getElementById(id);
 const THEME_KEY = 'polypix64.theme.v1';
 const PREFS_KEY = 'polypix64.prefs.v1';
 const HOTKEYS_KEY = 'polypix64.hotkeys.v1';
+const PRESETS_KEY = 'polypix64.prompt_presets.v1';
+const STARTER_PRESETS = [
+  { name: 'RPG Hero Sprite', prompt: 'a knight in silver armour holding a glowing sword and shield' },
+  { name: 'Isometric Item Icon', prompt: 'a glowing ruby health potion in a faceted glass bottle' },
+  { name: 'Seamless Dungeon Tile', prompt: 'mossy grey stone cobblestone dungeon floor' },
+];
 const DEFAULT_HOTKEYS = {
   pencil: 'b', eraser: 'e', fill: 'g', replace: 'c', shade: 's',
   line: 'l', rect: 'r', ellipse: 'o', eyedropper: 'i', pan: 'h',
@@ -295,6 +301,8 @@ function applySettingsToUI(s) {
   }
   if ($('genErode') && s.erode_px != null) $('genErode').value = String(s.erode_px);
   if ($('genOutlineColor') && s.outline_color) $('genOutlineColor').value = s.outline_color;
+  if ($('setPromptPrefix') && s.prompt_prefix != null) $('setPromptPrefix').value = s.prompt_prefix;
+  if ($('setPromptSuffix') && s.prompt_suffix != null) $('setPromptSuffix').value = s.prompt_suffix;
 }
 
 async function refreshHealth() {
@@ -486,6 +494,88 @@ function wireTabs() {
   $('animVideo').onchange = () => { $('videoOpts').hidden = !$('animVideo').checked; };
   $('pixelColors').oninput = () => { $('pixelColorsVal').textContent = $('pixelColors').value; };
   $('tileBand').oninput = () => { $('tileBandVal').textContent = $('tileBand').value; };
+  const syncGenDimRow = () => {
+    const show = $('genSize')?.value === 'custom' || $('genHeight')?.value === 'custom';
+    if ($('genCustomDimRow')) $('genCustomDimRow').hidden = !show;
+  };
+  if ($('genSize')) $('genSize').onchange = syncGenDimRow;
+  if ($('genHeight')) $('genHeight').onchange = syncGenDimRow;
+  if ($('pixelWidth')) $('pixelWidth').onchange = () => {
+    if ($('pixelCustomRow')) $('pixelCustomRow').hidden = $('pixelWidth').value !== 'custom';
+  };
+  if ($('genRawPrompt')) {
+    $('genRawPrompt').onchange = () => $('genPrompt')?.classList.toggle('raw-active', $('genRawPrompt').checked);
+  }
+  renderPromptPresets();
+  if ($('genPromptPreset')) {
+    $('genPromptPreset').onchange = () => {
+      const idx = parseInt($('genPromptPreset').value, 10);
+      const list = loadPromptPresets();
+      if (!isNaN(idx) && list[idx]) $('genPrompt').value = list[idx].prompt;
+    };
+  }
+  if ($('btnSavePreset')) {
+    $('btnSavePreset').onclick = () => {
+      const p = $('genPrompt').value.trim();
+      if (!p) { toast('Write a prompt first', true); return; }
+      const name = window.prompt('Preset name:', p.slice(0, 24))?.trim();
+      if (!name) return;
+      const list = loadPromptPresets();
+      const existing = list.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (existing >= 0) list[existing].prompt = p;
+      else list.push({ name, prompt: p });
+      savePromptPresets(list);
+      renderPromptPresets(existing >= 0 ? existing : list.length - 1);
+      toast(`Saved preset "${name}"`);
+    };
+  }
+  if ($('btnDelPreset')) {
+    $('btnDelPreset').onclick = () => {
+      const idx = parseInt($('genPromptPreset')?.value, 10);
+      if (isNaN(idx)) return;
+      const list = loadPromptPresets();
+      if (!list[idx]) return;
+      const removed = list.splice(idx, 1)[0];
+      savePromptPresets(list);
+      renderPromptPresets();
+      toast(`Removed preset "${removed.name}"`);
+    };
+  }
+}
+
+function loadPromptPresets() {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return [...STARTER_PRESETS];
+}
+function savePromptPresets(list) {
+  try { localStorage.setItem(PRESETS_KEY, JSON.stringify(list)); } catch {}
+}
+function renderPromptPresets(selectedIdx = '') {
+  const sel = $('genPromptPreset');
+  if (!sel) return;
+  const list = loadPromptPresets();
+  sel.innerHTML = '<option value="">Prompt presets…</option>' + list.map((p, i) => `<option value="${i}">${p.name}</option>`).join('');
+  if (selectedIdx !== '') sel.value = String(selectedIdx);
+}
+
+function readGenDims() {
+  const sVal = $('genSize')?.value || '64';
+  const hVal = $('genHeight')?.value || '0';
+  const cw = Math.max(8, Math.min(1024, parseInt($('genCustomW')?.value, 10) || 256));
+  const ch = Math.max(8, Math.min(1024, parseInt($('genCustomH')?.value, 10) || 256));
+  const original_resolution = sVal === 'original';
+  const size = original_resolution ? 1024 : (sVal === 'custom' ? cw : (parseInt(sVal, 10) || 64));
+  const height = hVal === 'custom' ? ch : (parseInt(hVal, 10) > 0 ? parseInt(hVal, 10) : null);
+  return { size, height, original_resolution };
+}
+
+function readPixelWidth() {
+  const v = $('pixelWidth')?.value || '64';
+  if (v === 'custom') return Math.max(8, Math.min(1024, parseInt($('pixelCustomW')?.value, 10) || 256));
+  return parseInt(v, 10) || 64;
 }
 
 function updateMaskHint() {
@@ -506,13 +596,14 @@ function wireLeft() {
   $('btnPreviewPrompt').onclick = async () => {
     const p = $('genPrompt').value.trim();
     if (!p) { toast('Write a prompt first', true); return; }
-    const h = parseInt($('genHeight').value, 10) || null;
+    const { size, height } = readGenDims();
     const r = await api.promptPreview({
       kind: 'sprite', prompt: p, style: currentStyle(), view: $('genView').value,
-      size: parseInt($('genSize').value, 10), height: h, colors: parseInt($('genColors').value, 10),
+      size, height, colors: parseInt($('genColors').value, 10),
       extra: $('genExtra').value, backdrop: $('genBackdrop').value,
       era: $('genEra').value, shading: $('genShading').value,
       lighting: $('genLighting').value, facing: $('genFacing').value,
+      raw_prompt: $('genRawPrompt')?.checked || false,
     });
     const el = $('promptPreviewText');
     el.textContent = r.prompt;
@@ -545,6 +636,10 @@ function wireLeft() {
 
   $('btnPixelate').dataset.label = 'Downgrade to 64-Bit';
   $('btnPixelate').onclick = pixelate;
+  if ($('btnPixelateCanvas')) {
+    $('btnPixelateCanvas').dataset.label = 'Pixelate Current Canvas';
+    $('btnPixelateCanvas').onclick = pixelateCanvas;
+  }
   $('btnTile').dataset.label = 'Bake Stage Tile';
   $('btnTile').onclick = tileset;
   $('tileColors').oninput = () => { $('tileColorsVal').textContent = $('tileColors').value; };
@@ -566,7 +661,31 @@ async function withBusy(btn, label, fn, cancelBtn = null) {
   btn.classList.add('busy'); btn.disabled = true;
   if (cancelBtn) cancelBtn.hidden = false;
   const l = btn.querySelector('.lbl');
-  const tick = setInterval(() => { if (l) l.textContent = `${label} ${Math.round((Date.now() - started) / 1000)}s`; }, 1000);
+  let progState = null;
+  const renderLabel = () => {
+    const secs = Math.round((Date.now() - started) / 1000);
+    if (l) {
+      if (progState && progState.active && progState.stage) {
+        const pct = progState.percent ? ` (${progState.percent}%)` : '';
+        l.textContent = `${progState.stage}${pct} · ${secs}s`;
+      } else {
+        l.textContent = `${label} ${secs}s`;
+      }
+    }
+  };
+  const tick = setInterval(renderLabel, 1000);
+  const poll = setInterval(async () => {
+    try {
+      const p = await api.progress();
+      progState = p;
+      if (p && p.active) {
+        btn.style.setProperty('--prog', `${p.percent || 0}%`);
+      } else {
+        btn.style.removeProperty('--prog');
+      }
+      renderLabel();
+    } catch {}
+  }, 500);
   if (l) l.textContent = label;
   try {
     await fn();
@@ -574,8 +693,10 @@ async function withBusy(btn, label, fn, cancelBtn = null) {
     toast(e.message || String(e), true);
   } finally {
     clearInterval(tick);
+    clearInterval(poll);
     busy = false;
     btn.classList.remove('busy'); btn.disabled = false;
+    btn.style.removeProperty('--prog');
     if (cancelBtn) cancelBtn.hidden = true;
     if (l) l.textContent = base;
   }
@@ -585,9 +706,11 @@ async function generate() {
   const prompt = $('genPrompt').value.trim();
   if (!prompt) { toast('Write a prompt first', true); return; }
   await withBusy($('btnGenerate'), 'Generating', async () => {
-    const hVal = parseInt($('genHeight').value, 10);
+    const { size, height, original_resolution } = readGenDims();
     const body = {
       prompt,
+      raw_prompt: $('genRawPrompt')?.checked || false,
+      original_resolution,
       style: currentStyle(),
       view: $('genView').value,
       era: $('genEra').value,
@@ -595,8 +718,8 @@ async function generate() {
       lighting: $('genLighting').value,
       facing: $('genFacing').value,
       backdrop: $('genBackdrop').value,
-      size: parseInt($('genSize').value, 10) || 64,
-      height: hVal > 0 ? hVal : null,
+      size,
+      height,
       count: parseInt($('genCount').value, 10) || 1,
       colors: parseInt($('genColors').value, 10),
       palette: $('genPalette').value,
@@ -661,6 +784,7 @@ async function editSprite() {
       colors: parseInt($('editColors').value, 10),
       palette: $('editPalette').value,
       keep_palette: $('editKeepPalette').checked,
+      blend_palette: $('editBlendPalette')?.checked || false,
       outline: $('editOutline').checked,
       seed: $('editSeed').value ? parseInt($('editSeed').value, 10) : null,
     };
@@ -769,7 +893,7 @@ async function pixelate() {
   await withBusy($('btnPixelate'), 'Pixelating', async () => {
     const rec = await api.pixelate({
       image_b64: dataUrl,
-      width: parseInt($('pixelWidth').value, 10),
+      width: readPixelWidth(),
       colors: parseInt($('pixelColors').value, 10),
       palette: $('pixelPalette').value,
       snap_mode: $('pixelSnap').value,
@@ -780,6 +904,25 @@ async function pixelate() {
     });
     await useSprite(rec);
     toast(`Pixelated to ${rec.width}×${rec.height}`);
+    loadHistory();
+  });
+}
+
+async function pixelateCanvas() {
+  await withBusy($('btnPixelateCanvas'), 'Pixelating', async () => {
+    const rec = await api.pixelate({
+      image_b64: frameDataURL(),
+      width: readPixelWidth(),
+      colors: parseInt($('pixelColors').value, 10),
+      palette: $('pixelPalette').value,
+      snap_mode: $('pixelSnap').value,
+      dither_method: $('pixelDitherMethod').value,
+      outline_mode: $('pixelOutlineMode').value,
+      remove_bg: $('pixelBg').checked,
+      symmetry: $('pixelSymmetry').value,
+    });
+    await useSprite(rec);
+    toast(`Pixelated canvas to ${rec.width}×${rec.height}`);
     loadHistory();
   });
 }
@@ -1087,22 +1230,22 @@ function wireModals() {
     ch.onclick = () => { $('cvWidth').value = ch.dataset.w; $('cvHeight').value = ch.dataset.h; };
   });
   $('cvResizeCrop').onclick = () => {
-    const w = Math.max(8, Math.min(256, parseInt($('cvWidth').value, 10) || 64));
-    const h = Math.max(8, Math.min(256, parseInt($('cvHeight').value, 10) || 64));
+    const w = Math.max(8, Math.min(1024, parseInt($('cvWidth').value, 10) || 64));
+    const h = Math.max(8, Math.min(1024, parseInt($('cvHeight').value, 10) || 64));
     pushUndo(); resizeProject(state.project, w, h, 'crop');
     fitZoom(); render(); renderPanels(); scheduleSave();
     $('canvasModal').classList.remove('open');
   };
   $('cvResizeScale').onclick = () => {
-    const w = Math.max(8, Math.min(256, parseInt($('cvWidth').value, 10) || 64));
-    const h = Math.max(8, Math.min(256, parseInt($('cvHeight').value, 10) || 64));
+    const w = Math.max(8, Math.min(1024, parseInt($('cvWidth').value, 10) || 64));
+    const h = Math.max(8, Math.min(1024, parseInt($('cvHeight').value, 10) || 64));
     pushUndo(); resizeProject(state.project, w, h, 'scale');
     fitZoom(); render(); renderPanels(); scheduleSave();
     $('canvasModal').classList.remove('open');
   };
   $('cvNewBlank').onclick = () => {
-    const w = Math.max(8, Math.min(256, parseInt($('cvWidth').value, 10) || 64));
-    const h = Math.max(8, Math.min(256, parseInt($('cvHeight').value, 10) || 64));
+    const w = Math.max(8, Math.min(1024, parseInt($('cvWidth').value, 10) || 64));
+    const h = Math.max(8, Math.min(1024, parseInt($('cvHeight').value, 10) || 64));
     state.project = newProject(w, h, 10);
     resetView(); fitZoom(); render(); renderPanels(); saveLocal();
     $('canvasModal').classList.remove('open');
@@ -1249,6 +1392,7 @@ function wireModals() {
             theme: document.documentElement.dataset.theme || 'polypix64',
             rightClickMode: state.rightClickMode,
             hotkeys,
+            promptPresets: loadPromptPresets(),
           },
         };
         const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
@@ -1285,6 +1429,10 @@ function wireModals() {
             hotkeys = { ...DEFAULT_HOTKEYS, ...data.ui.hotkeys };
             saveHotkeys();
             renderHotkeyList();
+          }
+          if (Array.isArray(data.ui.promptPresets)) {
+            savePromptPresets(data.ui.promptPresets);
+            renderPromptPresets();
           }
         }
         CONFIG = await api.config();
@@ -1373,6 +1521,8 @@ function wireModals() {
     $('setCfg').value = s.cfg;
     $('setShift').value = s.shift;
     $('setNeg').value = s.negative_prompt || '';
+    if ($('setPromptPrefix')) $('setPromptPrefix').value = s.prompt_prefix || '';
+    if ($('setPromptSuffix')) $('setPromptSuffix').value = s.prompt_suffix || '';
     $('setVidSteps').value = s.video_steps;
     $('setVidCfg').value = s.video_cfg;
     $('setWanShift').value = s.wan_shift;
@@ -1409,6 +1559,8 @@ function wireModals() {
       scheduler: $('setScheduler').value,
       shift: parseFloat($('setShift').value),
       negative_prompt: $('setNeg').value,
+      prompt_prefix: $('setPromptPrefix')?.value || '',
+      prompt_suffix: $('setPromptSuffix')?.value || '',
       video_steps: parseInt($('setVidSteps').value, 10),
       video_cfg: parseFloat($('setVidCfg').value),
       wan_shift: parseFloat($('setWanShift').value),
@@ -1704,8 +1856,8 @@ function wireKeys() {
     if (k === hotkeys.play) { e.preventDefault(); $('btnPlay')?.click(); return; }
     if (k === hotkeys.brushDown) { state.brush = Math.max(1, state.brush - 1); $('brushSize').textContent = state.brush; }
     if (k === hotkeys.brushUp) { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; }
-    if (k === hotkeys.zoomIn || (hotkeys.zoomIn === '=' && k === '+')) setZoom(state.zoom + 1);
-    if (k === hotkeys.zoomOut) setZoom(state.zoom - 1);
+    if (k === hotkeys.zoomIn || (hotkeys.zoomIn === '=' && k === '+')) setZoom(state.zoom < 1 ? state.zoom + 0.25 : state.zoom + 1);
+    if (k === hotkeys.zoomOut) setZoom(state.zoom <= 1 ? state.zoom - 0.25 : state.zoom - 1);
     if (k === hotkeys.nextFrame) { state.project.current = Math.min(state.project.frames.length - 1, state.project.current + 1); render(); renderFrames(); }
     if (k === hotkeys.prevFrame) { state.project.current = Math.max(0, state.project.current - 1); render(); renderFrames(); }
     if (k === 'delete' || k === 'backspace') {
@@ -1740,8 +1892,8 @@ function wireKeys() {
     else { render(); renderPanels(); scheduleSave(); }
   };
 
-  $('zoomIn').onclick = () => setZoom(state.zoom + 1);
-  $('zoomOut').onclick = () => setZoom(state.zoom - 1);
+  $('zoomIn').onclick = () => setZoom(state.zoom < 1 ? state.zoom + 0.25 : state.zoom + 1);
+  $('zoomOut').onclick = () => setZoom(state.zoom <= 1 ? state.zoom - 0.25 : state.zoom - 1);
   $('zoomFit').onclick = fitZoom;
   $('sizeUp').onclick = () => { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; };
   $('sizeDown').onclick = () => { state.brush = Math.max(1, state.brush - 1); $('brushSize').textContent = state.brush; };

@@ -3,7 +3,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -84,11 +84,23 @@ pub struct QueueStatus {
     pub pending: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct JobProgress {
+    pub active: bool,
+    pub prompt_id: Option<String>,
+    pub stage: String,
+    pub node: Option<String>,
+    pub step: u32,
+    pub max_steps: u32,
+    pub percent: u32,
+}
+
 #[derive(Clone)]
 pub struct ComfyManager {
     http: reqwest::Client,
     pub config: Arc<RwLock<AppConfig>>,
     child: Arc<Mutex<Option<Child>>>,
+    progress: Arc<RwLock<JobProgress>>,
 }
 
 impl ComfyManager {
@@ -101,7 +113,16 @@ impl ComfyManager {
             http,
             config,
             child: Arc::new(Mutex::new(None)),
+            progress: Arc::new(RwLock::new(JobProgress::default())),
         }
+    }
+
+    pub async fn current_progress(&self) -> JobProgress {
+        self.progress.read().await.clone()
+    }
+
+    pub async fn set_progress(&self, p: JobProgress) {
+        *self.progress.write().await = p;
     }
 
     pub async fn probe_health(&self, override_url: Option<&str>) -> ComfyHealth {
@@ -468,133 +489,197 @@ impl ComfyManager {
 
     /// Execute a ComfyUI workflow over WebSocket + `/prompt`, then fetch output PNG bytes via `/history` + `/view`.
     pub async fn run_workflow_ws(&self, workflow: Value, save_node: &str, timeout_secs: u64) -> Result<Vec<Vec<u8>>> {
-        self.ensure_running().await?;
-        let cfg = self.config.read().await.clone();
-        let base = cfg.comfy.url.trim_end_matches('/').to_string();
-        let cid = Uuid::new_v4().simple().to_string();
+        let node_labels: HashMap<String, String> = workflow
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| {
+                        v.get("class_type")
+                            .and_then(|c| c.as_str())
+                            .map(|c| (k.clone(), c.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
-        let ws_base = if let Some(rest) = base.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = base.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            format!("ws://{base}")
-        };
-        let ws_url = format!("{ws_base}/ws?clientId={cid}");
-        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
-            .await
-            .with_context(|| format!("Failed to connect ComfyUI WebSocket at {ws_url}"))?;
+        let res = async {
+            self.ensure_running().await?;
+            let cfg = self.config.read().await.clone();
+            let base = cfg.comfy.url.trim_end_matches('/').to_string();
+            let cid = Uuid::new_v4().simple().to_string();
 
-        let prompt_resp = self
-            .http
-            .post(format!("{base}/prompt"))
-            .json(&json!({ "prompt": workflow, "client_id": cid }))
-            .send()
-            .await?;
-        if !prompt_resp.status().is_success() {
-            let txt = prompt_resp.text().await.unwrap_or_default();
-            bail!("ComfyUI rejected workflow: {txt}");
-        }
-        let prompt_json: Value = prompt_resp.json().await?;
-        let pid = prompt_json
-            .get("prompt_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("ComfyUI response missing prompt_id"))?
-            .to_string();
+            let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+                format!("wss://{rest}")
+            } else if let Some(rest) = base.strip_prefix("http://") {
+                format!("ws://{rest}")
+            } else {
+                format!("ws://{base}")
+            };
+            let ws_url = format!("{ws_base}/ws?clientId={cid}");
+            let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+                .await
+                .with_context(|| format!("Failed to connect ComfyUI WebSocket at {ws_url}"))?;
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(10));
-        loop {
-            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() {
-                bail!("ComfyUI workflow timed out after {timeout_secs}s");
+            let prompt_resp = self
+                .http
+                .post(format!("{base}/prompt"))
+                .json(&json!({ "prompt": workflow, "client_id": cid }))
+                .send()
+                .await?;
+            if !prompt_resp.status().is_success() {
+                let txt = prompt_resp.text().await.unwrap_or_default();
+                bail!("ComfyUI rejected workflow: {txt}");
             }
-            match tokio::time::timeout(rem, ws.next()).await {
-                Ok(Some(Ok(Message::Text(txt)))) => {
-                    if let Ok(ev) = serde_json::from_str::<Value>(&txt) {
-                        let ev_type = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                        let data = ev.get("data");
-                        let ev_pid = data.and_then(|d| d.get("prompt_id")).and_then(|p| p.as_str());
-                        if ev_pid == Some(pid.as_str()) {
-                            if ev_type == "execution_error" {
-                                bail!("ComfyUI execution_error: {}", ev);
+            let prompt_json: Value = prompt_resp.json().await?;
+            let pid = prompt_json
+                .get("prompt_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("ComfyUI response missing prompt_id"))?
+                .to_string();
+
+            self.set_progress(JobProgress {
+                active: true,
+                prompt_id: Some(pid.clone()),
+                stage: "Queued".into(),
+                node: None,
+                step: 0,
+                max_steps: 0,
+                percent: 0,
+            })
+            .await;
+
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(10));
+            loop {
+                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if rem.is_zero() {
+                    bail!("ComfyUI workflow timed out after {timeout_secs}s");
+                }
+                match tokio::time::timeout(rem, ws.next()).await {
+                    Ok(Some(Ok(Message::Text(txt)))) => {
+                        if let Ok(ev) = serde_json::from_str::<Value>(&txt) {
+                            let ev_type = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                            let data = ev.get("data");
+                            let ev_pid = data.and_then(|d| d.get("prompt_id")).and_then(|p| p.as_str());
+                            if ev_type == "progress" && (ev_pid == Some(pid.as_str()) || ev_pid.is_none()) {
+                                if let (Some(val), Some(max)) = (
+                                    data.and_then(|d| d.get("value")).and_then(|v| v.as_u64()),
+                                    data.and_then(|d| d.get("max")).and_then(|v| v.as_u64()),
+                                ) {
+                                    let step = val as u32;
+                                    let max_steps = max as u32;
+                                    let percent = if max_steps > 0 {
+                                        ((val * 100) / max).min(100) as u32
+                                    } else {
+                                        0
+                                    };
+                                    let mut cur = self.current_progress().await;
+                                    cur.active = true;
+                                    cur.step = step;
+                                    cur.max_steps = max_steps;
+                                    cur.percent = percent;
+                                    cur.stage = format!("Step {step}/{max_steps}");
+                                    self.set_progress(cur).await;
+                                }
                             }
-                            if ev_type == "execution_success"
-                                || (ev_type == "executing"
-                                    && data
+                            if ev_pid == Some(pid.as_str()) {
+                                if ev_type == "execution_error" {
+                                    bail!("ComfyUI execution_error: {}", ev);
+                                }
+                                if ev_type == "executing" {
+                                    if let Some(nid) = data.and_then(|d| d.get("node")).and_then(|n| n.as_str()) {
+                                        let label = node_labels
+                                            .get(nid)
+                                            .cloned()
+                                            .unwrap_or_else(|| nid.to_string());
+                                        let mut cur = self.current_progress().await;
+                                        cur.active = true;
+                                        cur.node = Some(label.clone());
+                                        cur.stage = format!("Running {label}");
+                                        self.set_progress(cur).await;
+                                    } else if data
                                         .and_then(|d| d.get("node"))
                                         .map(|n| n.is_null())
-                                        .unwrap_or(false))
-                            {
-                                break;
+                                        .unwrap_or(false)
+                                    {
+                                        break;
+                                    }
+                                }
+                                if ev_type == "execution_success" {
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-                Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
-                Ok(Some(Err(e))) => bail!("ComfyUI WebSocket error: {e}"),
-                Err(_) => bail!("ComfyUI workflow timed out"),
-                _ => {}
-            }
-        }
-
-        let mut item_opt: Option<Value> = None;
-        for _ in 0..12 {
-            let hist: Value = self
-                .http
-                .get(format!("{base}/history/{pid}"))
-                .send()
-                .await?
-                .json()
-                .await?;
-            if let Some(entry) = hist.get(&pid) {
-                let status = entry.get("status");
-                if status.and_then(|s| s.get("status_str")).and_then(|s| s.as_str()) == Some("error")
-                {
-                    bail!("ComfyUI execution error: {}", status.unwrap_or(&Value::Null));
-                }
-                if entry.get("outputs").is_some() {
-                    item_opt = Some(entry.clone());
-                    break;
+                    Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+                    Ok(Some(Err(e))) => bail!("ComfyUI WebSocket error: {e}"),
+                    Err(_) => bail!("ComfyUI workflow timed out"),
+                    _ => {}
                 }
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-        let item = item_opt.ok_or_else(|| anyhow!("Missing history entry for prompt {pid}"))?;
-        let mut images = item
-            .get("outputs")
-            .and_then(|o| o.get(save_node))
-            .and_then(|n| n.get("images"))
-            .and_then(|a| a.as_array())
-            .cloned()
-            .unwrap_or_default();
 
-        images.sort_by(|a, b| {
-            let fa = a.get("filename").and_then(|x| x.as_str()).unwrap_or("");
-            let fb = b.get("filename").and_then(|x| x.as_str()).unwrap_or("");
-            fa.cmp(fb)
-        });
-
-        let mut out = Vec::with_capacity(images.len());
-        for info in images {
-            let filename = info.get("filename").and_then(|x| x.as_str()).unwrap_or("");
-            let subfolder = info.get("subfolder").and_then(|x| x.as_str()).unwrap_or("");
-            let img_type = info.get("type").and_then(|x| x.as_str()).unwrap_or("output");
-            let view_resp = self
-                .http
-                .get(format!("{base}/view"))
-                .query(&[
-                    ("filename", filename),
-                    ("subfolder", subfolder),
-                    ("type", img_type),
-                ])
-                .send()
-                .await?;
-            if !view_resp.status().is_success() {
-                bail!("ComfyUI /view failed with HTTP {}", view_resp.status());
+            let mut item_opt: Option<Value> = None;
+            for _ in 0..12 {
+                let hist: Value = self
+                    .http
+                    .get(format!("{base}/history/{pid}"))
+                    .send()
+                    .await?
+                    .json()
+                    .await?;
+                if let Some(entry) = hist.get(&pid) {
+                    let status = entry.get("status");
+                    if status.and_then(|s| s.get("status_str")).and_then(|s| s.as_str()) == Some("error")
+                    {
+                        bail!("ComfyUI execution error: {}", status.unwrap_or(&Value::Null));
+                    }
+                    if entry.get("outputs").is_some() {
+                        item_opt = Some(entry.clone());
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
-            out.push(view_resp.bytes().await?.to_vec());
+            let item = item_opt.ok_or_else(|| anyhow!("Missing history entry for prompt {pid}"))?;
+            let mut images = item
+                .get("outputs")
+                .and_then(|o| o.get(save_node))
+                .and_then(|n| n.get("images"))
+                .and_then(|a| a.as_array())
+                .cloned()
+                .unwrap_or_default();
+
+            images.sort_by(|a, b| {
+                let fa = a.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+                let fb = b.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+                fa.cmp(fb)
+            });
+
+            let mut out = Vec::with_capacity(images.len());
+            for info in images {
+                let filename = info.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+                let subfolder = info.get("subfolder").and_then(|x| x.as_str()).unwrap_or("");
+                let img_type = info.get("type").and_then(|x| x.as_str()).unwrap_or("output");
+                let view_resp = self
+                    .http
+                    .get(format!("{base}/view"))
+                    .query(&[
+                        ("filename", filename),
+                        ("subfolder", subfolder),
+                        ("type", img_type),
+                    ])
+                    .send()
+                    .await?;
+                if !view_resp.status().is_success() {
+                    bail!("ComfyUI /view failed with HTTP {}", view_resp.status());
+                }
+                out.push(view_resp.bytes().await?.to_vec());
+            }
+            Ok(out)
         }
-        Ok(out)
+        .await;
+
+        self.set_progress(JobProgress::default()).await;
+        res
     }
 }
 
@@ -704,6 +789,7 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
     wf
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_wan_workflow(
     cfg: &AppConfig,
     prompt: &str,
@@ -712,22 +798,31 @@ pub fn build_wan_workflow(
     length: u32,
     seed: u64,
     init_image: Option<&str>,
+    steps: Option<u32>,
+    cfg_override: Option<f64>,
+    negative_prompt: Option<&str>,
 ) -> Value {
     let s = &cfg.pipeline;
+    let use_steps = steps.unwrap_or(s.video_steps);
+    let use_cfg = cfg_override.unwrap_or(s.video_cfg);
+    let use_neg = negative_prompt
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .unwrap_or(&s.video_negative_prompt);
     let mut wf = json!({
         "1": { "class_type": "UNETLoader", "inputs": { "unet_name": s.wan_unet, "weight_dtype": "default" } },
         "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": s.wan_clip, "type": "wan", "device": "default" } },
         "3": { "class_type": "VAELoader", "inputs": { "vae_name": s.wan_vae } },
         "4": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
-        "5": { "class_type": "CLIPTextEncode", "inputs": { "text": s.video_negative_prompt, "clip": ["2", 0] } },
+        "5": { "class_type": "CLIPTextEncode", "inputs": { "text": use_neg, "clip": ["2", 0] } },
         "6": { "class_type": "ModelSamplingSD3", "inputs": { "shift": s.wan_shift, "model": ["1", 0] } },
         "7": { "class_type": "Wan22ImageToVideoLatent", "inputs": { "vae": ["3", 0], "width": width, "height": height, "length": length, "batch_size": 1 } },
         "8": {
             "class_type": "KSampler",
             "inputs": {
                 "seed": seed,
-                "steps": s.video_steps,
-                "cfg": s.video_cfg,
+                "steps": use_steps,
+                "cfg": use_cfg,
                 "sampler_name": s.video_sampler,
                 "scheduler": s.video_scheduler,
                 "denoise": 1.0,
@@ -1147,5 +1242,14 @@ mod tests {
         assert_eq!(parsed.checkpoints, vec!["sdxl_pixel.safetensors"]);
         assert!(parsed.missing_nodes.is_empty());
         assert!(parsed.checks.iter().all(|c| c.ok));
+    }
+
+    #[test]
+    fn wan_workflow_applies_overrides() {
+        let cfg = AppConfig::default();
+        let wf = build_wan_workflow(&cfg, "walk", 480, 480, 17, 99, None, Some(12), Some(3.5), Some("no blur"));
+        assert_eq!(wf["8"]["inputs"]["steps"], json!(12));
+        assert_eq!(wf["8"]["inputs"]["cfg"], json!(3.5));
+        assert_eq!(wf["5"]["inputs"]["text"], json!("no blur"));
     }
 }

@@ -175,7 +175,7 @@ export function render() {
   if (!p) return;
   const { w, h } = p;
   const z = state.zoom;
-  const cssW = w * z, cssH = h * z;
+  const cssW = Math.max(1, Math.round(w * z)), cssH = Math.max(1, Math.round(h * z));
 
   if (els.main.width !== w || els.main.height !== h) {
     els.main.width = w; els.main.height = h;
@@ -264,13 +264,13 @@ export function render() {
     }
   }
   $('docSize').textContent = `${w} × ${h}`;
-  $('zoomLabel').textContent = z + '×';
+  $('zoomLabel').textContent = z < 1 ? Math.round(z * 100) + '%' : z + '×';
 }
 
 export function setZoom(z, anchor) {
   const p = state.project;
   if (!p) return;
-  state.zoom = Math.max(1, Math.min(48, Math.round(z)));
+  state.zoom = z < 1 ? Math.max(0.25, Math.round(z * 4) / 4) : Math.min(48, Math.round(z));
   render();
 }
 
@@ -278,8 +278,8 @@ export function fitZoom() {
   const p = state.project;
   if (!p || !els) return;
   const r = els.viewport.getBoundingClientRect();
-  const z = Math.floor(Math.min((r.width - 120) / p.w, (r.height - 120) / p.h));
-  state.zoom = Math.max(1, Math.min(40, z || 1));
+  const raw = Math.min((r.width - 80) / p.w, (r.height - 80) / p.h);
+  state.zoom = raw >= 1 ? Math.min(40, Math.floor(raw)) : Math.max(0.25, Math.floor(raw * 4) / 4);
   offset = { x: 0, y: 0 };
   render();
 }
@@ -592,7 +592,8 @@ function drawShapePreview(cur) {
 function onWheel(e) {
   if (e.ctrlKey || e.metaKey) {
     e.preventDefault();
-    setZoom(state.zoom + (e.deltaY < 0 ? 1 : -1));
+    const step = (state.zoom < 1 || (state.zoom === 1 && e.deltaY > 0)) ? 0.25 : 1;
+    setZoom(state.zoom + (e.deltaY < 0 ? step : -step));
   }
 }
 

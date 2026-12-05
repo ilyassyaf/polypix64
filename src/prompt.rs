@@ -322,6 +322,23 @@ pub fn strip_backdrop(subject: &str) -> String {
     if out.len() > 8 { out } else { subject.trim().to_string() }
 }
 
+pub fn apply_prompt_template(compiled: String, prefix: &str, suffix: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let pre = prefix.trim().trim_end_matches(',');
+    let body = compiled.trim();
+    let suf = suffix.trim().trim_start_matches(',');
+    if !pre.is_empty() {
+        parts.push(pre);
+    }
+    if !body.is_empty() {
+        parts.push(body);
+    }
+    if !suf.is_empty() {
+        parts.push(suf);
+    }
+    parts.join(", ")
+}
+
 pub fn styles_json() -> Value {
     Value::Array(
         STYLES
@@ -380,5 +397,16 @@ mod tests {
 
         let tl = build_tile_prompt("mossy stone", 16, 32, "", "16bit", "even", "");
         assert!(tl.contains("no grid lines, no tile grid"));
+    }
+
+    #[test]
+    fn prompt_template_and_raw_override() {
+        let base = build_sprite_prompt("a slime", "creature", "front", 16, 32, "", "transparent", "16bit", "auto", "auto", "auto", None, "");
+        let wrapped = apply_prompt_template(base.clone(), "masterpiece", "sharp edges");
+        assert!(wrapped.starts_with("masterpiece, "));
+        assert!(wrapped.ends_with(", sharp edges"));
+        assert_eq!(apply_prompt_template(base.clone(), "", "  "), base);
+        let custom = build_sprite_prompt("a slime", "creature", "front", 16, 32, "", "transparent", "16bit", "auto", "auto", "auto", None, "verbatim raw prompt");
+        assert_eq!(custom, "verbatim raw prompt");
     }
 }

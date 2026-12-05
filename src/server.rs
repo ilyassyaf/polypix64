@@ -66,6 +66,8 @@ pub struct PromptPreviewIn {
     pub shading: String,
     pub lighting: String,
     pub facing: String,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
 }
 
 impl Default for PromptPreviewIn {
@@ -86,6 +88,8 @@ impl Default for PromptPreviewIn {
             shading: "auto".into(),
             lighting: "auto".into(),
             facing: "auto".into(),
+            raw_prompt: false,
+            custom_prompt: String::new(),
         }
     }
 }
@@ -114,6 +118,9 @@ pub struct EditIn {
     pub palette: Option<String>,
     pub seed: Option<u64>,
     pub keep_palette: bool,
+    pub blend_palette: bool,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
     pub mask_b64: Option<String>,
     pub outline: bool,
     pub outline_mode: Option<String>,
@@ -139,6 +146,9 @@ impl Default for EditIn {
             palette: Some("auto".into()),
             seed: None,
             keep_palette: true,
+            blend_palette: false,
+            raw_prompt: false,
+            custom_prompt: String::new(),
             mask_b64: None,
             outline: false,
             outline_mode: None,
@@ -234,6 +244,8 @@ pub struct VideoIn {
     pub outline_color: Option<String>,
     pub video_cfg: Option<f64>,
     pub negative_prompt: Option<String>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
 }
 
 impl Default for VideoIn {
@@ -260,6 +272,8 @@ impl Default for VideoIn {
             outline_color: None,
             video_cfg: None,
             negative_prompt: None,
+            raw_prompt: false,
+            custom_prompt: String::new(),
         }
     }
 }
@@ -364,6 +378,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/engine/start", post(api_engine_start))
         .route("/api/engine/interrupt", post(api_engine_interrupt))
         .route("/api/engine/queue", get(api_engine_queue))
+        .route("/api/engine/progress", get(api_engine_progress))
         .route("/api/prompt/preview", post(api_prompt_preview))
         .route("/api/palettes", post(api_create_palette))
         .route("/api/palettes/{pid}", delete(api_delete_palette))
@@ -572,14 +587,32 @@ async fn api_engine_queue(State(st): State<AppState>) -> Json<Value> {
     Json(serde_json::to_value(st.comfy.queue_status().await).unwrap_or_else(|_| json!({"running": 0, "pending": 0})))
 }
 
-async fn api_prompt_preview(Json(body): Json<PromptPreviewIn>) -> Json<Value> {
-    let p = match body.kind.as_str() {
+async fn api_engine_progress(State(st): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(st.comfy.current_progress().await).unwrap_or_else(|_| json!({"active": false})))
+}
+
+async fn api_prompt_preview(State(st): State<AppState>, Json(body): Json<PromptPreviewIn>) -> Json<Value> {
+    if body.raw_prompt {
+        let raw = if !body.custom_prompt.trim().is_empty() {
+            body.custom_prompt.trim().to_string()
+        } else {
+            body.prompt.trim().to_string()
+        };
+        return Json(json!({ "prompt": raw }));
+    }
+    if !body.custom_prompt.trim().is_empty() {
+        return Json(json!({ "prompt": body.custom_prompt.trim() }));
+    }
+    let cfg = st.config.read().await.clone();
+    let s = &cfg.pipeline;
+    let base = match body.kind.as_str() {
         "tile" => prompt::build_tile_prompt(&body.prompt, body.colors, body.size, &body.extra, &body.era, "even", ""),
         "sheet" => prompt::build_sheet_prompt(&body.prompt, &body.motion, body.frames, &body.style, &body.view, body.colors, body.size, &body.era, &body.shading, &body.facing, ""),
         "video" => prompt::build_video_prompt(&body.prompt, &body.motion, body.colors, &body.era, ""),
         "edit" => prompt::build_edit_prompt(&body.prompt, body.colors, body.size, &body.era, ""),
         _ => prompt::build_sprite_prompt(&body.prompt, &body.style, &body.view, body.colors, body.size, &body.extra, &body.backdrop, &body.era, &body.shading, &body.lighting, &body.facing, body.height, ""),
     };
+    let p = prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix);
     Json(json!({ "prompt": p }))
 }
 
@@ -685,6 +718,8 @@ async fn api_animate_video(
             outline_color: body.outline_color,
             video_cfg: body.video_cfg,
             negative_prompt: body.negative_prompt,
+            raw_prompt: body.raw_prompt,
+            custom_prompt: body.custom_prompt,
         })
         .await
         .map(Json)
@@ -717,6 +752,9 @@ async fn api_edit(
             palette: body.palette,
             seed: body.seed,
             keep_palette: body.keep_palette,
+            blend_palette: body.blend_palette,
+            raw_prompt: body.raw_prompt,
+            custom_prompt: body.custom_prompt,
             mask_bytes,
             outline: body.outline,
             outline_mode: body.outline_mode,

@@ -33,6 +33,7 @@ export const api = {
   comfyModels: (url = '') => req('/api/comfy/models' + (url ? `?url=${encodeURIComponent(url)}` : '')),
   startEngine: () => req('/api/engine/start', { method: 'POST' }),
   interrupt: () => req('/api/engine/interrupt', { method: 'POST' }),
+  progress: () => req('/api/engine/progress'),
   promptPreview: (body) => req('/api/prompt/preview', { method: 'POST', body: JSON.stringify(body) }),
   generate: (body) => req('/api/generate', { method: 'POST', body: JSON.stringify(body) }),
   edit: (body) => req('/api/edit', { method: 'POST', body: JSON.stringify(body) }),

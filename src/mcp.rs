@@ -292,6 +292,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 outline_color: s_opt(&args, "outline_color"),
                 video_cfg: f_opt(&args, "video_cfg"),
                 negative_prompt: s_opt(&args, "negative_prompt"),
+                raw_prompt: false,
+                custom_prompt: String::new(),
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
@@ -319,6 +321,9 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
                     seed: args.get("seed").and_then(|v| v.as_u64()),
                     keep_palette: b_opt(&args, "keep_palette").unwrap_or(true),
+                    blend_palette: b_opt(&args, "blend_palette").unwrap_or(false),
+                    raw_prompt: false,
+                    custom_prompt: String::new(),
                     mask_bytes,
                     outline: b_opt(&args, "outline").unwrap_or(false),
                     outline_mode: s_opt(&args, "outline_mode"),

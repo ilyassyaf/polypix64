@@ -78,6 +78,8 @@ pub struct PipelineSettings {
     pub scheduler: String,
     pub shift: f64,
     pub negative_prompt: String,
+    pub prompt_prefix: String,
+    pub prompt_suffix: String,
     pub wan_unet: String,
     pub wan_clip: String,
     pub wan_vae: String,
@@ -109,6 +111,8 @@ impl Default for PipelineSettings {
             scheduler: "simple".to_string(),
             shift: 3.0,
             negative_prompt: String::new(),
+            prompt_prefix: String::new(),
+            prompt_suffix: String::new(),
             wan_unet: "wan2.2_ti2v_5B_fp8.safetensors".to_string(),
             wan_clip: "umt5_xxl_fp8_e4m3fn_scaled.safetensors".to_string(),
             wan_vae: "wan2.2_vae.safetensors".to_string(),
@@ -309,6 +313,12 @@ impl AppConfig {
         }
         if let Some(v) = map.get("negative_prompt").and_then(|v| v.as_str()) {
             self.pipeline.negative_prompt = v.to_string();
+        }
+        if let Some(v) = map.get("prompt_prefix").and_then(|v| v.as_str()) {
+            self.pipeline.prompt_prefix = v.to_string();
+        }
+        if let Some(v) = map.get("prompt_suffix").and_then(|v| v.as_str()) {
+            self.pipeline.prompt_suffix = v.to_string();
         }
         if let Some(v) = map.get("wan_unet").and_then(|v| v.as_str()) {
             self.pipeline.wan_unet = v.to_string();

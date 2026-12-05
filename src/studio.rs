@@ -58,6 +58,8 @@ pub struct GenerateReq {
     pub anchor: String,
     pub count: u32,
     pub custom_prompt: String,
+    pub raw_prompt: bool,
+    pub original_resolution: bool,
     pub negative_prompt: Option<String>,
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
@@ -103,6 +105,8 @@ impl Default for GenerateReq {
             anchor: "bottom_center".into(),
             count: 1,
             custom_prompt: String::new(),
+            raw_prompt: false,
+            original_resolution: false,
             negative_prompt: None,
             steps: None,
             cfg: None,
@@ -136,6 +140,8 @@ pub struct AnimateReq {
     pub outline: bool,
     pub outline_mode: Option<String>,
     pub outline_color: Option<String>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
     pub negative_prompt: Option<String>,
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
@@ -163,6 +169,8 @@ impl Default for AnimateReq {
             outline: false,
             outline_mode: None,
             outline_color: None,
+            raw_prompt: false,
+            custom_prompt: String::new(),
             negative_prompt: None,
             steps: None,
             cfg: None,
@@ -187,6 +195,8 @@ pub struct TileReq {
     pub dither_method: Option<String>,
     pub color_space: Option<String>,
     pub era: String,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
     pub negative_prompt: Option<String>,
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
@@ -209,6 +219,8 @@ impl Default for TileReq {
             dither_method: None,
             color_space: None,
             era: "16bit".into(),
+            raw_prompt: false,
+            custom_prompt: String::new(),
             negative_prompt: None,
             steps: None,
             cfg: None,
@@ -227,6 +239,9 @@ pub struct EditReq {
     pub palette: Option<String>,
     pub seed: Option<u64>,
     pub keep_palette: bool,
+    pub blend_palette: bool,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
     pub mask_bytes: Option<Vec<u8>>,
     pub outline: bool,
     pub outline_mode: Option<String>,
@@ -290,6 +305,8 @@ pub struct VideoReq {
     pub outline_color: Option<String>,
     pub video_cfg: Option<f64>,
     pub negative_prompt: Option<String>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
 }
 
 #[derive(Debug, Clone)]
@@ -373,8 +390,8 @@ impl StudioService {
         let data_dir = cfg.data_dir_path();
         let s = &cfg.pipeline;
 
-        let w = req.size.clamp(8, 256);
-        let h = req.height.unwrap_or(w).clamp(8, 256);
+        let w = req.size.clamp(8, 1024);
+        let h = req.height.unwrap_or(w).clamp(8, 1024);
         let colors = req.colors.clamp(2, 64);
         let count = req.count.clamp(1, 4);
         let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
@@ -401,21 +418,35 @@ impl StudioService {
         };
         let outline_flag = omode != "none";
 
-        let p = prompt::build_sprite_prompt(
-            &req.prompt,
-            &req.style,
-            &req.view,
-            colors as u32,
-            w,
-            &req.extra,
-            &req.backdrop,
-            &req.era,
-            &req.shading,
-            &req.lighting,
-            &req.facing,
-            Some(h),
-            &req.custom_prompt,
-        );
+        let p = if req.raw_prompt {
+            if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                req.prompt.trim().to_string()
+            }
+        } else if !req.custom_prompt.trim().is_empty() {
+            req.custom_prompt.trim().to_string()
+        } else {
+            prompt::apply_prompt_template(
+                prompt::build_sprite_prompt(
+                    &req.prompt,
+                    &req.style,
+                    &req.view,
+                    colors as u32,
+                    w,
+                    &req.extra,
+                    &req.backdrop,
+                    &req.era,
+                    &req.shading,
+                    &req.lighting,
+                    &req.facing,
+                    Some(h),
+                    "",
+                ),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            )
+        };
         let (gw, gh) = gen_dims(w, h);
         let seed = random_seed(req.seed);
 
@@ -449,46 +480,71 @@ impl StudioService {
         let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut records = Vec::new();
         for (idx, raw) in raws.into_iter().enumerate() {
-            let mut work = raw.clone();
-            if req.backdrop == "transparent" && req.style != "scene" && req.style != "tile" {
-                work = pipeline::chroma_key(&work, None, use_tol, use_erode, &req.key_mode);
-                work = pipeline::trim(&work, 0);
-            }
-            let (mut art, meta) = pipeline::to_pixel_art(
-                &work,
-                Some(w),
-                if h != w { Some(h) } else { None },
-                colors,
-                fixed_pal.as_deref(),
-                req.dither,
-                outline_flag,
-                &req.snap_mode,
-                use_cs,
-                Some(use_dm),
-                req.dither_strength,
-                Some(omode),
-                use_oc,
-                req.outline_corners,
-                req.majority_passes,
-                req.despeckle_strength,
-                &req.symmetry,
-            );
-            if req.style != "scene" && req.style != "tile" {
-                let use_anchor = if matches!(req.style.as_str(), "item" | "prop" | "weapon" | "effect" | "ui")
-                    && req.anchor == "bottom_center"
-                {
-                    "center"
+            let (art, meta_palette, meta_grid) = if req.original_resolution {
+                let mut art = raw.clone();
+                if req.backdrop == "transparent" && req.style != "scene" && req.style != "tile" {
+                    art = pipeline::chroma_key(&art, None, use_tol, use_erode, &req.key_mode);
+                }
+                let pal = if let Some(fp) = fixed_pal.as_deref() {
+                    fp.to_vec()
                 } else {
-                    req.anchor.as_str()
+                    let thumb = imageops::resize(&art, 64, 64, FilterType::Nearest);
+                    let px = pipeline::opaque_pixels(&thumb);
+                    if px.is_empty() {
+                        vec![]
+                    } else {
+                        let k = colors.min(32).min(px.len()).max(2);
+                        pipeline::kmeans_palette(&px, k, 10, 7, use_cs)
+                            .into_iter()
+                            .map(pipeline::rgb_to_hex)
+                            .collect()
+                    }
                 };
-                art = pipeline::fit_canvas(&art, w, h, use_anchor);
-            }
+                (art, pal, Value::Null)
+            } else {
+                let mut work = raw.clone();
+                if req.backdrop == "transparent" && req.style != "scene" && req.style != "tile" {
+                    work = pipeline::chroma_key(&work, None, use_tol, use_erode, &req.key_mode);
+                    work = pipeline::trim(&work, 0);
+                }
+                let (mut art, meta) = pipeline::to_pixel_art(
+                    &work,
+                    Some(w),
+                    if h != w { Some(h) } else { None },
+                    colors,
+                    fixed_pal.as_deref(),
+                    req.dither,
+                    outline_flag,
+                    &req.snap_mode,
+                    use_cs,
+                    Some(use_dm),
+                    req.dither_strength,
+                    Some(omode),
+                    use_oc,
+                    req.outline_corners,
+                    req.majority_passes,
+                    req.despeckle_strength,
+                    &req.symmetry,
+                );
+                if req.style != "scene" && req.style != "tile" {
+                    let use_anchor = if matches!(req.style.as_str(), "item" | "prop" | "weapon" | "effect" | "ui")
+                        && req.anchor == "bottom_center"
+                    {
+                        "center"
+                    } else {
+                        req.anchor.as_str()
+                    };
+                    art = pipeline::fit_canvas(&art, w, h, use_anchor);
+                }
+                (art, meta.palette, json!(meta.grid))
+            };
 
             let aid = new_id();
+            let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
             let files = vec![
                 ("source.png", pipeline::encode(&raw)?),
                 ("sprite.png", pipeline::encode(&art)?),
-                ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, 8))?),
+                ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?),
             ];
             let mut rec = self.store(
                 &cfg,
@@ -500,11 +556,12 @@ impl StudioService {
                     "prompt": p, "style": req.style, "view": req.view, "era": req.era,
                     "shading": req.shading, "lighting": req.lighting, "facing": req.facing,
                     "size": w, "height": art.height(), "width": art.width(), "colors": colors,
-                    "palette": meta.palette, "palette_name": req.palette.as_deref().unwrap_or("auto"),
-                    "seed": seed + idx as u64, "grid": meta.grid,
+                    "palette": meta_palette, "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                    "seed": seed + idx as u64, "grid": meta_grid,
                     "outline": outline_flag, "outline_mode": omode,
                     "dither_method": use_dm, "color_space": use_cs,
                     "symmetry": req.symmetry, "backdrop": req.backdrop, "extra": req.extra,
+                    "original_resolution": req.original_resolution, "raw_prompt": req.raw_prompt,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                 }),
             )?;
@@ -532,7 +589,7 @@ impl StudioService {
         let data_dir = cfg.data_dir_path();
         let s = &cfg.pipeline;
 
-        let size = req.size.clamp(8, 128);
+        let size = req.size.clamp(8, 512);
         let colors = req.colors.clamp(2, 64);
         let mode = if matches!(req.mode.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
             req.mode.as_str()
@@ -544,7 +601,21 @@ impl StudioService {
             .dither_method
             .as_deref()
             .unwrap_or(if req.dither { "bayer4" } else { "none" });
-        let p = prompt::build_tile_prompt(&req.prompt, colors as u32, size, &req.extra, &req.era, "even", "");
+        let p = if req.raw_prompt {
+            if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                req.prompt.trim().to_string()
+            }
+        } else if !req.custom_prompt.trim().is_empty() {
+            req.custom_prompt.trim().to_string()
+        } else {
+            prompt::apply_prompt_template(
+                prompt::build_tile_prompt(&req.prompt, colors as u32, size, &req.extra, &req.era, "even", ""),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            )
+        };
         let seed = random_seed(req.seed);
 
         let raws = self
@@ -598,10 +669,11 @@ impl StudioService {
         let seam = pipeline::seam_score(&tile);
 
         let aid = new_id();
+        let prev_scale = (512 / (size * 3).max(1)).clamp(1, 4);
         let files = vec![
             ("source.png", pipeline::encode(&raw)?),
             ("tile.png", pipeline::encode(&tile)?),
-            ("preview.png", pipeline::encode(&pipeline::tile_preview(&tile, 3, 4, &req.preview_layout))?),
+            ("preview.png", pipeline::encode(&pipeline::tile_preview(&tile, 3, prev_scale, &req.preview_layout))?),
         ];
         self.store(
             &cfg,
@@ -627,7 +699,7 @@ impl StudioService {
         let s = &cfg.pipeline;
 
         let src = pipeline::decode(&req.image_bytes)?;
-        let w = req.size.unwrap_or(src.width()).clamp(8, 256);
+        let w = req.size.unwrap_or(src.width()).clamp(8, 1024);
         let h = ((src.height() as f32 * (w as f32 / src.width().max(1) as f32)).round() as u32).max(1);
         let colors = req.colors.clamp(2, 64);
         let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
@@ -635,15 +707,36 @@ impl StudioService {
         let use_tol = req.key_tolerance.unwrap_or(s.key_tolerance);
 
         let mut fixed = get_palette(&data_dir, req.palette.as_deref());
+        let mut blend_src_pal: Option<Vec<String>> = None;
         if fixed.is_none() && req.keep_palette {
             let px = pipeline::opaque_pixels(&src);
             if !px.is_empty() {
-                let pal = pipeline::kmeans_palette(&px, colors.min(px.len()).max(2), 18, 7, use_cs);
-                fixed = Some(pal.into_iter().map(pipeline::rgb_to_hex).collect());
+                if req.blend_palette {
+                    let k = (colors / 2).max(2).min(px.len());
+                    let pal = pipeline::kmeans_palette(&px, k, 18, 7, use_cs);
+                    blend_src_pal = Some(pal.into_iter().map(pipeline::rgb_to_hex).collect());
+                } else {
+                    let pal = pipeline::kmeans_palette(&px, colors.min(px.len()).max(2), 18, 7, use_cs);
+                    fixed = Some(pal.into_iter().map(pipeline::rgb_to_hex).collect());
+                }
             }
         }
 
-        let p = prompt::build_edit_prompt(&req.instruction, colors as u32, w, &req.era, "");
+        let p = if req.raw_prompt {
+            if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                req.instruction.trim().to_string()
+            }
+        } else if !req.custom_prompt.trim().is_empty() {
+            req.custom_prompt.trim().to_string()
+        } else {
+            prompt::apply_prompt_template(
+                prompt::build_edit_prompt(&req.instruction, colors as u32, w, &req.era, ""),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            )
+        };
         let mask_img = match &req.mask_bytes {
             Some(mb) => Some(pipeline::decode(mb)?),
             None => None,
@@ -703,6 +796,21 @@ impl StudioService {
         };
 
         let work = pipeline::trim(&pipeline::chroma_key(&raw, None, use_tol, s.erode_px, "smart"), 0);
+        if let Some(src_pal) = blend_src_pal {
+            let new_px = pipeline::opaque_pixels(&work);
+            let mut merged = src_pal;
+            if !new_px.is_empty() {
+                let rem = (colors - merged.len()).max(2).min(new_px.len());
+                let extra = pipeline::kmeans_palette(&new_px, rem, 14, 7, use_cs);
+                for rgb in extra {
+                    let hx = pipeline::rgb_to_hex(rgb);
+                    if !merged.contains(&hx) && merged.len() < colors {
+                        merged.push(hx);
+                    }
+                }
+            }
+            fixed = Some(merged);
+        }
         let (mut art, meta) = pipeline::to_pixel_art(
             &work,
             Some(w),
@@ -728,10 +836,11 @@ impl StudioService {
         }
 
         let aid = new_id();
+        let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
         let mut files = vec![
             ("source.png", pipeline::encode(&raw)?),
             ("sprite.png", pipeline::encode(&art)?),
-            ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, 8))?),
+            ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?),
             ("before.png", req.image_bytes),
         ];
         if let Some(mk) = &mask_img {
@@ -761,23 +870,37 @@ impl StudioService {
         let s = &cfg.pipeline;
 
         let frames = req.frames.clamp(2, 12);
-        let size = req.size.clamp(8, 128);
+        let size = req.size.clamp(8, 256);
         let colors = req.colors.clamp(2, 64);
         let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
         let use_dm = req.dither_method.as_deref().unwrap_or("none");
-        let p = prompt::build_sheet_prompt(
-            &req.prompt,
-            &req.motion,
-            frames,
-            &req.style,
-            &req.view,
-            colors as u32,
-            size,
-            &req.era,
-            &req.shading,
-            &req.facing,
-            "",
-        );
+        let p = if req.raw_prompt {
+            if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                req.prompt.trim().to_string()
+            }
+        } else if !req.custom_prompt.trim().is_empty() {
+            req.custom_prompt.trim().to_string()
+        } else {
+            prompt::apply_prompt_template(
+                prompt::build_sheet_prompt(
+                    &req.prompt,
+                    &req.motion,
+                    frames,
+                    &req.style,
+                    &req.view,
+                    colors as u32,
+                    size,
+                    &req.era,
+                    &req.shading,
+                    &req.facing,
+                    "",
+                ),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            )
+        };
         let cw = ((frames * 256).clamp(1536, 2048) / 16) * 16;
         let seed = random_seed(req.seed);
 
@@ -930,7 +1053,24 @@ impl StudioService {
             None => None,
         };
         let length = 17u32;
-        let p = prompt::build_video_prompt(&req.prompt, &req.motion, colors as u32, &req.era, "");
+        let p = if req.raw_prompt {
+            if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                req.prompt.trim().to_string()
+            }
+        } else if !req.custom_prompt.trim().is_empty() {
+            req.custom_prompt.trim().to_string()
+        } else {
+            let mut base = prompt::build_video_prompt(&req.prompt, &req.motion, colors as u32, &req.era, "");
+            if req.motion_gain > 1.4 {
+                base.push_str(", expressive dynamic motion");
+            }
+            if req.loop_anim {
+                base.push_str(", seamless start-to-end loop");
+            }
+            prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
+        };
         let seed = random_seed(req.seed);
 
         let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
@@ -942,7 +1082,18 @@ impl StudioService {
             } else {
                 None
             };
-            let wf = build_wan_workflow(&cfg, &p, video_size, video_size, length, seed, init_name.as_deref());
+            let wf = build_wan_workflow(
+                &cfg,
+                &p,
+                video_size,
+                video_size,
+                length,
+                seed,
+                init_name.as_deref(),
+                req.steps,
+                req.video_cfg,
+                req.negative_prompt.as_deref(),
+            );
             let bytes = self.comfy.run_workflow_ws(wf, "10", 2400).await?;
             let mut v = Vec::with_capacity(bytes.len());
             for b in bytes {
@@ -1013,6 +1164,7 @@ impl StudioService {
                 "palette_name": req.palette.as_deref().unwrap_or("auto"),
                 "width": sheet_img.width(), "height": sheet_img.height(),
                 "model": "wan2.2-ti2v-5b", "frame_files": owned_names,
+                "video_frames": raw_frames.len(), "warnings": Vec::<String>::new(),
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
         )
@@ -1039,8 +1191,8 @@ impl StudioService {
         let fixed = get_palette(&data_dir, req.palette.as_deref());
         let (art, meta) = pipeline::pixelate(
             &img,
-            req.width,
-            req.height,
+            req.width.clamp(8, 1024),
+            req.height.map(|v| v.clamp(8, 1024)),
             req.colors,
             fixed.as_deref(),
             req.dither,
@@ -1057,9 +1209,10 @@ impl StudioService {
         );
 
         let aid = new_id();
+        let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
         let files = vec![
             ("sprite.png", pipeline::encode(&art)?),
-            ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, 8))?),
+            ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?),
             ("source.png", req.image_bytes),
         ];
         self.store(
@@ -1352,4 +1505,37 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         obj.insert("frame_urls".into(), json!(frame_urls));
     }
     meta
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn generate_original_res_and_raw_prompt_mock() {
+        let dir = std::env::temp_dir().join(format!("polypix64_studio_test_{}", Uuid::new_v4().simple()));
+        let mut cfg = AppConfig::default();
+        cfg.comfy.mode = ConnectionMode::Mock;
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+
+        let res = studio
+            .generate_sprite(GenerateReq {
+                prompt: "raw wizard prompt".into(),
+                raw_prompt: true,
+                original_resolution: true,
+                size: 1024,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(res["width"], 1024);
+        assert_eq!(res["height"], 1024);
+        assert_eq!(res["prompt"], "raw wizard prompt");
+        assert_eq!(res["original_resolution"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

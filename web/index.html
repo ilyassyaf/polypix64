@@ -81,6 +81,11 @@
         <textarea id="genPrompt" rows="3" spellcheck="false"
           placeholder="a blue wizard holding a wooden staff"></textarea>
       </label>
+      <div class="preset-bar">
+        <select id="genPromptPreset" title="Load a saved prompt preset"><option value="">Prompt presets…</option></select>
+        <button class="btn ghost tiny" id="btnSavePreset" type="button" title="Save current prompt as preset">+ Save</button>
+        <button class="btn ghost tiny" id="btnDelPreset" type="button" title="Delete selected preset">✕</button>
+      </div>
       <div class="chips" id="styleChips"></div>
       <div class="row2">
         <label class="field"><span class="label">Era / Style</span>
@@ -95,18 +100,27 @@
           <select id="genSize">
             <option>16</option><option>24</option><option>32</option><option>48</option>
             <option selected>64</option><option>96</option><option>128</option><option>192</option>
+            <option>256</option><option>512</option><option>1024</option>
+            <option value="custom">Custom…</option>
+            <option value="original">Original (AI)</option>
           </select>
         </label>
         <label class="field"><span class="label">Height</span>
           <select id="genHeight">
             <option value="0" selected>Square</option>
             <option>16</option><option>24</option><option>32</option><option>48</option>
-            <option>64</option><option>96</option><option>128</option>
+            <option>64</option><option>96</option><option>128</option><option>192</option>
+            <option>256</option><option>512</option><option>1024</option>
+            <option value="custom">Custom…</option>
           </select>
         </label>
         <label class="field"><span class="label">Variants</span>
           <select id="genCount"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
         </label>
+      </div>
+      <div class="row2" id="genCustomDimRow" hidden>
+        <label class="field"><span class="label">Custom W</span><input type="number" id="genCustomW" min="8" max="1024" value="256" /></label>
+        <label class="field"><span class="label">Custom H</span><input type="number" id="genCustomH" min="8" max="1024" value="256" /></label>
       </div>
       <div class="row2">
         <label class="field">
@@ -142,6 +156,7 @@
       </div>
       <div class="toggles">
         <label class="check"><input type="checkbox" id="genAdvanced" /> more options</label>
+        <label class="check" title="Send prompt verbatim with no automatic pixel-art clauses or prefix/suffix"><input type="checkbox" id="genRawPrompt" /> raw prompt</label>
         <label class="check" title="Perceptual Oklab vs RGB colour matching">
           <select id="genColorSpace" class="mini-sel">
             <option value="oklab" selected>Oklab</option>
@@ -300,6 +315,7 @@
       </div>
       <div class="toggles">
         <label class="check"><input type="checkbox" id="editKeepPalette" checked /> keep sprite palette</label>
+        <label class="check" title="Keep sprite palette while allowing new colours for edited regions"><input type="checkbox" id="editBlendPalette" /> blend new colours</label>
         <label class="check"><input type="checkbox" id="editOutline" /> outline</label>
       </div>
       <div class="row3" style="margin-top:6px">
@@ -321,7 +337,7 @@
       </label>
       <div class="row2">
         <label class="field"><span class="label">Tile size</span>
-          <select id="tileSize"><option>16</option><option>24</option><option selected>32</option><option>48</option><option>64</option><option>96</option></select>
+          <select id="tileSize"><option>16</option><option>24</option><option selected>32</option><option>48</option><option>64</option><option>96</option><option>128</option><option>256</option><option>512</option></select>
         </label>
         <label class="field"><span class="label">Colours <b id="tileColorsVal">16</b></span>
           <input type="range" id="tileColors" min="4" max="48" value="16" />
@@ -363,10 +379,15 @@
       </label>
       <div class="row2">
         <label class="field"><span class="label">Width (px)</span>
-          <select id="pixelWidth"><option>16</option><option>24</option><option>32</option><option>48</option><option selected>64</option><option>96</option><option>128</option><option>192</option></select>
+          <select id="pixelWidth"><option>16</option><option>24</option><option>32</option><option>48</option><option selected>64</option><option>96</option><option>128</option><option>192</option><option>256</option><option>512</option><option value="custom">Custom…</option></select>
         </label>
         <label class="field"><span class="label">Colours <b id="pixelColorsVal">24</b></span>
           <input type="range" id="pixelColors" min="2" max="64" value="24" />
+        </label>
+      </div>
+      <div class="row2" id="pixelCustomRow" hidden>
+        <label class="field"><span class="label">Custom Width (px)</span>
+          <input type="number" id="pixelCustomW" min="8" max="1024" value="256" />
         </label>
       </div>
       <div class="row2">
@@ -402,6 +423,7 @@
         </label>
       </div>
       <button class="btn primary big" id="btnPixelate"><span class="spinner"></span><span class="lbl">Downgrade to 64-Bit</span></button>
+      <button class="btn ghost big" id="btnPixelateCanvas" type="button">Pixelate Current Canvas</button>
       <p class="hint">Turn any illustration or photo into grid-true pixel art.</p>
     </section>
 
@@ -732,6 +754,14 @@
       <label class="field"><span class="label">Default Negative Prompt</span>
         <input id="setNeg" placeholder="leave blank for Turbo zero-out" />
       </label>
+      <div class="row2">
+        <label class="field"><span class="label">Global Prompt Prefix</span>
+          <input id="setPromptPrefix" placeholder="e.g. masterpiece, sharp pixels" />
+        </label>
+        <label class="field"><span class="label">Global Prompt Suffix</span>
+          <input id="setPromptSuffix" placeholder="e.g. game-ready sprite" />
+        </label>
+      </div>
       <div class="row3">
         <label class="field"><span class="label">Video Steps</span><input type="number" id="setVidSteps" min="1" max="60" /></label>
         <label class="field"><span class="label">Video CFG</span><input type="number" id="setVidCfg" step="0.5" min="0.5" max="20" /></label>
@@ -781,17 +811,18 @@
   <div class="modal-card">
     <h2>Canvas Size</h2>
     <div class="row2">
-      <label class="field"><span class="label">Width</span><input type="number" id="cvWidth" value="64" min="8" max="256" /></label>
-      <label class="field"><span class="label">Height</span><input type="number" id="cvHeight" value="64" min="8" max="256" /></label>
+      <label class="field"><span class="label">Width</span><input type="number" id="cvWidth" value="64" min="8" max="1024" /></label>
+      <label class="field"><span class="label">Height</span><input type="number" id="cvHeight" value="64" min="8" max="1024" /></label>
     </div>
     <div class="chips" id="cvPresets">
       <button class="chip" data-w="16" data-h="16">16×16</button>
       <button class="chip" data-w="32" data-h="32">32×32</button>
       <button class="chip" data-w="48" data-h="48">48×48</button>
       <button class="chip" data-w="64" data-h="64">64×64</button>
-      <button class="chip" data-w="32" data-h="64">32×64</button>
-      <button class="chip" data-w="64" data-h="32">64×32</button>
-      <button class="chip" data-w="128" data-h="72">128×72</button>
+      <button class="chip" data-w="128" data-h="128">128×128</button>
+      <button class="chip" data-w="256" data-h="256">256×256</button>
+      <button class="chip" data-w="512" data-h="512">512×512</button>
+      <button class="chip" data-w="1024" data-h="1024">1024×1024</button>
     </div>
     <div class="row3">
       <button class="btn" id="cvResizeCrop">Resize (crop)</button>

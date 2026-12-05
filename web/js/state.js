@@ -310,6 +310,7 @@ export function markDirty() { state.dirty++; }
 export function saveLocal() {
   const p = state.project;
   if (!p) return;
+  if (p.w * p.h > 65536) return;
   const data = {
     name: p.name, w: p.w, h: p.h, fps: p.fps, palette: p.palette,
     frames: p.frames.map((f) => ({

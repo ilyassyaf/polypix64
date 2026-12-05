@@ -668,6 +668,7 @@
     <div class="modal-tabs">
       <button class="modal-tab active" data-stab="connection" type="button">Engine Connection</button>
       <button class="modal-tab" data-stab="models" type="button">Models &amp; Defaults</button>
+      <button class="modal-tab" data-stab="hotkeys" type="button">Hotkeys &amp; Input</button>
     </div>
 
     <div class="stab-pane active" id="stabConnection">
@@ -745,9 +746,30 @@
       </div>
     </div>
 
+    <div class="stab-pane" id="stabHotkeys">
+      <div class="row-inline" style="justify-content:space-between">
+        <label class="field" style="flex:1">
+          <span class="label">Canvas Right-Click Action</span>
+          <select id="setRightClick">
+            <option value="erase">Erase pixel (Shift+Right-Click for menu)</option>
+            <option value="eyedropper">Eyedropper (pick colour)</option>
+            <option value="menu">Open context menu</option>
+          </select>
+        </label>
+        <button class="btn ghost tiny" id="btnResetHotkeys" type="button" style="margin-top:16px">Reset Hotkeys</button>
+      </div>
+      <span class="hint">Click any key badge below and press a new key to rebind (Esc to cancel). <code>Ctrl+Enter</code> runs the active tab.</span>
+      <div class="hotkey-list" id="hotkeyList"></div>
+    </div>
+
     <div class="row2">
       <button class="btn primary" id="setSave">Save Settings</button>
       <button class="btn ghost" id="setReset">Reset Defaults</button>
+    </div>
+    <div class="row2">
+      <button class="btn ghost tiny" id="btnExportProfile" type="button">Export Setup (.json)</button>
+      <button class="btn ghost tiny" id="btnImportProfile" type="button">Import Setup (.json)</button>
+      <input type="file" id="profileFileInput" accept=".json,application/json" hidden />
     </div>
     <button class="btn ghost" id="setClose">close</button>
     <a class="donate-link" href="https://sociabuzz.com/ilyassyaf/tribe" target="_blank" rel="noopener noreferrer">☕ Insert Coin — Buy Me a Coffee (Support PolyPix64)</a>
@@ -804,6 +826,7 @@
   </div>
 </div>
 
+<div class="ctx-menu" id="ctxMenu" role="menu"></div>
 <div class="toast" id="toast"></div>
 <script type="module" src="/web/js/app.js"></script>
 </body>

@@ -3,7 +3,7 @@ import { api, loadImage, fileToDataURL } from './api.js';
 import {
   state, newProject, resizeProject, addFrame, deleteFrame, moveFrame, frame, layer,
   pushUndo, markDirty, saveLocal, loadLocal, exportProjectJSON, importProjectJSON,
-  composite, undo as undoState, redo as redoState,
+  composite, undo as undoState, redo as redoState, setPixel, getPixel, rgbaToHex,
   moveLayer, mergeLayerDown, setLayerOpacity, flipLayerH, flipLayerV, rotateLayer90,
 } from './state.js';
 import {
@@ -14,6 +14,84 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const THEME_KEY = 'polypix64.theme.v1';
+const PREFS_KEY = 'polypix64.prefs.v1';
+const HOTKEYS_KEY = 'polypix64.hotkeys.v1';
+const DEFAULT_HOTKEYS = {
+  pencil: 'b', eraser: 'e', fill: 'g', replace: 'c', shade: 's',
+  line: 'l', rect: 'r', ellipse: 'o', eyedropper: 'i', pan: 'h',
+  symmetry: 'm', grid: 'k', fitZoom: 'f', play: ' ',
+  brushDown: '[', brushUp: ']', zoomIn: '=', zoomOut: '-',
+  prevFrame: 'arrowleft', nextFrame: 'arrowright',
+};
+const HOTKEY_LABELS = {
+  pencil: 'Pencil', eraser: 'Eraser', fill: 'Flood Fill', replace: 'Color Replace',
+  shade: 'Shade', line: 'Line', rect: 'Rectangle', ellipse: 'Ellipse',
+  eyedropper: 'Eyedropper', pan: 'Pan', symmetry: 'Cycle Symmetry', grid: 'Toggle Grid',
+  fitZoom: 'Fit Zoom', play: 'Play / Pause', brushDown: 'Brush Size -', brushUp: 'Brush Size +',
+  zoomIn: 'Zoom In', zoomOut: 'Zoom Out', prevFrame: 'Prev Frame', nextFrame: 'Next Frame',
+};
+let hotkeys = loadHotkeys();
+let recordingAction = null;
+
+function loadHotkeys() {
+  try {
+    const raw = localStorage.getItem(HOTKEYS_KEY);
+    if (raw) return { ...DEFAULT_HOTKEYS, ...JSON.parse(raw) };
+  } catch {}
+  return { ...DEFAULT_HOTKEYS };
+}
+function saveHotkeys() {
+  try { localStorage.setItem(HOTKEYS_KEY, JSON.stringify(hotkeys)); } catch {}
+}
+function loadPrefs() {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p.rightClickMode) state.rightClickMode = p.rightClickMode;
+    }
+  } catch {}
+}
+function savePrefs() {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify({ rightClickMode: state.rightClickMode })); } catch {}
+}
+function formatKeyLabel(k) {
+  if (k === ' ') return 'Space';
+  if (k === 'arrowleft') return '←';
+  if (k === 'arrowright') return '→';
+  if (k === 'arrowup') return '↑';
+  if (k === 'arrowdown') return '↓';
+  return k.length === 1 ? k.toUpperCase() : k;
+}
+function closeContextMenu() {
+  const m = $('ctxMenu');
+  if (m) m.classList.remove('open');
+}
+function openContextMenu(x, y, items) {
+  const m = $('ctxMenu');
+  if (!m) return;
+  m.innerHTML = '';
+  items.forEach((it) => {
+    if (it.sep) {
+      const sep = document.createElement('div');
+      sep.className = 'ctx-sep';
+      m.appendChild(sep);
+      return;
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ctx-item';
+    b.innerHTML = `<span>${it.label}</span>${it.kbd ? `<span class="ctx-kbd">${it.kbd}</span>` : ''}`;
+    b.onclick = () => { closeContextMenu(); it.action(); };
+    m.appendChild(b);
+  });
+  m.classList.add('open');
+  const rect = m.getBoundingClientRect();
+  const px = Math.min(x, window.innerWidth - rect.width - 8);
+  const py = Math.min(y, window.innerHeight - rect.height - 8);
+  m.style.left = `${Math.max(4, px)}px`;
+  m.style.top = `${Math.max(4, py)}px`;
+}
 let CONFIG = null;
 let busy = false;
 let playTimer = null;
@@ -65,6 +143,7 @@ async function boot() {
     };
   }
   initEditor();
+  loadPrefs();
   const saved = loadLocal();
   state.project = saved || newProject(64, 64, 10);
   state.project.current = 0;
@@ -73,6 +152,43 @@ async function boot() {
   hooks.onChange = () => { scheduleSave(); renderPanels(); };
   hooks.onColor = (hex) => { state.color = hex; $('colorPick').value = hex; renderSwatches(); };
   hooks.onStatus = updateMaskHint;
+  hooks.onContextMenu = (cx, cy, cell) => {
+    openContextMenu(cx, cy, [
+      {
+        label: 'Eyedrop pixel',
+        kbd: formatKeyLabel(hotkeys.eyedropper),
+        action: () => {
+          const p = state.project;
+          if (cell.x < 0 || cell.y < 0 || cell.x >= p.w || cell.y >= p.h) return;
+          const data = composite(frame(p), p.w, p.h);
+          const idx = (cell.y * p.w + cell.x) * 4;
+          if (data[idx + 3] > 0) hooks.onColor(rgbaToHex([data[idx], data[idx + 1], data[idx + 2]]));
+        },
+      },
+      {
+        label: 'Clear pixel',
+        action: () => {
+          const p = state.project;
+          if (cell.x < 0 || cell.y < 0 || cell.x >= p.w || cell.y >= p.h) return;
+          pushUndo(); setPixel(layer(), cell.x, cell.y, p.w, [0, 0, 0, 0]);
+          markDirty(); render(); renderPanels(); scheduleSave();
+        },
+      },
+      { sep: true },
+      { label: 'Flip Horizontal', action: () => { flipLayerH(); render(); renderPanels(); scheduleSave(); } },
+      { label: 'Flip Vertical', action: () => { flipLayerV(); render(); renderPanels(); scheduleSave(); } },
+      { label: 'Rotate 90°', action: () => { if (!rotateLayer90()) toast('Rotate 90° requires square canvas', true); else { render(); renderPanels(); scheduleSave(); } } },
+      { label: 'Clear Layer', action: () => { pushUndo(); layer().data.fill(0); render(); renderPanels(); scheduleSave(); } },
+      { sep: true },
+      { label: 'Fit Zoom', kbd: formatKeyLabel(hotkeys.fitZoom), action: () => fitZoom() },
+      { label: 'Undo', kbd: 'Ctrl+Z', action: () => undo() },
+      { label: 'Redo', kbd: 'Ctrl+Y', action: () => redo() },
+    ]);
+  };
+  document.addEventListener('pointerdown', (e) => {
+    const m = $('ctxMenu');
+    if (m && m.classList.contains('open') && !m.contains(e.target)) closeContextMenu();
+  });
 
   wireTabs();
   wireTopbar();
@@ -234,12 +350,27 @@ function renderPanels() {
 function renderSwatches() {
   const box = $('swatches');
   box.innerHTML = '';
-  state.project.palette.forEach((hex) => {
+  state.project.palette.forEach((hex, idx) => {
     const d = document.createElement('div');
     d.className = 'sw' + (hex.toLowerCase() === state.color.toLowerCase() ? ' active' : '');
     d.style.background = hex;
     d.title = hex;
     d.onclick = () => { state.color = hex; $('colorPick').value = hex; renderSwatches(); };
+    d.oncontextmenu = (e) => {
+      e.preventDefault();
+      openContextMenu(e.clientX, e.clientY, [
+        { label: `Use ${hex}`, action: () => { state.color = hex; $('colorPick').value = hex; renderSwatches(); } },
+        { label: 'Copy hex', action: () => { navigator.clipboard?.writeText(hex); toast(`Copied ${hex}`); } },
+        {
+          label: 'Remove swatch',
+          action: () => {
+            if (state.project.palette.length <= 2) { toast('Keep at least 2 swatches', true); return; }
+            state.project.palette.splice(idx, 1);
+            renderSwatches(); scheduleSave();
+          },
+        },
+      ]);
+    };
     box.appendChild(d);
   });
 }
@@ -270,6 +401,30 @@ function renderLayers() {
       const n = prompt('Layer name', l.name);
       if (n) { l.name = n; renderLayers(); }
     };
+    row.oncontextmenu = (e) => {
+      e.preventDefault();
+      openContextMenu(e.clientX, e.clientY, [
+        { label: l.visible ? 'Hide layer' : 'Show layer', action: () => { l.visible = !l.visible; markDirty(); render(); renderLayers(); scheduleSave(); } },
+        {
+          label: 'Duplicate layer',
+          action: () => {
+            pushUndo();
+            f.layers.splice(i + 1, 0, { name: `${l.name} copy`, visible: l.visible, opacity: l.opacity, data: new Uint8ClampedArray(l.data) });
+            state.project.layer = i + 1;
+            render(); renderLayers(); scheduleSave();
+          },
+        },
+        {
+          label: 'Delete layer',
+          action: () => {
+            if (f.layers.length <= 1) { toast('Cannot delete last layer', true); return; }
+            pushUndo(); f.layers.splice(i, 1);
+            state.project.layer = Math.min(state.project.layer, f.layers.length - 1);
+            render(); renderLayers(); scheduleSave();
+          },
+        },
+      ]);
+    };
     box.appendChild(row);
   });
 }
@@ -287,6 +442,17 @@ function renderFrames() {
     n.className = 'n'; n.textContent = i + 1;
     d.appendChild(n);
     d.onclick = () => { state.project.current = i; render(); renderFrames(); };
+    d.oncontextmenu = (e) => {
+      e.preventDefault();
+      state.project.current = i;
+      render(); renderFrames();
+      openContextMenu(e.clientX, e.clientY, [
+        { label: 'Duplicate frame', action: () => { pushUndo(); addFrame(true); afterFrameEdit(); } },
+        { label: 'Move left', action: () => { pushUndo(); moveFrame(-1); afterFrameEdit(); } },
+        { label: 'Move right', action: () => { pushUndo(); moveFrame(1); afterFrameEdit(); } },
+        { label: 'Delete frame', action: () => { pushUndo(); deleteFrame(); afterFrameEdit(); } },
+      ]);
+    };
     box.appendChild(d);
   });
   const add = document.createElement('div');
@@ -1025,13 +1191,112 @@ function wireModals() {
     fillModelOpts('setScheduler', m.schedulers, s.scheduler);
   };
 
+  const renderHotkeyList = () => {
+    const list = $('hotkeyList');
+    if (!list) return;
+    list.innerHTML = '';
+    Object.keys(HOTKEY_LABELS).forEach((action) => {
+      const row = document.createElement('div');
+      row.className = 'hotkey-row';
+      const lbl = document.createElement('span');
+      lbl.textContent = HOTKEY_LABELS[action];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'hotkey-key' + (recordingAction === action ? ' recording' : '');
+      btn.textContent = recordingAction === action ? 'Press key…' : formatKeyLabel(hotkeys[action] || '');
+      btn.onclick = () => {
+        recordingAction = recordingAction === action ? null : action;
+        renderHotkeyList();
+      };
+      row.appendChild(lbl);
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+  };
+
   const switchSettingsTab = (tabName) => {
     document.querySelectorAll('#settingsModal .modal-tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.stab === tabName);
     });
     if ($('stabConnection')) $('stabConnection').classList.toggle('active', tabName === 'connection');
     if ($('stabModels')) $('stabModels').classList.toggle('active', tabName === 'models');
+    if ($('stabHotkeys')) $('stabHotkeys').classList.toggle('active', tabName === 'hotkeys');
+    if (tabName === 'hotkeys') renderHotkeyList();
   };
+
+  if ($('setRightClick')) {
+    $('setRightClick').onchange = () => {
+      state.rightClickMode = $('setRightClick').value;
+      savePrefs();
+    };
+  }
+  if ($('btnResetHotkeys')) {
+    $('btnResetHotkeys').onclick = () => {
+      hotkeys = { ...DEFAULT_HOTKEYS };
+      recordingAction = null;
+      saveHotkeys();
+      renderHotkeyList();
+      toast('Hotkeys reset to defaults');
+    };
+  }
+  if ($('btnExportProfile')) {
+    $('btnExportProfile').onclick = async () => {
+      try {
+        const srv = await api.exportSettings();
+        const bundle = {
+          ...srv,
+          ui: {
+            theme: document.documentElement.dataset.theme || 'polypix64',
+            rightClickMode: state.rightClickMode,
+            hotkeys,
+          },
+        };
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        download(url, 'polypix64-setup.json');
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        toast('Exported polypix64-setup.json');
+      } catch (e) {
+        toast('Export failed: ' + e.message, true);
+      }
+    };
+  }
+  if ($('btnImportProfile') && $('profileFileInput')) {
+    $('btnImportProfile').onclick = () => $('profileFileInput').click();
+    $('profileFileInput').onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        const saved = await api.importSettings(data);
+        applySettingsToUI(saved);
+        if (data.ui) {
+          if (data.ui.theme) {
+            document.documentElement.dataset.theme = data.ui.theme;
+            localStorage.setItem(THEME_KEY, data.ui.theme);
+            if ($('themeSelect')) $('themeSelect').value = data.ui.theme;
+          }
+          if (data.ui.rightClickMode) {
+            state.rightClickMode = data.ui.rightClickMode;
+            savePrefs();
+            if ($('setRightClick')) $('setRightClick').value = state.rightClickMode;
+          }
+          if (data.ui.hotkeys) {
+            hotkeys = { ...DEFAULT_HOTKEYS, ...data.ui.hotkeys };
+            saveHotkeys();
+            renderHotkeyList();
+          }
+        }
+        CONFIG = await api.config();
+        refreshPaletteSelects();
+        refreshHealth();
+        toast('Imported setup profile!');
+      } catch (err) {
+        toast('Import failed: ' + err.message, true);
+      }
+      e.target.value = '';
+    };
+  }
 
   document.querySelectorAll('#settingsModal .modal-tab').forEach((b) => {
     b.onclick = () => switchSettingsTab(b.dataset.stab);
@@ -1114,6 +1379,9 @@ function wireModals() {
     $('setColorSpace').value = s.color_space;
     $('setKeyTol').value = s.key_tolerance;
     $('setErode').value = s.erode_px;
+    if ($('setRightClick')) $('setRightClick').value = state.rightClickMode || 'erase';
+    recordingAction = null;
+    renderHotkeyList();
     switchSettingsTab('connection');
     $('settingsModal').classList.add('open');
   };
@@ -1393,26 +1661,53 @@ async function exportFormat(fmt) {
 // ---------------------------------------------------------------- keys & toolbar
 function wireKeys() {
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeContextMenu();
+    if (recordingAction) {
+      e.preventDefault();
+      if (e.key !== 'Escape') {
+        hotkeys[recordingAction] = e.key.toLowerCase();
+        saveHotkeys();
+      }
+      recordingAction = null;
+      const list = $('hotkeyList');
+      if (list) {
+        list.querySelectorAll('.hotkey-key').forEach((b, idx) => {
+          const act = Object.keys(HOTKEY_LABELS)[idx];
+          b.classList.remove('recording');
+          b.textContent = formatKeyLabel(hotkeys[act] || '');
+        });
+      }
+      return;
+    }
+    if (e.ctrlKey && e.key === 'Enter') {
+      e.preventDefault();
+      const activeTab = document.querySelector('.tab.active')?.dataset.tab || 'generate';
+      const btnMap = { generate: 'btnGenerate', animate: 'btnAnimate', edit: 'btnEdit', tiles: 'btnTile', pixelate: 'btnPixelate' };
+      $(btnMap[activeTab])?.click();
+      return;
+    }
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
     const k = e.key.toLowerCase();
-    const map = {
-      b: 'pencil', e: 'eraser', g: 'fill', c: 'replace', s: 'shade',
-      l: 'line', r: 'rect', o: 'ellipse', i: 'eyedropper', h: 'pan',
-    };
-    if (map[k]) {
-      state.tool = map[k];
+    const tools = ['pencil', 'eraser', 'fill', 'replace', 'shade', 'line', 'rect', 'ellipse', 'eyedropper', 'pan'];
+    const matchedTool = tools.find((t) => hotkeys[t] === k);
+    if (matchedTool) {
+      state.tool = matchedTool;
       document.querySelectorAll('.tool[data-tool]').forEach((t) => t.classList.toggle('active', t.dataset.tool === state.tool));
       return;
     }
     if (e.ctrlKey && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (e.ctrlKey && k === 'y') { e.preventDefault(); redo(); return; }
-    if (k === '[') { state.brush = Math.max(1, state.brush - 1); $('brushSize').textContent = state.brush; }
-    if (k === ']') { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; }
-    if (k === '+' || k === '=') setZoom(state.zoom + 1);
-    if (k === '-') setZoom(state.zoom - 1);
-    if (k === 'arrowright') { state.project.current = Math.min(state.project.frames.length - 1, state.project.current + 1); render(); renderFrames(); }
-    if (k === 'arrowleft') { state.project.current = Math.max(0, state.project.current - 1); render(); renderFrames(); }
+    if (k === hotkeys.symmetry) { $('btnSymmetry')?.click(); return; }
+    if (k === hotkeys.grid) { $('gridToggle')?.click(); return; }
+    if (k === hotkeys.fitZoom) { fitZoom(); return; }
+    if (k === hotkeys.play) { e.preventDefault(); $('btnPlay')?.click(); return; }
+    if (k === hotkeys.brushDown) { state.brush = Math.max(1, state.brush - 1); $('brushSize').textContent = state.brush; }
+    if (k === hotkeys.brushUp) { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; }
+    if (k === hotkeys.zoomIn || (hotkeys.zoomIn === '=' && k === '+')) setZoom(state.zoom + 1);
+    if (k === hotkeys.zoomOut) setZoom(state.zoom - 1);
+    if (k === hotkeys.nextFrame) { state.project.current = Math.min(state.project.frames.length - 1, state.project.current + 1); render(); renderFrames(); }
+    if (k === hotkeys.prevFrame) { state.project.current = Math.max(0, state.project.current - 1); render(); renderFrames(); }
     if (k === 'delete' || k === 'backspace') {
       pushUndo();
       layer().data.fill(0);

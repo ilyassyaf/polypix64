@@ -403,6 +403,79 @@ impl AppConfig {
         self.pipeline = PipelineSettings::default();
         self.save_to(cfg_path)
     }
+
+    pub fn export_profile_json(&self, data_dir: &Path) -> Value {
+        let custom_palettes: Vec<Value> = crate::palettes::list_palettes(data_dir)
+            .into_iter()
+            .filter(|p| p.custom)
+            .map(|p| json!({ "id": p.id, "name": p.name, "colors": p.colors }))
+            .collect();
+        json!({
+            "format": "polypix64-profile",
+            "version": 1,
+            "comfy": {
+                "mode": self.comfy.mode.as_str(),
+                "url": self.comfy.url,
+                "extra_args": self.comfy.extra_args,
+                "auto_start": self.comfy.auto_start,
+            },
+            "pipeline": self.pipeline,
+            "custom_palettes": custom_palettes,
+        })
+    }
+
+    pub fn import_profile_json(
+        &mut self,
+        profile: &Value,
+        cfg_path: &Path,
+        data_dir: &Path,
+    ) -> Result<Value> {
+        let obj = profile
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("Profile JSON must be an object"))?;
+
+        if let Some(fmt) = obj.get("format").and_then(|v| v.as_str()) {
+            if fmt != "polypix64-profile" {
+                anyhow::bail!("Unsupported profile format: {fmt}");
+            }
+        }
+
+        if let Some(p) = obj.get("pipeline") {
+            self.apply_patch(p, cfg_path)?;
+        } else {
+            self.apply_patch(profile, cfg_path)?;
+        }
+
+        if let Some(comfy) = obj.get("comfy").and_then(|v| v.as_object()) {
+            let mut safe_comfy = serde_json::Map::new();
+            for k in ["mode", "url", "extra_args", "auto_start"] {
+                if let Some(v) = comfy.get(k) {
+                    safe_comfy.insert(k.to_string(), v.clone());
+                }
+            }
+            if !safe_comfy.is_empty() {
+                self.apply_patch(&json!({ "comfy": safe_comfy }), cfg_path)?;
+            }
+        }
+
+        if let Some(pals) = obj.get("custom_palettes").and_then(|v| v.as_array()) {
+            for p in pals {
+                if let (Some(name), Some(cols)) = (
+                    p.get("name").and_then(|v| v.as_str()),
+                    p.get("colors").and_then(|v| v.as_array()),
+                ) {
+                    let list: Vec<String> = cols
+                        .iter()
+                        .filter_map(|c| c.as_str().map(|s| s.to_string()))
+                        .collect();
+                    let pid = p.get("id").and_then(|v| v.as_str());
+                    let _ = crate::palettes::save_custom_palette(data_dir, name, &list, pid);
+                }
+            }
+        }
+
+        Ok(self.to_api_settings_json(cfg_path))
+    }
 }
 
 #[cfg(test)]
@@ -467,5 +540,29 @@ mod tests {
 
         std::env::remove_var("POLYPIX_TEST_KEY");
         std::env::remove_var("PIXART_TEST_KEY");
+    }
+
+    #[test]
+    fn profile_export_import_roundtrip() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("polypix64.json");
+        let data_dir = dir.path().join("data");
+        let mut cfg = AppConfig::default();
+        cfg.comfy.comfy_dir = "E:\\Secret\\LocalPath".into();
+        cfg.pipeline.steps = 12;
+        cfg.pipeline.color_space = "rgb".into();
+        let _ = crate::palettes::save_custom_palette(&data_dir, "TestPal", &["#112233".into(), "#aabbcc".into()], None);
+
+        let exported = cfg.export_profile_json(&data_dir);
+        assert_eq!(exported["format"], "polypix64-profile");
+        assert!(exported["comfy"].get("comfy_dir").is_none());
+        assert_eq!(exported["pipeline"]["steps"], 12);
+
+        let mut cfg2 = AppConfig::default();
+        let data_dir2 = dir.path().join("data2");
+        let imported = cfg2.import_profile_json(&exported, &cfg_path, &data_dir2).unwrap();
+        assert_eq!(imported["steps"], 12);
+        assert_eq!(imported["color_space"], "rgb");
+        assert!(crate::palettes::get_palette(&data_dir2, Some("testpal")).is_some());
     }
 }

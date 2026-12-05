@@ -26,6 +26,8 @@ export const api = {
   saveSettings: (body) => req('/api/settings', { method: 'POST', body: JSON.stringify(body) }),
   updateSettings: (body) => req('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
   resetSettings: () => req('/api/settings/reset', { method: 'POST' }),
+  exportSettings: () => req('/api/settings/export'),
+  importSettings: (body) => req('/api/settings/import', { method: 'POST', body: JSON.stringify(body) }),
   models: () => req('/api/models'),
   comfyHealth: (url = '') => req('/api/comfy/health' + (url ? `?url=${encodeURIComponent(url)}` : '')),
   comfyModels: (url = '') => req('/api/comfy/models' + (url ? `?url=${encodeURIComponent(url)}` : '')),

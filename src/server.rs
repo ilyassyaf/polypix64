@@ -356,6 +356,8 @@ pub fn build_router(state: AppState) -> Router {
                 .patch(api_update_settings),
         )
         .route("/api/settings/reset", post(api_reset_settings))
+        .route("/api/settings/export", get(api_export_settings))
+        .route("/api/settings/import", post(api_import_settings))
         .route("/api/comfy/health", get(api_comfy_health))
         .route("/api/comfy/models", get(api_comfy_models))
         .route("/api/models", get(api_comfy_models))
@@ -520,6 +522,23 @@ async fn api_reset_settings(
     let mut cfg = st.config.write().await;
     cfg.reset_pipeline_defaults(&st.config_path).map_err(err500)?;
     Ok(Json(cfg.to_api_settings_json(&st.config_path)))
+}
+
+async fn api_export_settings(State(st): State<AppState>) -> Json<Value> {
+    let cfg = st.config.read().await;
+    let data_dir = cfg.data_dir_path();
+    Json(cfg.export_profile_json(&data_dir))
+}
+
+async fn api_import_settings(
+    State(st): State<AppState>,
+    Json(profile): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut cfg = st.config.write().await;
+    let data_dir = cfg.data_dir_path();
+    cfg.import_profile_json(&profile, &st.config_path, &data_dir)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() }))))
 }
 
 async fn api_comfy_health(State(st): State<AppState>, Query(q): Query<UrlQuery>) -> Json<Value> {

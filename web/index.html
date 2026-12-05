@@ -631,6 +631,7 @@
       <button class="btn" id="expApng">Animated APNG</button>
       <button class="btn" id="expAse">Aseprite (.ase)</button>
       <button class="btn" id="expGodot">Godot (.tres)</button>
+      <button class="btn" id="expPp64">Project (.pp64)</button>
       <button class="btn" id="expZip">Game Bundle (.zip)</button>
       <button class="btn" id="expJson">Project JSON</button>
     </div>
@@ -917,8 +918,9 @@
   <div class="modal-card">
     <h2>Saved Projects</h2>
     <div class="projects-list" id="projectsList"></div>
-    <button class="btn" id="btnImportJson">Import .json file</button>
-    <input type="file" id="jsonFileInput" accept=".json,application/json" hidden />
+    <button class="btn primary" id="btnExportPp64">Export .pp64 archive</button>
+    <button class="btn" id="btnImportJson">Import .pp64 / .json</button>
+    <input type="file" id="jsonFileInput" accept=".pp64,.json,application/json" hidden />
     <button class="btn ghost" id="projClose">close</button>
   </div>
 </div>

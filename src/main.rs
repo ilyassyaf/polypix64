@@ -9,6 +9,7 @@ mod meta;
 mod mock;
 mod palettes;
 mod pipeline;
+mod pp64;
 mod prompt;
 mod server;
 mod studio;
@@ -179,8 +180,9 @@ struct TileArgs {
 
 #[derive(Args, Debug)]
 struct PixelateArgs {
-    image: PathBuf,
-    #[arg(long, default_value_t = 64)]
+    #[arg(required = true)]
+    inputs: Vec<String>,
+    #[arg(long, alias = "size", default_value_t = 64)]
     width: u32,
     #[arg(long)]
     height: Option<u32>,
@@ -191,9 +193,23 @@ struct PixelateArgs {
     #[arg(long)]
     dither: bool,
     #[arg(long)]
+    dither_method: Option<String>,
+    #[arg(long)]
+    color_space: Option<String>,
+    #[arg(long)]
     outline: bool,
     #[arg(long)]
+    outline_mode: Option<String>,
+    #[arg(long)]
+    outline_color: Option<String>,
+    #[arg(long)]
     remove_bg: bool,
+    #[arg(long)]
+    recursive: bool,
+    #[arg(long)]
+    out_dir: Option<PathBuf>,
+    #[arg(long, default_value = "")]
+    suffix: String,
     #[arg(short = 'o', long = "out")]
     out: Option<PathBuf>,
 }
@@ -446,33 +462,95 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Pixelate(args) => {
             let (studio, assets_dir) = make_studio(cfg, false);
-            let image_bytes = std::fs::read(&args.image)?;
-            let rec = studio
-                .pixelate(PixelateReq {
-                    image_bytes,
-                    width: args.width,
-                    height: args.height,
-                    colors: args.colors,
-                    palette: Some(args.palette),
-                    dither: args.dither,
-                    outline: args.outline,
-                    remove_bg: args.remove_bg,
-                    background: None,
-                    color_space: None,
-                    dither_method: None,
-                    dither_strength: 1.0,
-                    outline_mode: None,
-                    outline_color: None,
-                    outline_corners: false,
-                    key_tolerance: None,
-                    erode_px: None,
-                    key_mode: "smart".into(),
-                    snap_mode: "box".into(),
-                    despeckle_strength: 1,
-                    symmetry: "none".into(),
-                })
-                .await?;
-            finish_file_op(&rec, &assets_dir, "sprite.png", args.out.as_deref())
+            let paths = expand_input_paths(&args.inputs, args.recursive)?;
+            if paths.is_empty() {
+                anyhow::bail!("no matching image files found");
+            }
+            if paths.len() == 1 && args.out_dir.is_none() {
+                let image_bytes = std::fs::read(&paths[0])?;
+                let rec = studio
+                    .pixelate(PixelateReq {
+                        image_bytes,
+                        width: args.width,
+                        height: args.height,
+                        colors: args.colors,
+                        palette: Some(args.palette),
+                        dither: args.dither,
+                        outline: args.outline,
+                        remove_bg: args.remove_bg,
+                        background: None,
+                        color_space: args.color_space,
+                        dither_method: args.dither_method,
+                        dither_strength: 1.0,
+                        outline_mode: args.outline_mode,
+                        outline_color: args.outline_color,
+                        outline_corners: false,
+                        key_tolerance: None,
+                        erode_px: None,
+                        key_mode: "smart".into(),
+                        snap_mode: "box".into(),
+                        despeckle_strength: 1,
+                        symmetry: "none".into(),
+                    })
+                    .await?;
+                return finish_file_op(&rec, &assets_dir, "sprite.png", args.out.as_deref());
+            }
+
+            let out_dir = args.out_dir.unwrap_or_else(|| PathBuf::from("pixelated"));
+            std::fs::create_dir_all(&out_dir)?;
+            let mut items = Vec::with_capacity(paths.len());
+            for path in &paths {
+                let image_bytes = std::fs::read(path)?;
+                let rec = studio
+                    .pixelate(PixelateReq {
+                        image_bytes,
+                        width: args.width,
+                        height: args.height,
+                        colors: args.colors,
+                        palette: Some(args.palette.clone()),
+                        dither: args.dither,
+                        outline: args.outline,
+                        remove_bg: args.remove_bg,
+                        background: None,
+                        color_space: args.color_space.clone(),
+                        dither_method: args.dither_method.clone(),
+                        dither_strength: 1.0,
+                        outline_mode: args.outline_mode.clone(),
+                        outline_color: args.outline_color.clone(),
+                        outline_corners: false,
+                        key_tolerance: None,
+                        erode_px: None,
+                        key_mode: "smart".into(),
+                        snap_mode: "box".into(),
+                        despeckle_strength: 1,
+                        symmetry: "none".into(),
+                    })
+                    .await?;
+                let aid = rec["id"].as_str().unwrap_or("");
+                let src = assets_dir.join(aid).join("sprite.png");
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("sprite");
+                let dest = out_dir.join(format!("{stem}{}.png", args.suffix));
+                std::fs::copy(&src, &dest)?;
+                items.push(serde_json::json!({
+                    "input": path.display().to_string(),
+                    "output": dest.display().to_string(),
+                    "width": rec["width"],
+                    "height": rec["height"],
+                    "id": aid,
+                }));
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "processed": items.len(),
+                    "out_dir": out_dir.display().to_string(),
+                    "items": items,
+                }))?
+            );
+            Ok(())
         }
         Commands::Repalette(args) => {
             let (studio, _) = make_studio(cfg, false);
@@ -604,4 +682,133 @@ async fn run_serve(cfg_path: PathBuf, mut cfg: AppConfig, args: ServeArgs) -> an
         .await?;
 
     Ok(())
+}
+
+fn is_supported_image(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+    )
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = if cfg!(windows) {
+        pattern.to_ascii_lowercase().chars().collect()
+    } else {
+        pattern.chars().collect()
+    };
+    let t: Vec<char> = if cfg!(windows) {
+        text.to_ascii_lowercase().chars().collect()
+    } else {
+        text.chars().collect()
+    };
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star, mut match_ti) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            match_ti = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn collect_dir_images(dir: &Path, pattern: Option<&str>, recursive: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if recursive {
+                collect_dir_images(&p, pattern, recursive, out);
+            }
+        } else if p.is_file() && is_supported_image(&p) {
+            if let Some(pat) = pattern {
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if wildcard_match(pat, name) {
+                    out.push(p);
+                }
+            } else {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn expand_input_paths(inputs: &[String], recursive: bool) -> anyhow::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for raw in inputs {
+        if raw.contains('*') || raw.contains('?') {
+            let p = Path::new(raw);
+            let dir = match p.parent() {
+                Some(d) if !d.as_os_str().is_empty() => d,
+                _ => Path::new("."),
+            };
+            let pat = p.file_name().and_then(|n| n.to_str()).unwrap_or("*");
+            collect_dir_images(dir, Some(pat), recursive, &mut out);
+        } else {
+            let p = PathBuf::from(raw);
+            if p.is_dir() {
+                collect_dir_images(&p, None, recursive, &mut out);
+            } else if p.is_file() {
+                out.push(p);
+            } else {
+                anyhow::bail!("input path not found: {}", p.display());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn wildcard_match_cases() {
+        assert!(wildcard_match("*.png", "hero.png"));
+        assert!(wildcard_match("slime_?.png", "slime_1.png"));
+        assert!(!wildcard_match("slime_?.png", "slime_12.png"));
+        assert!(!wildcard_match("*.jpg", "hero.png"));
+    }
+
+    #[test]
+    fn expand_input_paths_glob_and_dir() {
+        let dir = tempdir().unwrap();
+        let sub = dir.path().join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.path().join("a.png"), b"png").unwrap();
+        std::fs::write(dir.path().join("b.webp"), b"webp").unwrap();
+        std::fs::write(dir.path().join("ignore.txt"), b"txt").unwrap();
+        std::fs::write(sub.join("c.png"), b"png").unwrap();
+
+        let glob = dir.path().join("*.png").to_string_lossy().to_string();
+        let res_glob = expand_input_paths(&[glob], false).unwrap();
+        assert_eq!(res_glob.len(), 1);
+        assert!(res_glob[0].ends_with("a.png"));
+
+        let dir_str = dir.path().to_string_lossy().to_string();
+        let res_rec = expand_input_paths(&[dir_str], true).unwrap();
+        assert_eq!(res_rec.len(), 3);
+    }
 }

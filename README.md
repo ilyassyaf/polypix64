@@ -157,8 +157,8 @@ Cargo.toml      Rust crate manifest
 - [x] **Auto-Tile Sets (16-tile / 47-tile Blob)**: Generate full connected terrain tilesets from a single prompt.
 
 ### `v1.0.0` — Cross-Platform CI & Packaging
-- **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.
-- **Single-File Project Format (`.pp64`) & Batch CLI**: Portable project archives with embedded palette/layers/history and batch folder pixelation (`polypix64 pixelate ./raw/*.png`).
+- [x] **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.
+- [x] **Single-File Project Format (`.pp64`) & Batch CLI**: Portable project archives with embedded palette/layers/history and batch folder pixelation (`polypix64 pixelate ./raw/*.png --out-dir ./out`).
 
 ---
 

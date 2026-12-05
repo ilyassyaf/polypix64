@@ -54,6 +54,27 @@ export const api = {
   asset: (id) => req(`/api/assets/${id}`),
   deleteAsset: (id) => req(`/api/assets/${id}`, { method: 'DELETE' }),
   saveProject: (body) => req('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+  exportPp64: async (project) => {
+    const res = await fetch('/api/projects/export-pp64', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(project),
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try { const j = await res.json(); msg = j.detail || msg; } catch {}
+      throw new Error(msg);
+    }
+    return res.blob();
+  },
+  importPp64: async (file) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/projects/import-pp64', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    return data;
+  },
   projects: () => req('/api/projects'),
   project: (id) => req(`/api/projects/${id}`),
   exportAnim: (body) => req('/api/export', { method: 'POST', body: JSON.stringify(body) }),

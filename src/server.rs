@@ -477,6 +477,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/assets", get(api_assets))
         .route("/api/assets/{aid}", get(api_get_asset).delete(api_delete_asset))
         .route("/api/projects", get(api_list_projects).post(api_save_project))
+        .route("/api/projects/export-pp64", post(api_export_pp64))
+        .route("/api/projects/import-pp64", post(api_import_pp64))
         .route("/api/projects/{pid}", get(api_get_project))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .with_state(state)
@@ -1266,6 +1268,73 @@ async fn api_save_project(
     Ok(Json(json!({ "ok": true, "id": pid })))
 }
 
+fn safe_pp64_slug(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = s.trim_matches('-');
+    if trimmed.is_empty() {
+        "project".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+async fn api_export_pp64(Json(body): Json<Value>) -> Result<Response, (StatusCode, Json<Value>)> {
+    let bytes = crate::pp64::encode_pp64(&body).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": e.to_string() })),
+        )
+    })?;
+    let slug = safe_pp64_slug(body.get("name").and_then(|v| v.as_str()).unwrap_or("project"));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{slug}.pp64\""),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn api_import_pp64(mut mp: Multipart) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Ok(Some(field)) = mp.next_field().await {
+        if field.name() == Some("file") || file_bytes.is_none() {
+            if let Ok(b) = field.bytes().await {
+                if !b.is_empty() {
+                    file_bytes = Some(b.to_vec());
+                    break;
+                }
+            }
+        }
+    }
+    let bytes = file_bytes.ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": "missing .pp64 file upload" })),
+        )
+    })?;
+    let decoded = crate::pp64::decode_pp64(&bytes).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": e.to_string() })),
+        )
+    })?;
+    Ok(Json(json!({ "ok": true, "data": decoded })))
+}
+
 async fn api_list_projects(State(st): State<AppState>, Query(q): Query<ProjectsQuery>) -> Json<Value> {
     let limit = q.limit.unwrap_or(30).clamp(1, 200);
     let dir = st.config.read().await.projects_dir_path();
@@ -1425,5 +1494,77 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r_get.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn pp64_http_export_import_roundtrip() {
+        let (st, _dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mut px = vec![0u8; 4 * 4 * 4];
+        px[0..4].copy_from_slice(&[20, 200, 90, 255]);
+
+        let proj = json!({
+            "format": "polypix64-project",
+            "version": 1,
+            "name": "dungeon_hero",
+            "width": 4,
+            "height": 4,
+            "fps": 10,
+            "palette": ["#14c85a"],
+            "tags": [{ "name": "run", "from": 0, "to": 0, "direction": "forward" }],
+            "frames": [{
+                "duration_ms": 150,
+                "layers": [{ "name": "Base", "visible": true, "opacity": 1.0, "pixels": b64.encode(&px) }]
+            }]
+        });
+
+        let exp_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/projects/export-pp64")
+                    .header("content-type", "application/json")
+                    .body(Body::from(proj.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exp_resp.status(), StatusCode::OK);
+        let archive = axum::body::to_bytes(exp_resp.into_body(), usize::MAX).await.unwrap();
+        assert!(!archive.is_empty());
+
+        let boundary = "----pp64boundary";
+        let mut mp_body = Vec::new();
+        mp_body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dungeon_hero.pp64\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp_body.extend_from_slice(&archive);
+        mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let imp_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/projects/import-pp64")
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(mp_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(imp_resp.status(), StatusCode::OK);
+        let imp_bytes = axum::body::to_bytes(imp_resp.into_body(), usize::MAX).await.unwrap();
+        let imp_val: Value = serde_json::from_slice(&imp_bytes).unwrap();
+        assert_eq!(imp_val["data"]["name"], "dungeon_hero");
+        assert_eq!(imp_val["data"]["frames"][0]["duration_ms"], 150);
+        assert_eq!(imp_val["data"]["tags"][0]["name"], "run");
     }
 }

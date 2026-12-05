@@ -366,6 +366,7 @@ export function exportProjectJSON() {
     format: 'polypix64-project', version: 1,
     name: p.name, width: p.w, height: p.h, fps: p.fps, palette: p.palette,
     tags: p.tags || [],
+    history: undoStack.map((s, idx) => ({ step: idx + 1, name: s.name, frames: s.frames.length })),
     frames: p.frames.map((f) => ({
       duration_ms: f.duration_ms ?? null,
       layers: f.layers.map((l) => ({

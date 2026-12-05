@@ -1415,17 +1415,26 @@ function wireModals() {
     } catch (e) { list.innerHTML = `<p class="dim">${e.message}</p>`; }
   };
   $('projClose').onclick = () => $('projectsModal').classList.remove('open');
+  if ($('btnExportPp64')) $('btnExportPp64').onclick = downloadPp64;
   $('btnImportJson').onclick = () => $('jsonFileInput').click();
   $('jsonFileInput').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const txt = await f.text();
-      state.project = importProjectJSON(JSON.parse(txt));
-      resetView(); fitZoom(); render(); renderPanels(); saveLocal();
-      $('projectsModal').classList.remove('open');
-      toast('Project imported');
-    } catch (err) { toast('Invalid project JSON: ' + err.message, true); }
+      if (f.name.toLowerCase().endsWith('.pp64')) {
+        const res = await api.importPp64(f);
+        state.project = importProjectJSON(res.data);
+        resetView(); fitZoom(); render(); renderPanels(); saveLocal();
+        $('projectsModal').classList.remove('open');
+        toast(`Imported ${f.name} (.pp64)`);
+      } else {
+        const txt = await f.text();
+        state.project = importProjectJSON(JSON.parse(txt));
+        resetView(); fitZoom(); render(); renderPanels(); saveLocal();
+        $('projectsModal').classList.remove('open');
+        toast('Project imported');
+      }
+    } catch (err) { toast('Invalid project file: ' + err.message, true); }
     e.target.value = '';
   };
 
@@ -2100,12 +2109,26 @@ function wireExport() {
   $('expApng').onclick = () => exportFormat('apng');
   $('expAse').onclick = () => exportFormat('ase');
   if ($('expGodot')) $('expGodot').onclick = () => exportFormat('godot');
+  if ($('expPp64')) $('expPp64').onclick = downloadPp64;
   $('expZip').onclick = () => exportFormat('zip');
   $('expJson').onclick = () => {
     const blob = new Blob([JSON.stringify(exportProjectJSON(), null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     download(url, `${state.project.name.replace(/\s+/g, '-')}.json`);
   };
+}
+
+async function downloadPp64() {
+  try {
+    const blob = await api.exportPp64(exportProjectJSON());
+    const url = URL.createObjectURL(blob);
+    const slug = (state.project.name || 'project').replace(/\s+/g, '-');
+    download(url, `${slug}.pp64`);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(`Exported ${slug}.pp64`);
+  } catch (err) {
+    toast('Export .pp64 failed: ' + err.message, true);
+  }
 }
 
 async function exportFormat(fmt) {

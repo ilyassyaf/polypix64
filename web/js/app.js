@@ -313,6 +313,15 @@ async function refreshHealth() {
     if (h.provider === 'mock') {
       pill.classList.add('ok');
       $('engineText').textContent = '9999-in-1 demo chip';
+      pill.title = 'Offline procedural mock generator';
+      return;
+    }
+    if (h.provider === 'cloud') {
+      const ok = !!(h.engine && h.engine.running);
+      pill.classList.add(ok ? 'ok' : 'bad');
+      const prov = (h.cloud_provider || h.engine?.cloud_provider || 'cloud').toUpperCase();
+      $('engineText').textContent = ok ? `Cloud · ${prov}` : `Cloud · ${prov} (no key)`;
+      pill.title = `${h.engine?.url || ''} · ${h.engine?.model || ''}`;
       return;
     }
     if (!h.models_ready) {
@@ -1450,9 +1459,71 @@ function wireModals() {
     b.onclick = () => switchSettingsTab(b.dataset.stab);
   });
 
-  if ($('setMode')) {
-    $('setMode').onchange = () => {
-      if ($('setManagedFields')) $('setManagedFields').hidden = $('setMode').value !== 'managed';
+  let clearCloudKey = false;
+
+  const populateCloudAndWorkflowLists = () => {
+    const cpSel = $('setCloudProvider');
+    if (cpSel && Array.isArray(CONFIG?.cloud_providers)) {
+      const cur = cpSel.value;
+      cpSel.innerHTML = CONFIG.cloud_providers.map((p) => `<option value="${p.id}">${p.name}</option>`).join('');
+      if (cur) cpSel.value = cur;
+    }
+    const wfSel = $('setWorkflowProfile');
+    if (wfSel && Array.isArray(CONFIG?.workflow_profiles)) {
+      const cur = wfSel.value;
+      wfSel.innerHTML = CONFIG.workflow_profiles.map((w) => `<option value="${w.id}">${w.name}</option>`).join('');
+      if (cur) wfSel.value = cur;
+    }
+  };
+
+  const syncConnectionVisibility = () => {
+    const mode = $('setMode')?.value || 'external';
+    if ($('setManagedFields')) $('setManagedFields').hidden = mode !== 'managed';
+    if ($('setCloudFields')) $('setCloudFields').hidden = mode !== 'cloud';
+    if ($('setComfyUrlField')) $('setComfyUrlField').hidden = mode === 'cloud' || mode === 'mock';
+  };
+
+  const syncWorkflowVisibility = () => {
+    const wf = $('setWorkflowProfile')?.value || 'z_image_turbo';
+    if ($('setClip2Row')) $('setClip2Row').hidden = wf !== 'flux';
+    if ($('setCustomWfBox')) $('setCustomWfBox').hidden = wf !== 'custom';
+  };
+
+  if ($('setMode')) $('setMode').onchange = syncConnectionVisibility;
+  if ($('setWorkflowProfile')) $('setWorkflowProfile').onchange = syncWorkflowVisibility;
+  if ($('setCloudProvider')) {
+    $('setCloudProvider').onchange = () => {
+      const spec = (CONFIG?.cloud_providers || []).find((p) => p.id === $('setCloudProvider').value);
+      if (spec) {
+        if ($('setCloudBaseUrl')) $('setCloudBaseUrl').value = spec.base_url || '';
+        if ($('setCloudImageModel')) $('setCloudImageModel').value = spec.image_model || '';
+        if ($('setCloudVideoModel')) $('setCloudVideoModel').value = spec.video_model || '';
+      }
+    };
+  }
+  if ($('btnClearCloudKey')) {
+    $('btnClearCloudKey').onclick = () => {
+      clearCloudKey = true;
+      if ($('setCloudApiKey')) {
+        $('setCloudApiKey').value = '';
+        $('setCloudApiKey').placeholder = 'key will be cleared on Save';
+      }
+    };
+  }
+  if ($('btnImportWorkflow') && $('wfFileInput')) {
+    $('btnImportWorkflow').onclick = () => $('wfFileInput').click();
+    $('wfFileInput').onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const txt = await f.text();
+        JSON.parse(txt);
+        if ($('setCustomWorkflow')) $('setCustomWorkflow').value = txt;
+        toast('Loaded workflow JSON');
+      } catch (err) {
+        toast('Invalid JSON: ' + err.message, true);
+      }
+      e.target.value = '';
     };
   }
 
@@ -1463,6 +1534,18 @@ function wireModals() {
       if (mode === 'mock') {
         st.className = 'conn-status ok';
         st.textContent = '9999-in-1 Demo Chip (offline mock) ready';
+        return;
+      }
+      if (mode === 'cloud') {
+        const prov = $('setCloudProvider')?.value || 'fal';
+        const url = $('setCloudBaseUrl')?.value.trim() || '';
+        const hasInputKey = !!($('setCloudApiKey')?.value.trim());
+        const h = await api.comfyHealth('').catch(() => ({}));
+        const ok = !!url && (prov === 'custom_http' || hasInputKey || !!h.has_api_key);
+        st.className = 'conn-status ' + (ok ? 'ok' : 'bad');
+        st.textContent = ok
+          ? `Cloud ${prov} configured (${url})`
+          : `Enter an API key and base URL for ${prov}`;
         return;
       }
       st.className = 'conn-status';
@@ -1503,19 +1586,35 @@ function wireModals() {
       api.comfyModels().catch(() => api.models()),
     ]);
     const c = s.comfy || {};
+    const cl = s.cloud || {};
+    clearCloudKey = false;
+    populateCloudAndWorkflowLists();
     if ($('setMode')) $('setMode').value = c.mode || s.provider || 'external';
     if ($('setComfyUrl')) $('setComfyUrl').value = c.url || 'http://127.0.0.1:8188';
     if ($('setComfyDir')) $('setComfyDir').value = c.comfy_dir || '';
     if ($('setPythonPath')) $('setPythonPath').value = c.python_path || '';
     if ($('setExtraArgs')) $('setExtraArgs').value = Array.isArray(c.extra_args) ? c.extra_args.join(' ') : (c.extra_args || '--disable-auto-launch');
     if ($('setAutoStart')) $('setAutoStart').checked = c.auto_start !== false;
-    if ($('setManagedFields')) $('setManagedFields').hidden = ($('setMode')?.value !== 'managed');
+    if ($('setCloudProvider')) $('setCloudProvider').value = cl.provider || 'fal';
+    if ($('setCloudBaseUrl')) $('setCloudBaseUrl').value = cl.base_url || '';
+    if ($('setCloudImageModel')) $('setCloudImageModel').value = cl.image_model || '';
+    if ($('setCloudVideoModel')) $('setCloudVideoModel').value = cl.video_model || '';
+    if ($('setCloudApiKey')) {
+      $('setCloudApiKey').value = '';
+      $('setCloudApiKey').placeholder = cl.has_api_key ? '•••••••• (saved — enter new to replace)' : 'sk-… or key (stored locally)';
+    }
+    syncConnectionVisibility();
     if ($('setConnStatus')) {
       $('setConnStatus').className = 'conn-status';
       $('setConnStatus').textContent = 'Click Test Connection to probe';
     }
 
     populateSettingsModels(m, s);
+    if ($('setWorkflowProfile')) $('setWorkflowProfile').value = s.workflow_profile || 'z_image_turbo';
+    if ($('setClip2')) $('setClip2').value = s.clip_2 || '';
+    if ($('setCustomWorkflow')) $('setCustomWorkflow').value = s.custom_workflow_json || '';
+    if ($('setCustomSaveNode')) $('setCustomSaveNode').value = s.custom_save_node || '';
+    syncWorkflowVisibility();
     $('setLoraStr').value = s.lora_strength;
     $('setSteps').value = s.steps;
     $('setCfg').value = s.cfg;
@@ -1548,6 +1647,17 @@ function wireModals() {
         auto_start: $('setAutoStart') ? $('setAutoStart').checked : true,
         configured: true,
       },
+      cloud: {
+        provider: $('setCloudProvider')?.value || 'fal',
+        base_url: $('setCloudBaseUrl')?.value.trim() || '',
+        image_model: $('setCloudImageModel')?.value.trim() || '',
+        video_model: $('setCloudVideoModel')?.value.trim() || '',
+        ...(clearCloudKey ? { clear_api_key: true } : ($('setCloudApiKey')?.value.trim() ? { api_key: $('setCloudApiKey').value.trim() } : {})),
+      },
+      workflow_profile: $('setWorkflowProfile')?.value || 'z_image_turbo',
+      clip_2: $('setClip2')?.value.trim() || '',
+      custom_workflow_json: $('setCustomWorkflow')?.value || '',
+      custom_save_node: $('setCustomSaveNode')?.value.trim() || '',
       unet: $('setUnet').value,
       clip: $('setClip')?.value || undefined,
       vae: $('setVae')?.value || undefined,

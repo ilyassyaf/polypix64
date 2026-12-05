@@ -453,6 +453,26 @@ async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>
 
 async fn api_health(State(st): State<AppState>) -> Json<Value> {
     let cfg = st.config.read().await.clone();
+    if cfg.comfy.mode == ConnectionMode::Cloud {
+        let ch = st.studio.cloud.probe_health(&cfg).await;
+        let ok = ch.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        return Json(json!({
+            "ok": true,
+            "provider": "cloud",
+            "cloud_provider": cfg.cloud.provider,
+            "configured": cfg.comfy.configured,
+            "comfy": ch,
+            "engine": {
+                "running": ok,
+                "url": cfg.cloud.base_url,
+                "model": cfg.cloud.image_model,
+                "cloud_provider": cfg.cloud.provider,
+            },
+            "models_ready": ok,
+            "video_ready": !cfg.cloud.video_model.trim().is_empty(),
+            "time": chrono::Utc::now().timestamp()
+        }));
+    }
     let ch = st.comfy.probe_health(None).await;
     let models = st.comfy.probe_models(None).await;
     let models_ready = if cfg.comfy.mode == ConnectionMode::Mock {
@@ -497,6 +517,9 @@ async fn api_config(State(st): State<AppState>) -> Json<Value> {
     let models_val = serde_json::to_value(&models).unwrap_or_else(|_| json!({}));
     let engine = if cfg.comfy.mode == ConnectionMode::Mock {
         json!({"running": true, "model": "procedural (mock)"})
+    } else if cfg.comfy.mode == ConnectionMode::Cloud {
+        let ok = !cfg.cloud.api_key.trim().is_empty() || cfg.cloud.provider == "custom_http";
+        json!({"running": ok, "url": cfg.cloud.base_url, "model": cfg.cloud.image_model, "cloud_provider": cfg.cloud.provider})
     } else {
         json!({
             "running": ch.running,
@@ -507,14 +530,19 @@ async fn api_config(State(st): State<AppState>) -> Json<Value> {
             "vram_free": ch.vram_free,
         })
     };
-    Json(config_metadata_json(
+    let mut out = config_metadata_json(
         &cfg.data_dir_path(),
         settings,
         models_val,
         engine,
         cfg.comfy.mode.as_str(),
         cfg.comfy.configured,
-    ))
+    );
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("cloud_providers".into(), crate::cloud::providers_json());
+        obj.insert("workflow_profiles".into(), crate::comfy::workflow_profiles_json());
+    }
+    Json(out)
 }
 
 async fn api_get_settings(State(st): State<AppState>) -> Json<Value> {
@@ -557,10 +585,12 @@ async fn api_import_settings(
 }
 
 async fn api_comfy_health(State(st): State<AppState>, Query(q): Query<UrlQuery>) -> Json<Value> {
-    let res = st
-        .comfy
-        .probe_health(q.url.as_deref().filter(|s| !s.trim().is_empty()))
-        .await;
+    let override_url = q.url.as_deref().filter(|s| !s.trim().is_empty());
+    let cfg = st.config.read().await.clone();
+    if override_url.is_none() && cfg.comfy.mode == ConnectionMode::Cloud {
+        return Json(st.studio.cloud.probe_health(&cfg).await);
+    }
+    let res = st.comfy.probe_health(override_url).await;
     Json(serde_json::to_value(res).unwrap_or_else(|_| json!({})))
 }
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 pub enum ConnectionMode {
     External,
     Managed,
+    Cloud,
     Mock,
 }
 
@@ -22,6 +23,7 @@ impl ConnectionMode {
         match self {
             Self::External => "external",
             Self::Managed => "managed",
+            Self::Cloud => "cloud",
             Self::Mock => "mock",
         }
     }
@@ -30,8 +32,33 @@ impl ConnectionMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "external" | "local" => Some(Self::External),
             "managed" => Some(Self::Managed),
+            "cloud" | "api" => Some(Self::Cloud),
             "mock" => Some(Self::Mock),
             _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CloudConfig {
+    pub provider: String,
+    pub api_key: String,
+    pub base_url: String,
+    pub image_model: String,
+    pub video_model: String,
+    pub extra_headers: String,
+}
+
+impl Default for CloudConfig {
+    fn default() -> Self {
+        Self {
+            provider: "fal".to_string(),
+            api_key: String::new(),
+            base_url: "https://fal.run".to_string(),
+            image_model: "fal-ai/flux/schnell".to_string(),
+            video_model: "fal-ai/wan-i2v".to_string(),
+            extra_headers: String::new(),
         }
     }
 }
@@ -95,6 +122,10 @@ pub struct PipelineSettings {
     pub dither_method: String,
     pub outline_mode: String,
     pub outline_color: String,
+    pub workflow_profile: String,
+    pub clip_2: String,
+    pub custom_workflow_json: String,
+    pub custom_save_node: String,
 }
 
 impl Default for PipelineSettings {
@@ -128,6 +159,10 @@ impl Default for PipelineSettings {
             dither_method: "none".to_string(),
             outline_mode: "dark".to_string(),
             outline_color: "#14121f".to_string(),
+            workflow_profile: "z_image_turbo".to_string(),
+            clip_2: String::new(),
+            custom_workflow_json: String::new(),
+            custom_save_node: String::new(),
         }
     }
 }
@@ -139,6 +174,7 @@ pub struct AppConfig {
     pub port: u16,
     pub data_dir: Option<String>,
     pub comfy: ComfyConfig,
+    pub cloud: CloudConfig,
     pub pipeline: PipelineSettings,
 }
 
@@ -149,6 +185,7 @@ impl Default for AppConfig {
             port: 8000,
             data_dir: None,
             comfy: ComfyConfig::default(),
+            cloud: CloudConfig::default(),
             pipeline: PipelineSettings::default(),
         }
     }
@@ -216,6 +253,9 @@ impl AppConfig {
         if let Some(d) = env_var("DATA") {
             self.data_dir = Some(d);
         }
+        if let Some(k) = env_var("CLOUD_API_KEY").or_else(|| env_var("API_KEY")) {
+            self.cloud.api_key = k;
+        }
     }
 
     pub fn data_dir_path(&self) -> PathBuf {
@@ -261,6 +301,17 @@ impl AppConfig {
         let mut obj = serde_json::to_value(&self.pipeline).unwrap_or_else(|_| json!({}));
         if let Some(map) = obj.as_object_mut() {
             map.insert("comfy".into(), serde_json::to_value(&self.comfy).unwrap_or_else(|_| json!({})));
+            map.insert(
+                "cloud".into(),
+                json!({
+                    "provider": self.cloud.provider,
+                    "base_url": self.cloud.base_url,
+                    "image_model": self.cloud.image_model,
+                    "video_model": self.cloud.video_model,
+                    "extra_headers": self.cloud.extra_headers,
+                    "has_api_key": !self.cloud.api_key.trim().is_empty(),
+                }),
+            );
             map.insert("configured".into(), json!(self.comfy.configured));
             map.insert("config_path".into(), json!(cfg_path.display().to_string()));
             map.insert("provider".into(), json!(self.comfy.mode.as_str()));
@@ -276,6 +327,10 @@ impl AppConfig {
         // Nested `comfy` object
         if let Some(comfy_obj) = map.get("comfy").and_then(|v| v.as_object()) {
             self.apply_comfy_map(comfy_obj);
+        }
+        // Nested `cloud` object
+        if let Some(cloud_obj) = map.get("cloud").and_then(|v| v.as_object()) {
+            self.apply_cloud_map(cloud_obj);
         }
         // Top-level comfy shortcuts
         self.apply_comfy_map(map);
@@ -367,8 +422,46 @@ impl AppConfig {
         if let Some(v) = map.get("outline_color").and_then(|v| v.as_str()) {
             self.pipeline.outline_color = v.to_string();
         }
+        if let Some(v) = map.get("workflow_profile").and_then(|v| v.as_str()) {
+            self.pipeline.workflow_profile = v.trim().to_string();
+        }
+        if let Some(v) = map.get("clip_2").and_then(|v| v.as_str()) {
+            self.pipeline.clip_2 = v.trim().to_string();
+        }
+        if let Some(v) = map.get("custom_workflow_json").and_then(|v| v.as_str()) {
+            self.pipeline.custom_workflow_json = v.to_string();
+        }
+        if let Some(v) = map.get("custom_save_node").and_then(|v| v.as_str()) {
+            self.pipeline.custom_save_node = v.trim().to_string();
+        }
 
         self.save_to(cfg_path)
+    }
+
+    fn apply_cloud_map(&mut self, map: &serde_json::Map<String, Value>) {
+        if let Some(v) = map.get("provider").and_then(|v| v.as_str()) {
+            self.cloud.provider = v.trim().to_string();
+        }
+        if let Some(v) = map.get("base_url").and_then(|v| v.as_str()) {
+            self.cloud.base_url = v.trim().trim_end_matches('/').to_string();
+        }
+        if let Some(v) = map.get("image_model").and_then(|v| v.as_str()) {
+            self.cloud.image_model = v.trim().to_string();
+        }
+        if let Some(v) = map.get("video_model").and_then(|v| v.as_str()) {
+            self.cloud.video_model = v.trim().to_string();
+        }
+        if let Some(v) = map.get("extra_headers").and_then(|v| v.as_str()) {
+            self.cloud.extra_headers = v.trim().to_string();
+        }
+        if map.get("clear_api_key").and_then(|v| v.as_bool()) == Some(true) {
+            self.cloud.api_key.clear();
+        } else if let Some(v) = map.get("api_key").and_then(|v| v.as_str()) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.cloud.api_key = trimmed.to_string();
+            }
+        }
     }
 
     fn apply_comfy_map(&mut self, map: &serde_json::Map<String, Value>) {
@@ -429,6 +522,12 @@ impl AppConfig {
                 "extra_args": self.comfy.extra_args,
                 "auto_start": self.comfy.auto_start,
             },
+            "cloud": {
+                "provider": self.cloud.provider,
+                "base_url": self.cloud.base_url,
+                "image_model": self.cloud.image_model,
+                "video_model": self.cloud.video_model,
+            },
             "pipeline": self.pipeline,
             "custom_palettes": custom_palettes,
         })
@@ -465,6 +564,18 @@ impl AppConfig {
             }
             if !safe_comfy.is_empty() {
                 self.apply_patch(&json!({ "comfy": safe_comfy }), cfg_path)?;
+            }
+        }
+
+        if let Some(cloud) = obj.get("cloud").and_then(|v| v.as_object()) {
+            let mut safe_cloud = serde_json::Map::new();
+            for k in ["provider", "base_url", "image_model", "video_model"] {
+                if let Some(v) = cloud.get(k) {
+                    safe_cloud.insert(k.to_string(), v.clone());
+                }
+            }
+            if !safe_cloud.is_empty() {
+                self.apply_patch(&json!({ "cloud": safe_cloud }), cfg_path)?;
             }
         }
 
@@ -559,6 +670,8 @@ mod tests {
         let data_dir = dir.path().join("data");
         let mut cfg = AppConfig::default();
         cfg.comfy.comfy_dir = "E:\\Secret\\LocalPath".into();
+        cfg.cloud.provider = "kling".into();
+        cfg.cloud.api_key = "sk-super-secret-key".into();
         cfg.pipeline.steps = 12;
         cfg.pipeline.color_space = "rgb".into();
         let _ = crate::palettes::save_custom_palette(&data_dir, "TestPal", &["#112233".into(), "#aabbcc".into()], None);
@@ -566,13 +679,19 @@ mod tests {
         let exported = cfg.export_profile_json(&data_dir);
         assert_eq!(exported["format"], "polypix64-profile");
         assert!(exported["comfy"].get("comfy_dir").is_none());
+        assert!(exported["cloud"].get("api_key").is_none());
+        assert!(!exported.to_string().contains("sk-super-secret-key"));
+        assert_eq!(exported["cloud"]["provider"], "kling");
         assert_eq!(exported["pipeline"]["steps"], 12);
 
         let mut cfg2 = AppConfig::default();
+        cfg2.cloud.api_key = "existing-local-key".into();
         let data_dir2 = dir.path().join("data2");
         let imported = cfg2.import_profile_json(&exported, &cfg_path, &data_dir2).unwrap();
         assert_eq!(imported["steps"], 12);
         assert_eq!(imported["color_space"], "rgb");
+        assert_eq!(cfg2.cloud.api_key, "existing-local-key");
+        assert_eq!(cfg2.cloud.provider, "kling");
         assert!(crate::palettes::get_palette(&data_dir2, Some("testpal")).is_some());
     }
 }

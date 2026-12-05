@@ -1,3 +1,4 @@
+mod cloud;
 mod comfy;
 mod config;
 mod exporters;

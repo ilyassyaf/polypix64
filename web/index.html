@@ -699,12 +699,37 @@
           <select id="setMode">
             <option value="external">External ComfyUI URL</option>
             <option value="managed">Managed Local ComfyUI</option>
+            <option value="cloud">Cloud API Provider (BYOK)</option>
             <option value="mock">9999-in-1 Demo Chip (Mock)</option>
           </select>
         </label>
-        <label class="field"><span class="label">ComfyUI URL</span>
+        <label class="field" id="setComfyUrlField"><span class="label">ComfyUI URL</span>
           <input id="setComfyUrl" placeholder="http://127.0.0.1:8188" />
         </label>
+      </div>
+      <div id="setCloudFields" hidden>
+        <div class="row2">
+          <label class="field"><span class="label">Cloud Provider</span>
+            <select id="setCloudProvider"></select>
+          </label>
+          <label class="field"><span class="label">API Key (BYOK)</span>
+            <div class="preset-bar" style="margin-bottom:0">
+              <input id="setCloudApiKey" type="password" placeholder="sk-… or key (stored locally)" style="flex:1" />
+              <button class="btn ghost tiny" id="btnClearCloudKey" type="button" title="Clear saved API key">Clear</button>
+            </div>
+          </label>
+        </div>
+        <label class="field"><span class="label">Base URL / Endpoint</span>
+          <input id="setCloudBaseUrl" placeholder="https://fal.run" />
+        </label>
+        <div class="row2">
+          <label class="field"><span class="label">Image Model</span>
+            <input id="setCloudImageModel" placeholder="fal-ai/flux/schnell" />
+          </label>
+          <label class="field"><span class="label">Video Model</span>
+            <input id="setCloudVideoModel" placeholder="fal-ai/wan-i2v" />
+          </label>
+        </div>
       </div>
       <div id="setManagedFields" hidden>
         <div class="row2">
@@ -732,6 +757,19 @@
       <div class="row-inline" style="justify-content:space-between;margin-bottom:4px">
         <span class="hint">Selectors populated from your connected ComfyUI instance.</span>
         <button class="btn ghost tiny" id="setRefreshModels" type="button">Refresh from ComfyUI</button>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Workflow Profile</span><select id="setWorkflowProfile"></select></label>
+        <label class="field" id="setClip2Row" hidden><span class="label">Second CLIP (Flux T5)</span><input id="setClip2" placeholder="t5xxl_fp8_e4m3fn.safetensors" /></label>
+      </div>
+      <div id="setCustomWfBox" hidden>
+        <div class="row-inline" style="justify-content:space-between">
+          <span class="label">Custom ComfyUI API Workflow JSON (<code>{{prompt}}</code>, <code>{{seed}}</code>, <code>{{width}}</code>, <code>{{height}}</code>)</span>
+          <button class="btn ghost tiny" id="btnImportWorkflow" type="button">Import .json</button>
+          <input type="file" id="wfFileInput" accept=".json,application/json" hidden />
+        </div>
+        <textarea id="setCustomWorkflow" rows="4" spellcheck="false" placeholder='{"3":{"class_type":"KSampler","inputs":{"seed":"{{seed}}"}}}'></textarea>
+        <label class="field"><span class="label">Save / Output Node ID (optional)</span><input id="setCustomSaveNode" placeholder="auto-detect SaveImage" /></label>
       </div>
       <div class="row2">
         <label class="field"><span class="label">Image UNet / GGUF</span><select id="setUnet"></select></label>

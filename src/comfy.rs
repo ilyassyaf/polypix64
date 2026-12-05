@@ -322,7 +322,7 @@ impl ComfyManager {
     pub async fn ensure_running(&self) -> Result<()> {
         let cfg = self.config.read().await.clone();
         match cfg.comfy.mode {
-            ConnectionMode::Mock => Ok(()),
+            ConnectionMode::Mock | ConnectionMode::Cloud => Ok(()),
             ConnectionMode::External => {
                 let h = self.probe_health(None).await;
                 if h.running {
@@ -706,8 +706,125 @@ pub struct WorkflowParams {
     pub negative_prompt: Option<String>,
 }
 
+pub fn workflow_profiles_json() -> Value {
+    json!([
+        { "id": "z_image_turbo", "name": "Z-Image-Turbo (Default)" },
+        { "id": "gguf", "name": "GGUF (UnetLoaderGGUF)" },
+        { "id": "sdxl", "name": "SDXL Checkpoint + LoRA" },
+        { "id": "flux", "name": "Flux (Dev / Schnell)" },
+        { "id": "custom", "name": "Custom ComfyUI Workflow JSON" }
+    ])
+}
+
+pub fn detect_save_node(wf: &Value, preferred: &str) -> String {
+    let pref = preferred.trim();
+    if !pref.is_empty() && wf.get(pref).is_some() {
+        return pref.to_string();
+    }
+    if let Some(obj) = wf.as_object() {
+        for (id, node) in obj {
+            let ct = node.get("class_type").and_then(|v| v.as_str()).unwrap_or("");
+            if matches!(ct, "SaveImage" | "PreviewImage" | "SaveAnimatedWEBP" | "VHS_VideoCombine") {
+                return id.clone();
+            }
+        }
+    }
+    "10".to_string()
+}
+
+fn attach_init_mask(wf: &mut Value, p: &WorkflowParams) {
+    if let Some(init_img) = p.init_image.as_deref().filter(|x| !x.is_empty()) {
+        wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
+        wf["21"] = json!({ "class_type": "VAEEncode", "inputs": { "pixels": ["20", 0], "vae": ["3", 0] } });
+        wf["8"]["inputs"]["latent_image"] = json!(["21", 0]);
+        if let Some(mask_img) = p.mask_image.as_deref().filter(|x| !x.is_empty()) {
+            wf["22"] = json!({ "class_type": "LoadImageMask", "inputs": { "image": mask_img, "channel": "red" } });
+            wf["23"] = json!({ "class_type": "SetLatentNoiseMask", "inputs": { "samples": ["21", 0], "mask": ["22", 0] } });
+            wf["8"]["inputs"]["latent_image"] = json!(["23", 0]);
+        }
+    }
+}
+
+fn substitute_placeholders(v: &mut Value, vars: &[(&str, Value)]) {
+    match v {
+        Value::String(s) => {
+            for (ph, val) in vars {
+                if s == ph {
+                    *v = val.clone();
+                    return;
+                }
+            }
+            let mut out = s.clone();
+            for (ph, val) in vars {
+                if out.contains(ph) {
+                    let rep = match val {
+                        Value::String(st) => st.clone(),
+                        other => other.to_string(),
+                    };
+                    out = out.replace(ph, &rep);
+                }
+            }
+            *s = out;
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                substitute_placeholders(item, vars);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                substitute_placeholders(val, vars);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn render_custom_workflow(raw_json: &str, cfg: &AppConfig, p: &WorkflowParams) -> Option<Value> {
+    if raw_json.trim().is_empty() {
+        return None;
+    }
+    let mut wf: Value = serde_json::from_str(raw_json).ok()?;
+    let s = &cfg.pipeline;
+    let unet_name = p.unet.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.unet);
+    let lora_name = p.lora.as_deref().unwrap_or(&s.lora);
+    let lora_str = p.lora_strength.unwrap_or(s.lora_strength);
+    let use_steps = p.steps.unwrap_or(s.steps);
+    let use_cfg = p.cfg.unwrap_or(s.cfg);
+    let use_sampler = p.sampler.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.sampler);
+    let use_scheduler = p.scheduler.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.scheduler);
+    let neg = p.negative_prompt.as_deref().unwrap_or(&s.negative_prompt).trim();
+
+    let vars: Vec<(&str, Value)> = vec![
+        ("{{prompt}}", json!(p.prompt)),
+        ("{{negative_prompt}}", json!(neg)),
+        ("{{seed}}", json!(p.seed)),
+        ("{{width}}", json!(p.width)),
+        ("{{height}}", json!(p.height)),
+        ("{{steps}}", json!(use_steps)),
+        ("{{cfg}}", json!(use_cfg)),
+        ("{{batch}}", json!(p.batch.clamp(1, 4))),
+        ("{{init_image}}", json!(p.init_image.as_deref().unwrap_or(""))),
+        ("{{mask_image}}", json!(p.mask_image.as_deref().unwrap_or(""))),
+        ("{{denoise}}", json!(p.denoise)),
+        ("{{unet}}", json!(unet_name)),
+        ("{{lora}}", json!(lora_name)),
+        ("{{lora_strength}}", json!(lora_str)),
+        ("{{sampler}}", json!(use_sampler)),
+        ("{{scheduler}}", json!(use_scheduler)),
+    ];
+    substitute_placeholders(&mut wf, &vars);
+    Some(wf)
+}
+
 pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
     let s = &cfg.pipeline;
+    if s.workflow_profile == "custom" {
+        if let Some(custom_wf) = render_custom_workflow(&s.custom_workflow_json, cfg, p) {
+            return custom_wf;
+        }
+    }
+
     let unet_name = p.unet.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.unet);
     let clip_name = p.clip.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.clip);
     let vae_name = p.vae.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.vae);
@@ -728,6 +845,101 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
         .unwrap_or(&s.negative_prompt)
         .trim();
 
+    if s.workflow_profile == "sdxl" {
+        let mut wf = json!({
+            "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": unet_name } },
+            "4": { "class_type": "CLIPTextEncode", "inputs": { "text": p.prompt, "clip": ["1", 1] } },
+            "5": { "class_type": "CLIPTextEncode", "inputs": { "text": neg, "clip": ["1", 1] } },
+            "6": { "class_type": "EmptyLatentImage", "inputs": { "width": p.width, "height": p.height, "batch_size": p.batch.clamp(1, 4) } },
+            "8": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": p.seed,
+                    "steps": use_steps,
+                    "cfg": use_cfg,
+                    "sampler_name": use_sampler,
+                    "scheduler": use_scheduler,
+                    "denoise": p.denoise,
+                    "model": ["1", 0],
+                    "positive": ["4", 0],
+                    "negative": ["5", 0],
+                    "latent_image": ["6", 0]
+                }
+            },
+            "9": { "class_type": "VAEDecode", "inputs": { "samples": ["8", 0], "vae": ["1", 2] } },
+            "10": { "class_type": "SaveImage", "inputs": { "images": ["9", 0], "filename_prefix": "polypix64" } }
+        });
+        if lora_str != 0.0 && !lora_name.trim().is_empty() {
+            wf["11"] = json!({
+                "class_type": "LoraLoader",
+                "inputs": { "lora_name": lora_name, "strength_model": lora_str, "strength_clip": lora_str, "model": ["1", 0], "clip": ["1", 1] }
+            });
+            wf["4"]["inputs"]["clip"] = json!(["11", 1]);
+            wf["5"]["inputs"]["clip"] = json!(["11", 1]);
+            wf["8"]["inputs"]["model"] = json!(["11", 0]);
+        }
+        if let Some(init_img) = p.init_image.as_deref().filter(|x| !x.is_empty()) {
+            wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
+            wf["21"] = json!({ "class_type": "VAEEncode", "inputs": { "pixels": ["20", 0], "vae": ["1", 2] } });
+            wf["8"]["inputs"]["latent_image"] = json!(["21", 0]);
+            if let Some(mask_img) = p.mask_image.as_deref().filter(|x| !x.is_empty()) {
+                wf["22"] = json!({ "class_type": "LoadImageMask", "inputs": { "image": mask_img, "channel": "red" } });
+                wf["23"] = json!({ "class_type": "SetLatentNoiseMask", "inputs": { "samples": ["21", 0], "mask": ["22", 0] } });
+                wf["8"]["inputs"]["latent_image"] = json!(["23", 0]);
+            }
+        }
+        return wf;
+    }
+
+    if s.workflow_profile == "flux" {
+        let clip_node = if !s.clip_2.trim().is_empty() {
+            json!({ "class_type": "DualCLIPLoader", "inputs": { "clip_name1": clip_name, "clip_name2": s.clip_2, "type": "flux", "device": "default" } })
+        } else {
+            json!({ "class_type": "CLIPLoader", "inputs": { "clip_name": clip_name, "type": "flux", "device": "default" } })
+        };
+        let mut wf = json!({
+            "1": { "class_type": "UNETLoader", "inputs": { "unet_name": unet_name, "weight_dtype": "default" } },
+            "2": clip_node,
+            "3": { "class_type": "VAELoader", "inputs": { "vae_name": vae_name } },
+            "4": { "class_type": "CLIPTextEncode", "inputs": { "text": p.prompt, "clip": ["2", 0] } },
+            "7": { "class_type": "FluxGuidance", "inputs": { "guidance": use_cfg.max(1.0), "conditioning": ["4", 0] } },
+            "5": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["4", 0] } },
+            "6": { "class_type": "EmptySD3LatentImage", "inputs": { "width": p.width, "height": p.height, "batch_size": p.batch.clamp(1, 4) } },
+            "8": {
+                "class_type": "KSampler",
+                "inputs": {
+                    "seed": p.seed,
+                    "steps": use_steps,
+                    "cfg": 1.0,
+                    "sampler_name": use_sampler,
+                    "scheduler": use_scheduler,
+                    "denoise": p.denoise,
+                    "model": ["1", 0],
+                    "positive": ["7", 0],
+                    "negative": ["5", 0],
+                    "latent_image": ["6", 0]
+                }
+            },
+            "9": { "class_type": "VAEDecode", "inputs": { "samples": ["8", 0], "vae": ["3", 0] } },
+            "10": { "class_type": "SaveImage", "inputs": { "images": ["9", 0], "filename_prefix": "polypix64" } }
+        });
+        attach_init_mask(&mut wf, p);
+        if lora_str != 0.0 && !lora_name.trim().is_empty() {
+            wf["11"] = json!({
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": { "lora_name": lora_name, "strength_model": lora_str, "model": ["1", 0] }
+            });
+            wf["8"]["inputs"]["model"] = json!(["11", 0]);
+        }
+        return wf;
+    }
+
+    let node_1 = if s.workflow_profile == "gguf" {
+        json!({ "class_type": "UnetLoaderGGUF", "inputs": { "unet_name": unet_name } })
+    } else {
+        json!({ "class_type": "UNETLoader", "inputs": { "unet_name": unet_name, "weight_dtype": "default" } })
+    };
+
     let node_5 = if neg.is_empty() {
         json!({
             "class_type": "ConditioningZeroOut",
@@ -741,7 +953,7 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
     };
 
     let mut wf = json!({
-        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": unet_name, "weight_dtype": "default" } },
+        "1": node_1,
         "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip_name, "type": "lumina2", "device": "default" } },
         "3": { "class_type": "VAELoader", "inputs": { "vae_name": vae_name } },
         "4": { "class_type": "CLIPTextEncode", "inputs": { "text": p.prompt, "clip": ["2", 0] } },
@@ -767,16 +979,7 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
         "10": { "class_type": "SaveImage", "inputs": { "images": ["9", 0], "filename_prefix": "polypix64" } }
     });
 
-    if let Some(init_img) = p.init_image.as_deref().filter(|x| !x.is_empty()) {
-        wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
-        wf["21"] = json!({ "class_type": "VAEEncode", "inputs": { "pixels": ["20", 0], "vae": ["3", 0] } });
-        wf["8"]["inputs"]["latent_image"] = json!(["21", 0]);
-        if let Some(mask_img) = p.mask_image.as_deref().filter(|x| !x.is_empty()) {
-            wf["22"] = json!({ "class_type": "LoadImageMask", "inputs": { "image": mask_img, "channel": "red" } });
-            wf["23"] = json!({ "class_type": "SetLatentNoiseMask", "inputs": { "samples": ["21", 0], "mask": ["22", 0] } });
-            wf["8"]["inputs"]["latent_image"] = json!(["23", 0]);
-        }
-    }
+    attach_init_mask(&mut wf, p);
 
     if lora_str != 0.0 && !lora_name.trim().is_empty() {
         wf["11"] = json!({
@@ -1251,5 +1454,60 @@ mod tests {
         assert_eq!(wf["8"]["inputs"]["steps"], json!(12));
         assert_eq!(wf["8"]["inputs"]["cfg"], json!(3.5));
         assert_eq!(wf["5"]["inputs"]["text"], json!("no blur"));
+    }
+
+    #[test]
+    fn multi_model_workflows_and_custom_placeholders() {
+        let mut cfg = AppConfig::default();
+        let base_p = WorkflowParams {
+            prompt: "pixel hero".into(),
+            width: 1024,
+            height: 1024,
+            seed: 777,
+            steps: Some(20),
+            cfg: Some(7.0),
+            batch: 1,
+            init_image: None,
+            mask_image: None,
+            denoise: 1.0,
+            unet: None,
+            clip: None,
+            vae: None,
+            lora: None,
+            lora_strength: None,
+            sampler: None,
+            scheduler: None,
+            shift: None,
+            negative_prompt: Some("blur".into()),
+        };
+
+        cfg.pipeline.workflow_profile = "gguf".into();
+        let wf_gguf = build_image_workflow(&cfg, &base_p);
+        assert_eq!(wf_gguf["1"]["class_type"], "UnetLoaderGGUF");
+
+        cfg.pipeline.workflow_profile = "sdxl".into();
+        let wf_sdxl = build_image_workflow(&cfg, &base_p);
+        assert_eq!(wf_sdxl["1"]["class_type"], "CheckpointLoaderSimple");
+        assert_eq!(wf_sdxl["6"]["class_type"], "EmptyLatentImage");
+
+        cfg.pipeline.workflow_profile = "flux".into();
+        cfg.pipeline.clip_2 = "t5xxl_fp8.safetensors".into();
+        let wf_flux = build_image_workflow(&cfg, &base_p);
+        assert_eq!(wf_flux["2"]["class_type"], "DualCLIPLoader");
+        assert_eq!(wf_flux["7"]["class_type"], "FluxGuidance");
+
+        cfg.pipeline.workflow_profile = "custom".into();
+        cfg.pipeline.custom_workflow_json = json!({
+            "3": { "class_type": "KSampler", "inputs": { "seed": "{{seed}}", "steps": "{{steps}}" } },
+            "6": { "class_type": "CLIPTextEncode", "inputs": { "text": "style: {{prompt}}" } },
+            "99": { "class_type": "SaveImage", "inputs": { "images": ["8", 0] } }
+        })
+        .to_string();
+        let wf_cust = build_image_workflow(&cfg, &base_p);
+        assert_eq!(wf_cust["3"]["inputs"]["seed"], json!(777));
+        assert_eq!(wf_cust["3"]["inputs"]["steps"], json!(20));
+        assert_eq!(wf_cust["6"]["inputs"]["text"], json!("style: pixel hero"));
+        assert_eq!(detect_save_node(&wf_cust, ""), "99");
+        assert_eq!(detect_save_node(&wf_cust, "6"), "6");
     }
 }

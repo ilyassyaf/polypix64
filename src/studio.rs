@@ -1,4 +1,5 @@
-use crate::comfy::{build_image_workflow, build_wan_workflow, ComfyManager, WorkflowParams};
+use crate::cloud::CloudClient;
+use crate::comfy::{build_image_workflow, build_wan_workflow, detect_save_node, ComfyManager, WorkflowParams};
 use crate::config::{AppConfig, ConnectionMode};
 use crate::exporters;
 use crate::mock;
@@ -20,6 +21,7 @@ use uuid::Uuid;
 pub struct StudioService {
     pub config: Arc<RwLock<AppConfig>>,
     pub comfy: ComfyManager,
+    pub cloud: CloudClient,
     gpu_lock: Arc<Mutex<()>>,
 }
 
@@ -360,6 +362,7 @@ impl StudioService {
         Self {
             config,
             comfy,
+            cloud: CloudClient::new(),
             gpu_lock: Arc::new(Mutex::new(())),
         }
     }
@@ -374,9 +377,30 @@ impl StudioService {
                 params.batch,
             ));
         }
+        if cfg.comfy.mode == ConnectionMode::Cloud {
+            let neg = params
+                .negative_prompt
+                .as_deref()
+                .unwrap_or(&cfg.pipeline.negative_prompt);
+            return self
+                .cloud
+                .generate_images(
+                    &cfg.cloud,
+                    &params.prompt,
+                    neg,
+                    params.width,
+                    params.height,
+                    params.seed,
+                    params.steps,
+                    params.batch,
+                    None,
+                )
+                .await;
+        }
         let _g = self.gpu_lock.lock().await;
         let wf = build_image_workflow(cfg, &params);
-        let bytes_list = self.comfy.run_workflow_ws(wf, "10", 420).await?;
+        let save_id = detect_save_node(&wf, &cfg.pipeline.custom_save_node);
+        let bytes_list = self.comfy.run_workflow_ws(wf, &save_id, 420).await?;
         let mut out = Vec::with_capacity(bytes_list.len());
         for b in bytes_list {
             out.push(pipeline::decode(&b)?);
@@ -748,6 +772,13 @@ impl StudioService {
 
         let raw = if cfg.comfy.mode == ConnectionMode::Mock {
             mock::generate_from_image(&p, &src, req.strength, Some(seed), 1024, mask_img.as_ref())
+        } else if cfg.comfy.mode == ConnectionMode::Cloud {
+            let neg = req.negative_prompt.as_deref().unwrap_or(&s.negative_prompt);
+            let imgs = self
+                .cloud
+                .generate_images(&cfg.cloud, &p, neg, 1024, 1024, seed, Some(eff_steps), 1, Some(&src))
+                .await?;
+            imgs.into_iter().next().ok_or_else(|| anyhow::anyhow!("Cloud edit returned no image"))?
         } else {
             let _g = self.gpu_lock.lock().await;
             let gen_sz = 1024u32;
@@ -791,7 +822,8 @@ impl StudioService {
                     negative_prompt: req.negative_prompt.clone(),
                 },
             );
-            let imgs = self.comfy.run_workflow_ws(wf, "10", 420).await?;
+            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_save_node);
+            let imgs = self.comfy.run_workflow_ws(wf, &save_id, 420).await?;
             pipeline::decode(&imgs[0])?
         };
 
@@ -1075,6 +1107,11 @@ impl StudioService {
 
         let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
             mock::generate_video(&p, video_size, video_size, length, Some(seed), init.as_ref())
+        } else if cfg.comfy.mode == ConnectionMode::Cloud {
+            let neg = req.negative_prompt.as_deref().unwrap_or(&s.video_negative_prompt);
+            self.cloud
+                .generate_video_frames(&cfg.cloud, &p, neg, video_size, video_size, length, seed, init.as_ref())
+                .await?
         } else {
             let _g = self.gpu_lock.lock().await;
             let init_name = if let Some(im) = &init {
@@ -1094,7 +1131,8 @@ impl StudioService {
                 req.video_cfg,
                 req.negative_prompt.as_deref(),
             );
-            let bytes = self.comfy.run_workflow_ws(wf, "10", 2400).await?;
+            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_save_node);
+            let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
             let mut v = Vec::with_capacity(bytes.len());
             for b in bytes {
                 v.push(pipeline::decode(&b)?);

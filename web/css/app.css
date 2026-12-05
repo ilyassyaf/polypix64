@@ -432,10 +432,12 @@ h2 {
 .panel.left {
   border-right: 2px solid var(--line2);
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .panel.right {
   border-left: 2px solid var(--line2);
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 8px 10px;
 }
 

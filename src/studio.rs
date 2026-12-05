@@ -1653,7 +1653,7 @@ impl StudioService {
         let s = &cfg.pipeline;
 
         let frames = req.frames.clamp(2, 12);
-        let size = req.size.clamp(8, 256);
+        let size = req.size.clamp(8, 512);
         let colors = req.colors.clamp(2, 64);
         let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
         let use_dm = req.dither_method.as_deref().unwrap_or("none");
@@ -1825,7 +1825,7 @@ impl StudioService {
 
         let frames = req.frames.clamp(2, 24);
         let fps = req.fps.clamp(4, 24);
-        let size = req.size.clamp(16, 128);
+        let size = req.size.clamp(8, 512);
         let colors = req.colors.clamp(2, 64);
         let video_size = req.video_size.clamp(256, 768);
         let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
@@ -1971,7 +1971,7 @@ impl StudioService {
         } else {
             vec!["front", "right", "back", "left"]
         };
-        let size = req.size.clamp(8, 256);
+        let size = req.size.clamp(8, 512);
         let colors = req.colors.clamp(2, 64);
         let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
         let use_dm = req.dither_method.as_deref().unwrap_or("none");

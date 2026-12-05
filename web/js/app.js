@@ -535,12 +535,45 @@ function afterFrameEdit() {
 
 // ---------------------------------------------------------------- left panel
 function wireTabs() {
+  let animSizeManual = false;
+  const syncAnimSize = (target) => {
+    const sel = $('animSize');
+    if (!sel || !target || !Number.isFinite(target)) return;
+    const clamped = Math.max(16, Math.min(512, Math.round(target)));
+    const str = String(clamped);
+    const oldCustom = sel.querySelector('option[data-custom="1"]');
+    if (oldCustom) oldCustom.remove();
+    const hasOpt = Array.from(sel.options).some((o) => o.value === str);
+    if (!hasOpt) {
+      const opt = document.createElement('option');
+      opt.value = str;
+      opt.textContent = str;
+      opt.dataset.custom = '1';
+      sel.appendChild(opt);
+    }
+    sel.value = str;
+  };
+  const activeGenSize = () => {
+    const v = $('genSize')?.value || '64';
+    if (v === 'custom') return parseInt($('genCustomW')?.value || '64', 10) || 64;
+    if (v === 'original') return state.project?.w || 64;
+    return parseInt(v, 10) || 64;
+  };
+  const syncAnimFromGen = (force = false) => {
+    if (!animSizeManual || force) {
+      syncAnimSize(activeGenSize());
+    }
+  };
   document.querySelectorAll('.tab').forEach((t) => {
     t.onclick = () => {
       document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
       document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.dataset.pane === t.dataset.tab));
+      if (t.dataset.tab === 'animate') syncAnimFromGen();
     };
   });
+  if ($('animSize')) {
+    $('animSize').onchange = () => { animSizeManual = true; };
+  }
   $('genColors').oninput = () => { $('colorsVal').textContent = $('genColors').value; };
   $('genDitherStrength').oninput = () => { $('genDitherVal').textContent = $('genDitherStrength').value; };
   $('genKeyTol').oninput = () => { $('genKeyTolVal').textContent = $('genKeyTol').value; };
@@ -571,7 +604,8 @@ function wireTabs() {
     const show = $('genSize')?.value === 'custom' || $('genHeight')?.value === 'custom';
     if ($('genCustomDimRow')) $('genCustomDimRow').hidden = !show;
   };
-  if ($('genSize')) $('genSize').onchange = syncGenDimRow;
+  if ($('genSize')) $('genSize').onchange = () => { syncGenDimRow(); animSizeManual = false; syncAnimFromGen(true); };
+  if ($('genCustomW')) $('genCustomW').oninput = () => { animSizeManual = false; syncAnimFromGen(true); };
   if ($('genHeight')) $('genHeight').onchange = syncGenDimRow;
   if ($('pixelWidth')) $('pixelWidth').onchange = () => {
     if ($('pixelCustomRow')) $('pixelCustomRow').hidden = $('pixelWidth').value !== 'custom';

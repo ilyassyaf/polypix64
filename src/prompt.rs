@@ -221,8 +221,51 @@ pub fn build_sheet_prompt(
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileRole {
+    FlatGround,
+    PathTransition,
+    ScatterProp,
+    RaisedTerrain,
+}
+
+impl TileRole {
+    #[allow(dead_code)]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "path" | "path_transition" | "pathtransition" => Self::PathTransition,
+            "prop" | "scatter" | "scatter_prop" | "scatterprop" => Self::ScatterProp,
+            "raised" | "raised_terrain" | "raised_ledge" | "ledge" | "wall" => Self::RaisedTerrain,
+            _ => Self::FlatGround,
+        }
+    }
+}
+
 pub fn build_tile_prompt(
     subject: &str,
+    colors: u32,
+    size: u32,
+    extra: &str,
+    era: &str,
+    lighting: &str,
+    custom_prompt: &str,
+) -> String {
+    build_tile_role_prompt(
+        subject,
+        TileRole::FlatGround,
+        colors,
+        size,
+        extra,
+        era,
+        lighting,
+        custom_prompt,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_tile_role_prompt(
+    subject: &str,
+    role: TileRole,
     colors: u32,
     _size: u32,
     extra: &str,
@@ -234,14 +277,40 @@ pub fn build_tile_prompt(
         return custom_prompt.trim().to_string();
     }
     let lt = lookup_triple(LIGHTINGS, if lighting.is_empty() { "even" } else { lighting });
+    let clean_subj = subject.trim().trim_end_matches('.');
+    let (lead, detail, avoid) = match role {
+        TileRole::FlatGround => (
+            format!("close-up top-down flat ground game terrain texture of {clean_subj}"),
+            "seamless repeating flat ground surface filling the entire frame edge to edge, even top-down overhead view, subtle natural surface variation",
+            "no raised edges, no ledges, no walls, no cliff faces, no drop shadows, no borders, no frames, no vignette, no grid lines, no tile grid, no centered object, no character, no text, no watermark",
+        ),
+        TileRole::PathTransition => (
+            format!("close-up top-down walkable path and terrain surface texture of {clean_subj}"),
+            "seamless repeating top-down ground path texture designed to blend smoothly with adjacent terrain, flat overhead lighting, edge to edge",
+            "no raised walls, no steep cliffs, no borders, no frames, no vignette, no grid lines, no text, no watermark",
+        ),
+        TileRole::ScatterProp => (
+            format!("top-down RPG environment scatter props: {clean_subj}"),
+            "multiple small distinct top-down ground props arranged in a clean non-overlapping grid with generous empty white space between each prop, crisp silhouettes",
+            TRANSPARENT_BACKDROP,
+        ),
+        TileRole::RaisedTerrain => (
+            format!("close-up top-down game terrain texture of {clean_subj}"),
+            "chunky hand-drawn pixel art surface details with clear shapes and rich colour contrast, filling the entire frame edge to edge, flat overhead lighting",
+            "no grid lines, no tile grid, no object, no character, no text, no border, no frame, no vignette, no watermark, no signature",
+        ),
+    };
     let mut parts = vec![
         "Pixel art style.".to_string(),
-        format!("close-up top-down game terrain texture of {}", subject.trim().trim_end_matches('.')),
+        lead,
         era_clause(era).to_string(),
-        "large chunky hand-drawn pixel art surface details with clear shapes and rich colour contrast, filling the entire frame edge to edge, flat overhead lighting".to_string(),
+        detail.to_string(),
         lt.to_string(),
-        format!("crisp square pixels, hard edges, no anti-aliasing, no blur, limited palette of about {} colours", colors.max(2)),
-        "no grid lines, no tile grid, no object, no character, no text, no border, no frame, no shadow, no vignette, no watermark, no signature".to_string(),
+        format!(
+            "crisp square pixels, hard edges, no anti-aliasing, no blur, limited palette of about {} colours",
+            colors.max(2)
+        ),
+        avoid.to_string(),
     ];
     if !extra.trim().is_empty() {
         parts.insert(2, extra.trim().to_string());
@@ -453,5 +522,19 @@ mod tests {
         assert!(p4.contains("4 completely separated full-body turnaround views"));
         let p8 = build_turnaround_prompt("a knight", 8, "character", 24, 64, "16bit", "auto", "");
         assert!(p8.contains("8 completely separated full-body turnaround views"));
+    }
+
+    #[test]
+    fn tile_role_prompts_cover_all_roles() {
+        let fg = build_tile_role_prompt("plains grass", TileRole::FlatGround, 16, 32, "", "16bit", "even", "");
+        assert!(fg.contains("no raised edges"));
+        let pt = build_tile_role_prompt("dirt path", TileRole::PathTransition, 16, 32, "", "16bit", "even", "");
+        assert!(pt.contains("walkable path"));
+        let sp = build_tile_role_prompt("wildflowers, pebbles", TileRole::ScatterProp, 16, 32, "", "16bit", "even", "");
+        assert!(sp.contains("#FFFFFF"));
+        let rt = build_tile_role_prompt("stone wall", TileRole::RaisedTerrain, 16, 32, "", "16bit", "even", "");
+        assert!(rt.contains("chunky hand-drawn"));
+        let ov = build_tile_role_prompt("grass", TileRole::FlatGround, 16, 32, "", "16bit", "even", "verbatim");
+        assert_eq!(ov, "verbatim");
     }
 }

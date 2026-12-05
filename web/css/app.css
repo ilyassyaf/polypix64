@@ -693,6 +693,20 @@ input[type=checkbox]:checked::before {
   image-rendering: pixelated;
   box-shadow: 3px 3px 0 var(--shadow);
 }
+.tile-preview-tabs {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.tile-paint-canvas {
+  width: 100%;
+  margin-top: 8px;
+  border: 2px solid var(--line2);
+  background: var(--bg);
+  image-rendering: pixelated;
+  cursor: crosshair;
+  box-shadow: 3px 3px 0 var(--shadow);
+}
 .full { width: 100%; margin-bottom: 8px; }
 
 .history {

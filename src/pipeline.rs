@@ -1064,6 +1064,15 @@ pub fn make_seamless(img: &RgbaImage, mode: &str, band: f32, palette: Option<&[S
     let bx = ((w as f32 * band).round() as u32).clamp(1, (w / 2).max(1));
     let by = ((h as f32 * band).round() as u32).clamp(1, (h / 2).max(1));
 
+    let lerp_rgba = |a: Rgba<u8>, b: Rgba<u8>, t: f32| -> Rgba<u8> {
+        Rgba([
+            (a[0] as f32 * (1.0 - t) + b[0] as f32 * t).round().clamp(0.0, 255.0) as u8,
+            (a[1] as f32 * (1.0 - t) + b[1] as f32 * t).round().clamp(0.0, 255.0) as u8,
+            (a[2] as f32 * (1.0 - t) + b[2] as f32 * t).round().clamp(0.0, 255.0) as u8,
+            (a[3] as f32 * (1.0 - t) + b[3] as f32 * t).round().clamp(0.0, 255.0) as u8,
+        ])
+    };
+
     if mode == "offset_blend" {
         let mut shifted = RgbaImage::new(w, h);
         for y in 0..h {
@@ -1072,36 +1081,56 @@ pub fn make_seamless(img: &RgbaImage, mode: &str, band: f32, palette: Option<&[S
             }
         }
         out = shifted;
-    }
-
-    let src = out.clone();
-    for y in 0..h {
-        for x in 0..bx {
-            let t = x as f32 / bx as f32;
-            let a = *src.get_pixel(x, y);
-            let b = *src.get_pixel(w - 1 - x, y);
-            let mix = Rgba([
-                (a[0] as f32 * (0.5 + 0.5 * t) + b[0] as f32 * (0.5 - 0.5 * t)) as u8,
-                (a[1] as f32 * (0.5 + 0.5 * t) + b[1] as f32 * (0.5 - 0.5 * t)) as u8,
-                (a[2] as f32 * (0.5 + 0.5 * t) + b[2] as f32 * (0.5 - 0.5 * t)) as u8,
-                255,
-            ]);
-            out.put_pixel(x, y, mix);
+        let cx = w / 2;
+        let cy = h / 2;
+        let hx = bx.min(cx).max(1);
+        let hy = by.min(cy).max(1);
+        let src = out.clone();
+        for y in 0..h {
+            for d in 0..hx {
+                let t = 0.5 * (1.0 - d as f32 / hx as f32);
+                let xl = cx - 1 - d;
+                let xr = (cx + d).min(w - 1);
+                let a = *src.get_pixel(xl, y);
+                let b = *src.get_pixel(xr, y);
+                out.put_pixel(xl, y, lerp_rgba(a, b, t));
+                out.put_pixel(xr, y, lerp_rgba(b, a, t));
+            }
         }
-    }
-    let src2 = out.clone();
-    for y in 0..by {
-        let t = y as f32 / by as f32;
-        for x in 0..w {
-            let a = *src2.get_pixel(x, y);
-            let b = *src2.get_pixel(x, h - 1 - y);
-            let mix = Rgba([
-                (a[0] as f32 * (0.5 + 0.5 * t) + b[0] as f32 * (0.5 - 0.5 * t)) as u8,
-                (a[1] as f32 * (0.5 + 0.5 * t) + b[1] as f32 * (0.5 - 0.5 * t)) as u8,
-                (a[2] as f32 * (0.5 + 0.5 * t) + b[2] as f32 * (0.5 - 0.5 * t)) as u8,
-                255,
-            ]);
-            out.put_pixel(x, y, mix);
+        let src2 = out.clone();
+        for d in 0..hy {
+            let t = 0.5 * (1.0 - d as f32 / hy as f32);
+            let yt = cy - 1 - d;
+            let yb = (cy + d).min(h - 1);
+            for x in 0..w {
+                let a = *src2.get_pixel(x, yt);
+                let b = *src2.get_pixel(x, yb);
+                out.put_pixel(x, yt, lerp_rgba(a, b, t));
+                out.put_pixel(x, yb, lerp_rgba(b, a, t));
+            }
+        }
+    } else {
+        let src = out.clone();
+        for y in 0..h {
+            for x in 0..bx {
+                let t = 0.5 * (1.0 - x as f32 / bx as f32);
+                let xr = w - 1 - x;
+                let a = *src.get_pixel(x, y);
+                let b = *src.get_pixel(xr, y);
+                out.put_pixel(x, y, lerp_rgba(a, b, t));
+                out.put_pixel(xr, y, lerp_rgba(b, a, t));
+            }
+        }
+        let src2 = out.clone();
+        for y in 0..by {
+            let t = 0.5 * (1.0 - y as f32 / by as f32);
+            let yb = h - 1 - y;
+            for x in 0..w {
+                let a = *src2.get_pixel(x, y);
+                let b = *src2.get_pixel(x, yb);
+                out.put_pixel(x, y, lerp_rgba(a, b, t));
+                out.put_pixel(x, yb, lerp_rgba(b, a, t));
+            }
         }
     }
 
@@ -1522,6 +1551,34 @@ pub fn pixelate(
     (art, meta)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn pixelate_seamless_tile(
+    img: &RgbaImage,
+    size: u32,
+    colors: usize,
+    palette: Option<&[String]>,
+    dither: bool,
+    color_space: &str,
+    dither_method: Option<&str>,
+    mode: &str,
+    band: f32,
+) -> (RgbaImage, PixelMeta, SeamScore) {
+    let grid = detect_grid(img, Some(size));
+    let downscaled = imageops::resize(img, size, size, FilterType::Triangle);
+    let raw_seam = seam_score(&downscaled);
+    let seamless_raw = make_seamless(&downscaled, mode, band, None);
+    let dm = dither_method.unwrap_or(if dither { "bayer4" } else { "none" });
+    let (mut q, pal) = quantize(&seamless_raw, colors, palette, color_space, dm, 1.0);
+    q = despeckle(&q, 1);
+    let meta = PixelMeta {
+        grid,
+        palette: pal,
+        width: q.width(),
+        height: q.height(),
+    };
+    (q, meta, raw_seam)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1596,5 +1653,43 @@ mod tests {
         assert_eq!(keyed.get_pixel(7, 10)[3], 255);
         assert_eq!(keyed.get_pixel(7, 15)[3], 255);
         assert_eq!(keyed.get_pixel(0, 0)[3], 0);
+    }
+
+    #[test]
+    fn seamless_blend_and_offset_blend_reduce_seams() {
+        let mut tile = RgbaImage::new(32, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                tile.put_pixel(
+                    x,
+                    y,
+                    Rgba([(x * 7).min(255) as u8, (y * 7).min(255) as u8, 80, 255]),
+                );
+            }
+        }
+        let raw_score = seam_score(&tile).total;
+        assert!(raw_score > 60.0);
+
+        let blended = make_seamless(&tile, "blend", 0.25, None);
+        assert!(seam_score(&blended).total < 2.0);
+
+        let offset = make_seamless(&tile, "offset_blend", 0.25, None);
+        assert!(seam_score(&offset).total < 20.0);
+
+        let (px_tile, meta, pre_seam) = pixelate_seamless_tile(
+            &tile,
+            16,
+            8,
+            None,
+            false,
+            "oklab",
+            Some("none"),
+            "blend",
+            0.25,
+        );
+        assert_eq!(px_tile.dimensions(), (16, 16));
+        assert!(!meta.palette.is_empty());
+        assert!(pre_seam.total > 50.0);
+        assert!(seam_score(&px_tile).total < 15.0);
     }
 }

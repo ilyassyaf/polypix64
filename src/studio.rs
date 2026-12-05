@@ -217,6 +217,7 @@ pub struct AutotileReq {
     pub mode: String,
     pub band: f32,
     pub layout: String,
+    pub edge_style: String,
     pub bg: String,
     pub dither: bool,
     pub dither_method: Option<String>,
@@ -243,6 +244,7 @@ impl Default for AutotileReq {
             mode: "mirror".into(),
             band: 0.25,
             layout: "16".into(),
+            edge_style: "flat_blend".into(),
             bg: "transparent".into(),
             dither: false,
             dither_method: None,
@@ -750,26 +752,17 @@ impl StudioService {
             .await?;
         let raw = raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No tile generated"))?;
         let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
-        let (art, meta) = pipeline::pixelate(
+        let (tile, meta, raw_seam) = pipeline::pixelate_seamless_tile(
             &raw,
             size,
-            Some(size),
             colors,
             fixed_pal.as_deref(),
             req.dither,
-            false,
             use_cs,
             Some(use_dm),
-            1.0,
-            Some("none"),
-            &s.outline_color,
-            false,
-            "box",
-            1,
-            "none",
+            mode,
+            req.band,
         );
-        let raw_seam = pipeline::seam_score(&art);
-        let tile = pipeline::make_seamless(&art, mode, req.band, Some(&meta.palette));
         let seam = pipeline::seam_score(&tile);
 
         let aid = new_id();
@@ -803,6 +796,7 @@ impl StudioService {
         let s = &cfg.pipeline;
 
         let layout = crate::autotile::AutotileLayout::parse(&req.layout)?;
+        let edge_mode = crate::autotile::TerrainEdgeMode::parse(&req.edge_style)?;
         let size = req.size.clamp(8, 128);
         let colors = req.colors.clamp(2, 64);
         let mode = if matches!(req.mode.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
@@ -837,8 +831,13 @@ impl StudioService {
             } else if !req.custom_prompt.trim().is_empty() {
                 req.custom_prompt.trim().to_string()
             } else {
+                let role = if edge_mode == crate::autotile::TerrainEdgeMode::RaisedLedge {
+                    prompt::TileRole::RaisedTerrain
+                } else {
+                    prompt::TileRole::FlatGround
+                };
                 prompt::apply_prompt_template(
-                    prompt::build_tile_prompt(&req.prompt, colors as u32, size, &req.extra, &req.era, "even", ""),
+                    prompt::build_tile_role_prompt(&req.prompt, role, colors as u32, size, &req.extra, &req.era, "even", ""),
                     &s.prompt_prefix,
                     &s.prompt_suffix,
                 )
@@ -878,31 +877,30 @@ impl StudioService {
         };
 
         let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
-        let (art, meta) = pipeline::pixelate(
+        let (base_tile, meta, _) = pipeline::pixelate_seamless_tile(
             &raw,
             size,
-            Some(size),
             colors,
             fixed_pal.as_deref(),
             req.dither,
-            false,
             use_cs,
             Some(use_dm),
-            1.0,
-            Some("none"),
-            &s.outline_color,
-            false,
-            "box",
-            1,
-            "none",
+            mode,
+            req.band,
         );
-        let base_tile = pipeline::make_seamless(&art, mode, req.band, Some(&meta.palette));
-        let res = crate::autotile::synthesize_autotile(&base_tile, layout, &req.bg)?;
+        let res = crate::autotile::synthesize_autotile_with_options(
+            &base_tile,
+            None,
+            layout,
+            edge_mode,
+            &req.bg,
+        )?;
 
         let aid = new_id();
         let sheet_bytes = pipeline::encode(&res.sheet)?;
         let autotile_json = serde_json::to_vec_pretty(&json!({
             "layout": res.layout,
+            "edge_style": res.edge_style,
             "tile_size": res.tile_size,
             "cols": res.cols,
             "rows": res.rows,
@@ -938,6 +936,7 @@ impl StudioService {
                 "palette_name": req.palette.as_deref().unwrap_or("auto"),
                 "seed": req.seed,
                 "layout": res.layout,
+                "edge_style": res.edge_style,
                 "bg": req.bg,
                 "cols": res.cols,
                 "rows": res.rows,
@@ -2219,6 +2218,7 @@ mod tests {
             .unwrap();
         assert_eq!(res16["kind"], "autotile");
         assert_eq!(res16["layout"], "16");
+        assert_eq!(res16["edge_style"], "flat_blend");
         assert_eq!(res16["tile_count"], 16);
         assert_eq!(res16["width"], 128);
         assert_eq!(res16["height"], 128);
@@ -2230,6 +2230,7 @@ mod tests {
                 prompt: "forest grass".into(),
                 size: 32,
                 layout: "47".into(),
+                edge_style: "raised_ledge".into(),
                 bg: "ground".into(),
                 seed: Some(12),
                 ..Default::default()
@@ -2237,6 +2238,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res47["layout"], "47");
+        assert_eq!(res47["edge_style"], "raised_ledge");
         assert_eq!(res47["tile_count"], 47);
         assert_eq!(res47["width"], 256);
         assert_eq!(res47["height"], 192);

@@ -25,6 +25,29 @@ impl AutotileLayout {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerrainEdgeMode {
+    FlatBlend,
+    RaisedLedge,
+}
+
+impl TerrainEdgeMode {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "flat" | "flat_blend" | "flatblend" => Ok(Self::FlatBlend),
+            "raised" | "raised_ledge" | "raisedledge" | "ledge" | "wall" => Ok(Self::RaisedLedge),
+            other => bail!("unknown terrain edge style '{other}' (expected 'flat_blend' or 'raised_ledge')"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FlatBlend => "flat_blend",
+            Self::RaisedLedge => "raised_ledge",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AutotileSlot {
     pub index: usize,
@@ -38,6 +61,7 @@ pub struct AutotileResult {
     pub preview: RgbaImage,
     pub tile_size: u32,
     pub layout: &'static str,
+    pub edge_style: &'static str,
     pub cols: u32,
     pub rows: u32,
     pub tile_count: usize,
@@ -155,16 +179,40 @@ fn derive_outline_color(base: &RgbaImage) -> Rgba<u8> {
     ])
 }
 
+fn bayer4_threshold(x: u32, y: u32) -> f32 {
+    const M: [[u8; 4]; 4] = [
+        [0, 8, 2, 10],
+        [12, 4, 14, 6],
+        [3, 11, 1, 9],
+        [15, 7, 13, 5],
+    ];
+    (M[(y & 3) as usize][(x & 3) as usize] as f32 + 0.5) / 16.0
+}
+
+fn organic_jitter(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+    ((h ^ (h >> 16)) & 255) as f32 / 255.0
+}
+
 fn render_tile(
     base: &RgbaImage,
+    underlay: Option<&RgbaImage>,
     layout: AutotileLayout,
+    edge_mode: TerrainEdgeMode,
     raw_mask: u8,
     bg: Rgba<u8>,
     outline: Rgba<u8>,
 ) -> RgbaImage {
     let w = base.width();
     let h = base.height();
-    let mut out = RgbaImage::from_pixel(w, h, bg);
+    let mut out = RgbaImage::from_fn(w, h, |x, y| {
+        if let Some(u) = underlay {
+            *u.get_pixel(x % u.width(), y % u.height())
+        } else {
+            bg
+        }
+    });
 
     let (n, ne, e, se, s, sw, w_dir, nw) = match layout {
         AutotileLayout::Cardinal16 => (
@@ -191,6 +239,67 @@ fn render_tile(
             )
         }
     };
+
+    if edge_mode == TerrainEdgeMode::FlatBlend {
+        let blend_w = (w.min(h) / 4).max(3);
+        for y in 0..h {
+            for x in 0..w {
+                let dx_left = x;
+                let dx_right = w - 1 - x;
+                let dy_top = y;
+                let dy_bottom = h - 1 - y;
+
+                let mut min_d = u32::MAX;
+                if !n {
+                    min_d = min_d.min(dy_top);
+                }
+                if !s {
+                    min_d = min_d.min(dy_bottom);
+                }
+                if !w_dir {
+                    min_d = min_d.min(dx_left);
+                }
+                if !e {
+                    min_d = min_d.min(dx_right);
+                }
+                if !n && !w_dir {
+                    min_d = min_d.min((dx_left + dy_top) / 2);
+                }
+                if !n && !e {
+                    min_d = min_d.min((dx_right + dy_top) / 2);
+                }
+                if !s && !e {
+                    min_d = min_d.min((dx_right + dy_bottom) / 2);
+                }
+                if !s && !w_dir {
+                    min_d = min_d.min((dx_left + dy_bottom) / 2);
+                }
+                if n && w_dir && !nw {
+                    min_d = min_d.min((dx_left + dy_top) / 2);
+                }
+                if n && e && !ne {
+                    min_d = min_d.min((dx_right + dy_top) / 2);
+                }
+                if s && e && !se {
+                    min_d = min_d.min((dx_right + dy_bottom) / 2);
+                }
+                if s && w_dir && !sw {
+                    min_d = min_d.min((dx_left + dy_bottom) / 2);
+                }
+
+                if min_d >= blend_w {
+                    out.put_pixel(x, y, *base.get_pixel(x, y));
+                } else if min_d > 0 {
+                    let keep_prob = min_d as f32 / blend_w as f32;
+                    let thresh = 0.65 * bayer4_threshold(x, y) + 0.35 * organic_jitter(x, y);
+                    if keep_prob > thresh {
+                        out.put_pixel(x, y, *base.get_pixel(x, y));
+                    }
+                }
+            }
+        }
+        return out;
+    }
 
     let edge = (w.min(h) / 10).max(2);
     let corner_r = (w.min(h) / 6).max(3);
@@ -269,6 +378,7 @@ fn render_tile(
 /// bridges, isolated pillars, and solid interiors.
 fn build_minimap_preview(
     tiles: &[(u8, RgbaImage)],
+    underlay: Option<&RgbaImage>,
     layout: AutotileLayout,
     tile_w: u32,
     tile_h: u32,
@@ -287,7 +397,13 @@ fn build_minimap_preview(
 
     let map_w = 9u32;
     let map_h = 7u32;
-    let mut preview = RgbaImage::from_pixel(map_w * tile_w, map_h * tile_h, bg);
+    let mut preview = RgbaImage::from_fn(map_w * tile_w, map_h * tile_h, |x, y| {
+        if let Some(u) = underlay {
+            *u.get_pixel(x % u.width(), y % u.height())
+        } else {
+            bg
+        }
+    });
 
     let at = |gx: i32, gy: i32| -> bool {
         if gx < 0 || gy < 0 || gx >= map_w as i32 || gy >= map_h as i32 {
@@ -363,9 +479,26 @@ fn build_minimap_preview(
     preview
 }
 
+#[allow(dead_code)]
 pub fn synthesize_autotile(
     base_tile: &RgbaImage,
     layout: AutotileLayout,
+    bg_spec: &str,
+) -> Result<AutotileResult> {
+    synthesize_autotile_with_options(
+        base_tile,
+        None,
+        layout,
+        TerrainEdgeMode::FlatBlend,
+        bg_spec,
+    )
+}
+
+pub fn synthesize_autotile_with_options(
+    base_tile: &RgbaImage,
+    underlay: Option<&RgbaImage>,
+    layout: AutotileLayout,
+    edge_mode: TerrainEdgeMode,
     bg_spec: &str,
 ) -> Result<AutotileResult> {
     let tile_w = base_tile.width();
@@ -393,7 +526,7 @@ pub fn synthesize_autotile(
     for (idx, mask) in masks.iter().copied().enumerate() {
         let col = (idx as u32) % cols;
         let row = (idx as u32) / cols;
-        let tile = render_tile(base_tile, layout, mask, bg, outline);
+        let tile = render_tile(base_tile, underlay, layout, edge_mode, mask, bg, outline);
         image::imageops::overlay(
             &mut sheet,
             &tile,
@@ -409,13 +542,14 @@ pub fn synthesize_autotile(
         });
     }
 
-    let preview = build_minimap_preview(&rendered, layout, tile_w, tile_h, bg);
+    let preview = build_minimap_preview(&rendered, underlay, layout, tile_w, tile_h, bg);
 
     Ok(AutotileResult {
         sheet,
         preview,
         tile_size: tile_w,
         layout: layout.as_str(),
+        edge_style: edge_mode.as_str(),
         cols,
         rows,
         tile_count: masks.len(),
@@ -476,5 +610,51 @@ mod tests {
         assert_eq!(res47.mask_map.len(), 47);
         // Ground background has full alpha on isolated tile corner.
         assert_eq!(res47.sheet.get_pixel(0, 0)[3], 255);
+    }
+
+    #[test]
+    fn flat_blend_vs_raised_ledge_and_underlay() {
+        let grass = RgbaImage::from_pixel(32, 32, Rgba([72, 168, 76, 255]));
+        let dirt = RgbaImage::from_pixel(32, 32, Rgba([140, 98, 64, 255]));
+
+        let flat = synthesize_autotile_with_options(
+            &grass,
+            None,
+            AutotileLayout::Cardinal16,
+            TerrainEdgeMode::FlatBlend,
+            "transparent",
+        )
+        .unwrap();
+        assert_eq!(flat.edge_style, "flat_blend");
+        // No semi-transparent alpha pixels (strictly 0 or 255).
+        assert!(flat.sheet.pixels().all(|p| p[3] == 0 || p[3] == 255));
+        // Exposed top edge of tile 0 is blended away (transparent), no dark outline border.
+        assert_eq!(flat.sheet.get_pixel(16, 0)[3], 0);
+
+        let raised = synthesize_autotile_with_options(
+            &grass,
+            None,
+            AutotileLayout::Cardinal16,
+            TerrainEdgeMode::RaisedLedge,
+            "transparent",
+        )
+        .unwrap();
+        assert_eq!(raised.edge_style, "raised_ledge");
+        // Raised ledge draws dark outline at exposed top edge (16, 0).
+        let outline_px = raised.sheet.get_pixel(16, 0);
+        assert_eq!(outline_px[3], 255);
+        assert!(outline_px[1] < 80);
+
+        // Two-texture underlay: exposed edge of grass tile samples dirt underlay.
+        let path_blend = synthesize_autotile_with_options(
+            &grass,
+            Some(&dirt),
+            AutotileLayout::Cardinal16,
+            TerrainEdgeMode::FlatBlend,
+            "transparent",
+        )
+        .unwrap();
+        assert_eq!(*path_blend.sheet.get_pixel(16, 0), Rgba([140, 98, 64, 255]));
+        assert_eq!(*path_blend.sheet.get_pixel(16, 16), Rgba([72, 168, 76, 255]));
     }
 }

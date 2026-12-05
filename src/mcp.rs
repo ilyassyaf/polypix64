@@ -254,6 +254,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 colors: u_opt(&args, "colors").unwrap_or(16) as usize,
                 palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
                 layout: s_opt(&args, "layout").unwrap_or_else(|| "16".into()),
+                edge_style: s_opt(&args, "edge_style").unwrap_or_else(|| "flat_blend".into()),
                 bg: s_opt(&args, "bg").unwrap_or_else(|| "transparent".into()),
                 mode: s_opt(&args, "mode").unwrap_or_else(|| "mirror".into()),
                 band: f_opt(&args, "band").unwrap_or(0.25) as f32,
@@ -597,6 +598,7 @@ fn tool_schemas() -> Value {
             "properties": {
                 "prompt": { "type": "string" },
                 "layout": { "type": "string", "enum": ["16", "47"] },
+                "edge_style": { "type": "string", "enum": ["flat_blend", "raised_ledge"] },
                 "bg": { "type": "string" },
                 "size": { "type": "integer" },
                 "colors": { "type": "integer" },

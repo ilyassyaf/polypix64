@@ -379,12 +379,23 @@
         <label class="field"><span class="label">Seed</span><input id="tileSeed" placeholder="random" inputmode="numeric" /></label>
       </div>
       <label class="check"><input type="checkbox" id="tileDither" /> dither</label>
-      <label class="check"><input type="checkbox" id="tileAutoMode" /> Auto-Tile Set (16 / 47 RPG Terrain)</label>
+      <label class="field"><span class="label">Tile Mode</span>
+        <select id="tileModeKind">
+          <option value="single" selected>Single Seamless Tile</option>
+          <option value="autotile">Auto-Tile Set (16 / 47 RPG Terrain)</option>
+        </select>
+      </label>
       <div id="autoTileOpts" class="row2" hidden>
         <label class="field"><span class="label">Auto Layout</span>
           <select id="autoTileLayout">
             <option value="16" selected>16-tile (4-bit Cardinal)</option>
             <option value="47">47-tile (8-bit Blob)</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Edge Style</span>
+          <select id="autoTileEdgeStyle">
+            <option value="flat_blend" selected>Flat Ground Blend</option>
+            <option value="raised_ledge">Raised Ledge / Wall</option>
           </select>
         </label>
         <label class="field"><span class="label">Outside Bg</span>
@@ -393,11 +404,23 @@
             <option value="ground">Ground Tint</option>
           </select>
         </label>
-        <label class="check" style="grid-column:1/-1"><input type="checkbox" id="autoTileFromCanvas" /> Use current canvas as base tile</label>
+        <label class="check" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="autoTileFromCanvas" /> From canvas</label>
       </div>
       <button class="btn primary big" id="btnTile"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
-      <p class="hint" id="tileHint">Mirrored wrap stays crisp; edge/offset blend keeps organic patterns seamless.</p>
+      <p class="hint" id="tileHint">Flat Ground Blend keeps terrain smooth; Raised Ledge adds cliff/wall depth.</p>
+      <div id="tilePreviewTabs" class="tile-preview-tabs" hidden>
+        <button type="button" class="chip active" id="btnTileTabPreview">Preview</button>
+        <button type="button" class="chip" id="btnTileTabPaint">Paint Grid</button>
+      </div>
       <img id="tilePreviewImg" class="tile-preview" alt="3×3 tiled preview" hidden />
+      <div id="tilePaintCanvasBox" hidden>
+        <canvas id="tilePaintCanvas" class="tile-paint-canvas" width="288" height="224"></canvas>
+        <div class="row2" style="margin-top:6px">
+          <button type="button" class="btn ghost tiny" id="btnTilePaintClear">Clear</button>
+          <button type="button" class="btn ghost tiny" id="btnTilePaintReset">Reset Island</button>
+        </div>
+        <p class="hint">Left-drag paints terrain · Right-drag erases</p>
+      </div>
     </section>
 
     <section class="tabpane" data-pane="pixelate">

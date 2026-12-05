@@ -715,18 +715,20 @@ function wireLeft() {
   }
   $('btnTile').dataset.label = 'Bake Stage Tile';
   $('btnTile').onclick = tileset;
-  if ($('tileAutoMode')) {
-    const syncAutoTileUi = () => {
-      const on = $('tileAutoMode').checked;
-      if ($('autoTileOpts')) $('autoTileOpts').hidden = !on;
-      const lbl = on ? 'Bake Auto-Tile Set' : 'Bake Stage Tile';
+  if ($('tileModeKind')) {
+    const syncTileModeUi = () => {
+      const mode = $('tileModeKind').value;
+      const isAuto = mode === 'autotile';
+      if ($('autoTileOpts')) $('autoTileOpts').hidden = !isAuto;
+      const lbl = isAuto ? 'Bake Auto-Tile Set' : 'Bake Stage Tile';
       $('btnTile').dataset.label = lbl;
       const span = $('btnTile').querySelector('.lbl');
       if (span) span.textContent = lbl;
     };
-    $('tileAutoMode').onchange = syncAutoTileUi;
-    syncAutoTileUi();
+    $('tileModeKind').onchange = syncTileModeUi;
+    syncTileModeUi();
   }
+  initTilePaintGrid();
   $('tileColors').oninput = () => { $('tileColorsVal').textContent = $('tileColors').value; };
   $('animGain').oninput = () => { $('animGainVal').textContent = $('animGain').value; };
   $('btnRefresh').onclick = loadHistory;
@@ -909,7 +911,8 @@ async function editSprite() {
 }
 
 async function tileset() {
-  const autoMode = $('tileAutoMode')?.checked;
+  const modeKind = $('tileModeKind')?.value || 'single';
+  const autoMode = modeKind === 'autotile';
   const fromCanvas = autoMode && $('autoTileFromCanvas')?.checked;
   const subject = $('tilePrompt').value.trim();
   if (!subject && !fromCanvas) { toast('Describe the material first', true); return; }
@@ -931,12 +934,13 @@ async function tileset() {
         mode: $('tileMode').value,
         band: parseFloat($('tileBand').value),
         layout: $('autoTileLayout')?.value || '16',
+        edge_style: $('autoTileEdgeStyle')?.value || 'flat_blend',
         bg: $('autoTileBg')?.value || 'transparent',
         dither: $('tileDither').checked,
         seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
         image_b64,
       });
-      toast(`Auto-Tile ${rec.layout} · ${rec.tile_count} tiles · ${rec.width}×${rec.height}`);
+      toast(`Auto-Tile ${rec.layout} (${rec.edge_style}) · ${rec.tile_count} tiles · ${rec.width}×${rec.height}`);
     } else {
       rec = await api.tileset({
         prompt: subject,
@@ -954,10 +958,165 @@ async function tileset() {
     }
     const img = $('tilePreviewImg');
     img.src = rec.preview_url + '?v=' + Date.now();
-    img.hidden = false;
+    if ($('tilePreviewTabs')) $('tilePreviewTabs').hidden = false;
+    setTilePreviewTab('preview');
+    await setupTilePaintGrid(rec);
     await useSprite(rec);
     loadHistory();
   });
+}
+
+const DEFAULT_PAINT_GRID = [
+  [0, 0, 0, 0, 0, 0, 0, 0, 0],
+  [0, 1, 1, 1, 0, 1, 1, 1, 0],
+  [0, 1, 1, 1, 1, 1, 0, 1, 0],
+  [0, 1, 1, 0, 0, 1, 1, 1, 0],
+  [0, 1, 0, 0, 1, 1, 1, 0, 0],
+  [0, 0, 0, 1, 0, 0, 0, 0, 0],
+  [0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+const tilePaint = {
+  grid: DEFAULT_PAINT_GRID.map((r) => [...r]),
+  img: null,
+  meta: null,
+  tileSize: 32,
+  painting: false,
+  paintVal: 1,
+};
+
+function setTilePreviewTab(tab) {
+  const showPaint = tab === 'paint';
+  if ($('tilePreviewImg')) $('tilePreviewImg').hidden = showPaint;
+  if ($('tilePaintCanvasBox')) $('tilePaintCanvasBox').hidden = !showPaint;
+  if ($('btnTileTabPreview')) $('btnTileTabPreview').classList.toggle('active', !showPaint);
+  if ($('btnTileTabPaint')) $('btnTileTabPaint').classList.toggle('active', showPaint);
+  if (showPaint) renderTilePaintGrid();
+}
+
+function normalizeBlobMaskJS(m) {
+  const n = (m & 1) !== 0, e = (m & 4) !== 0, s = (m & 16) !== 0, w = (m & 64) !== 0;
+  let out = m & (1 | 4 | 16 | 64);
+  if (n && e && (m & 2)) out |= 2;
+  if (e && s && (m & 8)) out |= 8;
+  if (s && w && (m & 32)) out |= 32;
+  if (w && n && (m & 128)) out |= 128;
+  return out;
+}
+
+function renderTilePaintGrid() {
+  const cv = $('tilePaintCanvas');
+  if (!cv) return;
+  const cols = 9, rows = 7;
+  const ts = tilePaint.tileSize || 32;
+  if (cv.width !== cols * ts || cv.height !== rows * ts) {
+    cv.width = cols * ts;
+    cv.height = rows * ts;
+  }
+  const ctx = cv.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      ctx.fillStyle = ((gx + gy) & 1) === 0 ? '#1b1a28' : '#232234';
+      ctx.fillRect(gx * ts, gy * ts, ts, ts);
+    }
+  }
+  if (!tilePaint.img) return;
+  const at = (gx, gy) => (gx >= 0 && gy >= 0 && gx < cols && gy < rows && tilePaint.grid[gy][gx] === 1);
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      if (!at(gx, gy)) continue;
+      if (tilePaint.meta && Array.isArray(tilePaint.meta.mask_map)) {
+        const is47 = tilePaint.meta.layout === '47';
+        let mask = 0;
+        if (is47) {
+          if (at(gx, gy - 1)) mask |= 1;
+          if (at(gx + 1, gy - 1)) mask |= 2;
+          if (at(gx + 1, gy)) mask |= 4;
+          if (at(gx + 1, gy + 1)) mask |= 8;
+          if (at(gx, gy + 1)) mask |= 16;
+          if (at(gx - 1, gy + 1)) mask |= 32;
+          if (at(gx - 1, gy)) mask |= 64;
+          if (at(gx - 1, gy - 1)) mask |= 128;
+          mask = normalizeBlobMaskJS(mask);
+        } else {
+          if (at(gx, gy - 1)) mask |= 1;
+          if (at(gx + 1, gy)) mask |= 2;
+          if (at(gx, gy + 1)) mask |= 4;
+          if (at(gx - 1, gy)) mask |= 8;
+        }
+        const slot = tilePaint.meta.mask_map.find((s) => s.mask === mask);
+        if (slot) {
+          ctx.drawImage(tilePaint.img, slot.col * ts, slot.row * ts, ts, ts, gx * ts, gy * ts, ts, ts);
+        }
+      } else {
+        ctx.drawImage(tilePaint.img, 0, 0, tilePaint.img.width, tilePaint.img.height, gx * ts, gy * ts, ts, ts);
+      }
+    }
+  }
+}
+
+async function setupTilePaintGrid(rec) {
+  tilePaint.meta = null;
+  tilePaint.tileSize = rec.tile_size || rec.size || 32;
+  if (rec.autotile_json_url) {
+    try {
+      const resp = await fetch(rec.autotile_json_url + '?v=' + Date.now());
+      if (resp.ok) tilePaint.meta = await resp.json();
+    } catch { /* ignore */ }
+  }
+  const src = rec.tileset_url || rec.url;
+  if (src) {
+    const img = new Image();
+    img.onload = () => {
+      tilePaint.img = img;
+      renderTilePaintGrid();
+    };
+    img.src = src + '?v=' + Date.now();
+  }
+}
+
+function initTilePaintGrid() {
+  if ($('btnTileTabPreview')) $('btnTileTabPreview').onclick = () => setTilePreviewTab('preview');
+  if ($('btnTileTabPaint')) $('btnTileTabPaint').onclick = () => setTilePreviewTab('paint');
+  if ($('btnTilePaintClear')) {
+    $('btnTilePaintClear').onclick = () => {
+      tilePaint.grid = tilePaint.grid.map((r) => r.map(() => 0));
+      renderTilePaintGrid();
+    };
+  }
+  if ($('btnTilePaintReset')) {
+    $('btnTilePaintReset').onclick = () => {
+      tilePaint.grid = DEFAULT_PAINT_GRID.map((r) => [...r]);
+      renderTilePaintGrid();
+    };
+  }
+  const cv = $('tilePaintCanvas');
+  if (!cv) return;
+  const paintAt = (e) => {
+    const rect = cv.getBoundingClientRect();
+    const gx = Math.floor(((e.clientX - rect.left) / rect.width) * 9);
+    const gy = Math.floor(((e.clientY - rect.top) / rect.height) * 7);
+    if (gx < 0 || gy < 0 || gx >= 9 || gy >= 7) return;
+    if (tilePaint.grid[gy][gx] !== tilePaint.paintVal) {
+      tilePaint.grid[gy][gx] = tilePaint.paintVal;
+      renderTilePaintGrid();
+    }
+  };
+  cv.oncontextmenu = (e) => e.preventDefault();
+  cv.onpointerdown = (e) => {
+    tilePaint.painting = true;
+    tilePaint.paintVal = (e.button === 2 || (e.buttons & 2)) ? 0 : 1;
+    cv.setPointerCapture(e.pointerId);
+    paintAt(e);
+  };
+  cv.onpointermove = (e) => {
+    if (!tilePaint.painting) return;
+    paintAt(e);
+  };
+  cv.onpointerup = () => { tilePaint.painting = false; };
+  cv.onpointercancel = () => { tilePaint.painting = false; };
 }
 
 async function animate() {

@@ -2,12 +2,12 @@
 
 > **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 17-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI backend.
 
-[![Release v0.64.1](https://img.shields.io/badge/release-v0.64.1-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v0.65.0](https://img.shields.io/badge/release-v0.65.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86__64-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v0.64.1-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~11.2 MB portable binary with the entire web Studio embedded (`rust-embed`). No Python runtime required unless you use Managed ComfyUI mode.
+**[Download `polypix64-v0.65.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~11.2 MB portable binary with the entire web Studio embedded (`rust-embed`). No Python runtime required unless you use Managed ComfyUI mode.
 
 ![PolyPix64 Studio — PolyPix 64 Dark Cartridge Theme](docs/screenshots/studio-dark.png)
 
@@ -51,15 +51,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU** via **ComfyUI + Z
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v0.64.1-windows-x86_64.exe` from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v0.65.0-windows-x86_64.exe` from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v0.64.1-windows-x86_64.exe serve
+.\polypix64-v0.65.0-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v0.64.1-windows-x86_64.exe serve --mock
+.\polypix64-v0.65.0-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source
@@ -136,14 +136,14 @@ Cargo.toml      Rust crate manifest
 
 ## Roadmap
 
-### `v0.65.0` — User Freedom, Advanced Settings & Editor Ergonomics
-- **Prompt Customization & Raw Override**: Full editable prompt templates (prefix/suffix/style/era clauses), saved custom prompt presets, and one-click raw prompt mode for complete control.
-- **Export / Import Settings Profiles**: Shareable `.json` setup bundles (pipeline defaults, prompt templates, custom palettes, hotkeys, and workflow configs — with API keys stripped on export).
-- **Higher & Custom Resolutions**: Arbitrary `W×H` canvas & output sizing beyond `256 px` (HD-2D sprites, portraits, tilesets, scenes) plus an **"Original Generated Resolution"** passthrough mode (skip downscaling when full-res output is wanted).
-- **Right-Click Functionality**: Right-click secondary colour / quick erase on canvas, plus context menus on layers, timeline frames, palette swatches, and gallery cards.
-- **Customizable Hotkeys**: Full keyboard shortcut system (`B`, `E`, `G`, `L`, `I`, `Ctrl+Z/Y`, `[` / `]`, `Space` play/pause, frame step) with a visual cheatsheet and remappable keybindings.
-- **Custom Pixel-Styled Scrollbars**: Replace default OS scrollbars with crisp, theme-matched retro pixel scrollbars across side panels, tab strips, and modals.
-- **Live ComfyUI Progress & Polish**: Stream WebSocket step progress (`step 4/9`) into the Studio UI, add "blend new colours" option on Edit, wire full `animate_video` options in Rust, and add "Pixelate current canvas" on the Pixelate tab.
+### `v0.65.0` — Shipped (User Freedom, Advanced Settings & Editor Ergonomics)
+- [x] **Prompt Customization & Raw Override**: Full editable prompt templates (prefix/suffix/style/era clauses), saved custom prompt presets, and one-click raw prompt mode for complete control.
+- [x] **Export / Import Settings Profiles**: Shareable `.json` setup bundles (pipeline defaults, prompt templates, custom palettes, hotkeys, and workflow configs — with API keys stripped on export).
+- [x] **Higher & Custom Resolutions**: Arbitrary `W×H` canvas & output sizing up to `1024×1024` (HD-2D sprites, portraits, tilesets, scenes) plus an **"Original (AI)"** passthrough mode (skip downscaling when full-res output is wanted).
+- [x] **Right-Click Functionality**: Right-click erase / eyedropper / menu on canvas (`Shift+Right-Click` for menu), plus context menus on layers, timeline frames, and palette swatches.
+- [x] **Customizable Hotkeys**: Full keyboard shortcut system (`B`, `E`, `G`, `L`, `I`, `Ctrl+Z/Y`, `[` / `]`, `Space` play/pause, frame step, `Ctrl+Enter` run tab) with remappable keybindings.
+- [x] **Custom Pixel-Styled Scrollbars**: Theme-matched retro pixel scrollbars across side panels, tab strips, and modals.
+- [x] **Live ComfyUI Progress & Polish**: Stream WebSocket step progress (`Step 4/9`) into the Studio UI, `"blend new colours"` option on Edit, full `animate_video` options in Rust, and `"Pixelate Current Canvas"` on the Pixelate tab.
 
 ### `v0.70.0` — Cloud API Providers (BYOK) & Multi-Model Workflows
 - **Pluggable Cloud APIs (BYOK)**: Run generation & animation against external cloud APIs alongside local ComfyUI — **Seedance**, **Kling**, **Wan (Cloud)**, fal.ai, Replicate, and custom OpenAI/HTTP endpoints configured in **Settings → Engine Connection**.

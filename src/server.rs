@@ -1,10 +1,12 @@
 use crate::comfy::ComfyManager;
 use crate::config::{AppConfig, ConnectionMode};
+use crate::downloader::DownloadManager;
 use crate::meta::config_metadata_json;
 use crate::palettes;
 use crate::prompt;
 use crate::studio::{
-    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, VideoReq,
+    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, TurnaroundReq,
+    VideoReq,
 };
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
@@ -29,12 +31,82 @@ pub struct AppState {
     pub config_path: PathBuf,
     pub comfy: ComfyManager,
     pub studio: StudioService,
+    pub downloads: DownloadManager,
     pub web_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct UrlQuery {
     pub url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DownloadQuery {
+    pub comfy_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DownloadStartIn {
+    pub id: String,
+    pub comfy_dir: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DownloadCancelIn {
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct TurnaroundIn {
+    pub prompt: String,
+    pub directions: u32,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub style: String,
+    pub era: String,
+    pub shading: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub image_b64: Option<String>,
+    pub strength: f32,
+    pub keep_palette: bool,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+}
+
+impl Default for TurnaroundIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            directions: 4,
+            size: 64,
+            colors: 24,
+            palette: Some("auto".into()),
+            seed: None,
+            style: "character".into(),
+            era: "16bit".into(),
+            shading: "auto".into(),
+            color_space: None,
+            dither_method: None,
+            outline: false,
+            outline_mode: None,
+            outline_color: None,
+            image_b64: None,
+            strength: 0.65,
+            keep_palette: true,
+            raw_prompt: false,
+            custom_prompt: String::new(),
+            negative_prompt: None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -387,6 +459,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/generate", post(api_generate))
         .route("/api/animate", post(api_animate))
         .route("/api/animate-video", post(api_animate_video))
+        .route("/api/turnaround", post(api_turnaround))
+        .route("/api/downloads", get(api_list_downloads))
+        .route("/api/downloads/start", post(api_start_download))
+        .route("/api/downloads/cancel", post(api_cancel_download))
         .route("/api/tileset", post(api_tileset))
         .route("/api/edit", post(api_edit))
         .route("/api/pixelate", post(api_pixelate))
@@ -763,6 +839,76 @@ async fn api_tileset(
     st.studio.tileset(body).await.map(Json).map_err(err500)
 }
 
+async fn api_turnaround(
+    State(st): State<AppState>,
+    Json(body): Json<TurnaroundIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty() && body.image_b64.as_deref().unwrap_or("").trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "prompt or reference image is required" }))));
+    }
+    let image_bytes = match &body.image_b64 {
+        Some(s) if !s.trim().is_empty() => Some(decode_b64(s)?),
+        _ => None,
+    };
+    st.studio
+        .turnaround(TurnaroundReq {
+            prompt: body.prompt,
+            directions: body.directions,
+            size: body.size,
+            colors: body.colors,
+            palette: body.palette,
+            seed: body.seed,
+            style: body.style,
+            era: body.era,
+            shading: body.shading,
+            color_space: body.color_space,
+            dither_method: body.dither_method,
+            outline: body.outline,
+            outline_mode: body.outline_mode,
+            outline_color: body.outline_color,
+            image_bytes,
+            strength: body.strength,
+            keep_palette: body.keep_palette,
+            raw_prompt: body.raw_prompt,
+            custom_prompt: body.custom_prompt,
+            negative_prompt: body.negative_prompt,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_list_downloads(State(st): State<AppState>, Query(q): Query<DownloadQuery>) -> Json<Value> {
+    let dir = match q.comfy_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => d.to_string(),
+        None => st.config.read().await.comfy.comfy_dir.clone(),
+    };
+    Json(json!({ "comfy_dir": dir, "items": st.downloads.list_catalog(&dir).await }))
+}
+
+async fn api_start_download(
+    State(st): State<AppState>,
+    Json(body): Json<DownloadStartIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dir = match body.comfy_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => d.to_string(),
+        None => st.config.read().await.comfy.comfy_dir.clone(),
+    };
+    let res = st
+        .downloads
+        .start_download(&body.id, &dir, body.url.as_deref())
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() }))))?;
+    Ok(Json(serde_json::to_value(res).unwrap_or_else(|_| json!({}))))
+}
+
+async fn api_cancel_download(
+    State(st): State<AppState>,
+    Json(body): Json<DownloadCancelIn>,
+) -> Json<Value> {
+    Json(json!({ "ok": st.downloads.cancel_download(&body.id).await }))
+}
+
 async fn api_edit(
     State(st): State<AppState>,
     Json(body): Json<EditIn>,
@@ -1088,6 +1234,7 @@ mod tests {
             config_path: cfg_path,
             comfy,
             studio,
+            downloads: DownloadManager::new(),
             web_dir: None,
         };
         (st, dir)

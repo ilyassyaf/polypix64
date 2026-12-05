@@ -275,6 +275,18 @@
         <label class="field"><span class="label">Seed</span><input id="animSeed" placeholder="random" inputmode="numeric" /></label>
         <label class="check" style="padding-top:18px"><input type="checkbox" id="animOutline" /> 1px outline</label>
       </div>
+      <label class="check"><input type="checkbox" id="animTurnaround" /> RPG character turnaround (4-dir / 8-dir)</label>
+      <div class="video-opts" id="turnOpts" hidden>
+        <div class="row2">
+          <label class="field"><span class="label">Directions</span>
+            <select id="animTurnDirs"><option value="4" selected>4-dir (F/R/B/L)</option><option value="8">8-dir (RPG)</option></select>
+          </label>
+          <label class="field"><span class="label">Ref strength</span>
+            <input type="number" id="animTurnStr" value="0.65" min="0.35" max="0.9" step="0.05" />
+          </label>
+        </div>
+        <label class="check"><input type="checkbox" id="animTurnFromCanvas" checked /> reference-lock active canvas sprite</label>
+      </div>
       <label class="check"><input type="checkbox" id="animVideo" /> video model — Wan 2.2 (minutes, real motion)</label>
       <div class="video-opts" id="videoOpts" hidden>
         <label class="check"><input type="checkbox" id="animFromCanvas" /> start from the sprite on the canvas</label>
@@ -653,14 +665,13 @@
             <input type="radio" name="wizMode" value="guided" />
             <b>Guided Setup / Download Models</b>
           </div>
-          <p class="hint">Need ComfyUI or weights? Install ComfyUI anywhere, then place these files inside its <code>models/</code> folder:</p>
-          <ul class="wiz-manual">
-            <li><code>models/diffusion_models/</code> → <b>z_image_turbo_fp8_e4m3fn.safetensors</b> (or GGUF)</li>
-            <li><code>models/text_encoders/</code> → <b>qwen_3_4b_fp8_mixed.safetensors</b></li>
-            <li><code>models/vae/</code> → <b>ae.safetensors</b></li>
-            <li><code>models/loras/</code> → <b>pixel_art_style_z_image_turbo.safetensors</b> (optional)</li>
-          </ul>
-          <button class="btn ghost tiny" id="wizUseMock" type="button">Use 9999-in-1 Demo Chip (Offline Mock)</button>
+          <p class="hint">Need ComfyUI or weights? Install ComfyUI anywhere, set its folder below, and download weights directly from HuggingFace (resumable):</p>
+          <div class="row-inline" style="margin-top:4px">
+            <input id="wizDownloadDir" placeholder="E:\ComfyUI" style="flex:1" />
+            <button class="btn ghost tiny" id="btnRefreshDownloads" type="button">Check Folder</button>
+          </div>
+          <div class="dl-list" id="wizDownloadsList"></div>
+          <button class="btn ghost tiny" id="wizUseMock" type="button" style="margin-top:6px">Use 9999-in-1 Demo Chip (Offline Mock)</button>
         </label>
       </div>
 
@@ -804,6 +815,10 @@
         <label class="field"><span class="label">Video Steps</span><input type="number" id="setVidSteps" min="1" max="60" /></label>
         <label class="field"><span class="label">Video CFG</span><input type="number" id="setVidCfg" step="0.5" min="0.5" max="20" /></label>
         <label class="field"><span class="label">Wan Shift</span><input type="number" id="setWanShift" step="0.5" min="0.5" max="15" /></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Video LoRA (4-step distilled)</span><select id="setVideoLora"></select></label>
+        <label class="field"><span class="label">Video LoRA str</span><input type="number" id="setVideoLoraStr" step="0.05" min="-2" max="2" /></label>
       </div>
       <div class="row3">
         <label class="field"><span class="label">Color space</span>

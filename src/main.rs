@@ -1,6 +1,7 @@
 mod cloud;
 mod comfy;
 mod config;
+mod downloader;
 mod exporters;
 mod mcp;
 mod meta;
@@ -574,6 +575,7 @@ async fn run_serve(cfg_path: PathBuf, mut cfg: AppConfig, args: ServeArgs) -> an
         config_path: cfg_path.clone(),
         comfy: comfy.clone(),
         studio,
+        downloads: crate::downloader::DownloadManager::new(),
         web_dir: args.web_dir,
     };
 

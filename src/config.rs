@@ -116,6 +116,8 @@ pub struct PipelineSettings {
     pub video_sampler: String,
     pub video_scheduler: String,
     pub video_negative_prompt: String,
+    pub video_lora: String,
+    pub video_lora_strength: f64,
     pub color_space: String,
     pub key_tolerance: u32,
     pub erode_px: u32,
@@ -153,6 +155,8 @@ impl Default for PipelineSettings {
             video_sampler: "uni_pc".to_string(),
             video_scheduler: "simple".to_string(),
             video_negative_prompt: "blurry, photographic, realistic, static, frozen, watermark".to_string(),
+            video_lora: String::new(),
+            video_lora_strength: 1.0,
             color_space: "oklab".to_string(),
             key_tolerance: 36,
             erode_px: 1,
@@ -401,6 +405,12 @@ impl AppConfig {
         }
         if let Some(v) = map.get("video_negative_prompt").and_then(|v| v.as_str()) {
             self.pipeline.video_negative_prompt = v.to_string();
+        }
+        if let Some(v) = map.get("video_lora").and_then(|v| v.as_str()) {
+            self.pipeline.video_lora = v.trim().to_string();
+        }
+        if let Some(v) = map.get("video_lora_strength").and_then(|v| v.as_f64()) {
+            self.pipeline.video_lora_strength = v.clamp(-2.0, 2.0);
         }
         if let Some(v) = map.get("color_space").and_then(|v| v.as_str()) {
             if matches!(v, "oklab" | "rgb") {

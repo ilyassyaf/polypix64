@@ -145,11 +145,11 @@ Cargo.toml      Rust crate manifest
 - [x] **Custom Pixel-Styled Scrollbars**: Theme-matched retro pixel scrollbars across side panels, tab strips, and modals.
 - [x] **Live ComfyUI Progress & Polish**: Stream WebSocket step progress (`Step 4/9`) into the Studio UI, `"blend new colours"` option on Edit, full `animate_video` options in Rust, and `"Pixelate Current Canvas"` on the Pixelate tab.
 
-### `v0.70.0` — Cloud API Providers (BYOK) & Multi-Model Workflows
-- **Pluggable Cloud APIs (BYOK)**: Run generation & animation against external cloud APIs alongside local ComfyUI — **Seedance**, **Kling**, **Wan (Cloud)**, fal.ai, Replicate, and custom OpenAI/HTTP endpoints configured in **Settings → Engine Connection**.
-- **Multi-Model ComfyUI Workflows**: Built-in profiles for **GGUF** (`UnetLoaderGGUF`), **SDXL + Pixel-Art LoRA**, **Flux**, and user-imported custom ComfyUI API workflow `.json` templates (`{{prompt}}`, `{{seed}}`, `{{width}}`, `{{height}}`).
-- **Character Turnarounds & Consistency**: Reference-locked multi-direction spritesheets (4-dir / 8-dir RPG sheets) and 4-step distilled video LoRA support.
-- **Guided Model Downloader**: Resumable HuggingFace downloads directly into your ComfyUI `models/` folders from the Cartridge Setup Wizard.
+### `v0.70.0` — Ready (Cloud API Providers (BYOK) & Multi-Model Workflows)
+- [x] **Pluggable Cloud APIs (BYOK)**: Run generation & animation against external cloud APIs alongside local ComfyUI — **Seedance**, **Kling**, **Wan (Cloud)**, fal.ai, Replicate, and custom OpenAI/HTTP endpoints configured in **Settings → Engine Connection**.
+- [x] **Multi-Model ComfyUI Workflows**: Built-in profiles for **GGUF** (`UnetLoaderGGUF`), **SDXL + Pixel-Art LoRA**, **Flux**, and user-imported custom ComfyUI API workflow `.json` templates (`{{prompt}}`, `{{seed}}`, `{{width}}`, `{{height}}`).
+- [x] **Character Turnarounds & Consistency**: Reference-locked multi-direction spritesheets (4-dir / 8-dir RPG sheets) and 4-step distilled video LoRA support.
+- [x] **Guided Model Downloader**: Resumable HuggingFace downloads directly into your ComfyUI `models/` folders from the Cartridge Setup Wizard.
 
 ### `v0.80.0` — Pro Pixel Editor & Game-Engine Pipeline
 - **Selection & Masking Tools**: Marquee select, magic wand, freehand lasso mask selection, cut/copy/paste, and transform/nudge.

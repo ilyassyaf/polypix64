@@ -312,6 +312,30 @@ pub struct VideoReq {
 }
 
 #[derive(Debug, Clone)]
+pub struct TurnaroundReq {
+    pub prompt: String,
+    pub directions: u32,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub style: String,
+    pub era: String,
+    pub shading: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub image_bytes: Option<Vec<u8>>,
+    pub strength: f32,
+    pub keep_palette: bool,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ExportReq {
     pub frames: Vec<Vec<u8>>,
     pub fps: u32,
@@ -1208,6 +1232,279 @@ impl StudioService {
         )
     }
 
+    pub async fn turnaround(&self, req: TurnaroundReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let dirs: u32 = if req.directions >= 8 { 8 } else { 4 };
+        let labels: Vec<&str> = if dirs == 8 {
+            vec!["south", "south_east", "east", "north_east", "north", "north_west", "west", "south_west"]
+        } else {
+            vec!["front", "right", "back", "left"]
+        };
+        let size = req.size.clamp(8, 256);
+        let colors = req.colors.clamp(2, 64);
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req.dither_method.as_deref().unwrap_or("none");
+
+        let p = if req.raw_prompt {
+            if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                req.prompt.trim().to_string()
+            }
+        } else if !req.custom_prompt.trim().is_empty() {
+            req.custom_prompt.trim().to_string()
+        } else {
+            prompt::apply_prompt_template(
+                prompt::build_turnaround_prompt(
+                    &req.prompt,
+                    dirs,
+                    &req.style,
+                    colors as u32,
+                    size,
+                    &req.era,
+                    &req.shading,
+                    "",
+                ),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            )
+        };
+
+        let ref_img = match &req.image_bytes {
+            Some(b) => Some(pipeline::decode(b)?),
+            None => None,
+        };
+        let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        if fixed_pal.is_none() && req.keep_palette {
+            if let Some(ref im) = ref_img {
+                let px = pipeline::opaque_pixels(im);
+                if !px.is_empty() {
+                    let k = colors.min(px.len()).max(2);
+                    fixed_pal = Some(
+                        pipeline::kmeans_palette(&px, k, 18, 7, use_cs)
+                            .into_iter()
+                            .map(pipeline::rgb_to_hex)
+                            .collect(),
+                    );
+                }
+            }
+        }
+
+        let cw = ((dirs * 256).clamp(1024, 2048) / 16) * 16;
+        let ch = 768u32;
+        let seed = random_seed(req.seed);
+
+        let ref_plate = ref_img.as_ref().map(|im| {
+            let mut plate = RgbaImage::from_pixel(cw, ch, Rgba([255, 255, 255, 255]));
+            let slot_w = cw / dirs;
+            let target_h = (ch as f32 * 0.72).round() as u32;
+            let scale = (target_h as f32 / im.height().max(1) as f32)
+                .min((slot_w as f32 * 0.72) / im.width().max(1) as f32);
+            let nw = ((im.width() as f32 * scale).round() as u32).max(1);
+            let nh = ((im.height() as f32 * scale).round() as u32).max(1);
+            let scaled = imageops::resize(im, nw, nh, FilterType::Nearest);
+            for i in 0..dirs {
+                let mut pose = scaled.clone();
+                if labels[i as usize].contains("left") || labels[i as usize].contains("west") {
+                    pose = imageops::flip_horizontal(&pose);
+                } else if labels[i as usize] == "back" || labels[i as usize] == "north" {
+                    for px in pose.pixels_mut() {
+                        if px[3] > 0 {
+                            px[0] = (px[0] as f32 * 0.82) as u8;
+                            px[1] = (px[1] as f32 * 0.82) as u8;
+                            px[2] = (px[2] as f32 * 0.88) as u8;
+                        }
+                    }
+                }
+                let x = (i * slot_w + (slot_w - nw) / 2) as i64;
+                let y = ((ch - nh) / 2) as i64;
+                imageops::overlay(&mut plate, &pose, x, y);
+            }
+            plate
+        });
+
+        let raw = if cfg.comfy.mode == ConnectionMode::Mock {
+            if let Some(plate) = ref_plate {
+                plate
+            } else {
+                mock::generate_sheet(&p, dirs, cw, ch, Some(seed))
+            }
+        } else if cfg.comfy.mode == ConnectionMode::Cloud {
+            let neg = req.negative_prompt.as_deref().unwrap_or(&s.negative_prompt);
+            let imgs = self
+                .cloud
+                .generate_images(&cfg.cloud, &p, neg, cw, ch, seed, None, 1, ref_plate.as_ref())
+                .await?;
+            imgs.into_iter().next().ok_or_else(|| anyhow::anyhow!("Cloud turnaround returned no image"))?
+        } else if let Some(plate) = ref_plate {
+            let _g = self.gpu_lock.lock().await;
+            let init_name = self.comfy.upload_image(pipeline::encode(&plate)?, None).await?;
+            let wf = build_image_workflow(
+                &cfg,
+                &WorkflowParams {
+                    prompt: p.clone(),
+                    width: cw,
+                    height: ch,
+                    seed,
+                    steps: None,
+                    cfg: None,
+                    batch: 1,
+                    init_image: Some(init_name),
+                    mask_image: None,
+                    denoise: req.strength.clamp(0.35, 0.90) as f64,
+                    unet: None,
+                    clip: None,
+                    vae: None,
+                    lora: None,
+                    lora_strength: None,
+                    sampler: None,
+                    scheduler: None,
+                    shift: None,
+                    negative_prompt: req.negative_prompt.clone(),
+                },
+            );
+            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_save_node);
+            let bytes = self.comfy.run_workflow_ws(wf, &save_id, 420).await?;
+            pipeline::decode(&bytes[0])?
+        } else {
+            let raws = self
+                .run_image_gen(
+                    &cfg,
+                    WorkflowParams {
+                        prompt: p.clone(),
+                        width: cw,
+                        height: ch,
+                        seed,
+                        steps: None,
+                        cfg: None,
+                        batch: 1,
+                        init_image: None,
+                        mask_image: None,
+                        denoise: 1.0,
+                        unet: None,
+                        clip: None,
+                        vae: None,
+                        lora: None,
+                        lora_strength: None,
+                        sampler: None,
+                        scheduler: None,
+                        shift: None,
+                        negative_prompt: req.negative_prompt.clone(),
+                    },
+                )
+                .await?;
+            raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No turnaround generated"))?
+        };
+
+        let work = pipeline::chroma_key(&raw, None, s.key_tolerance, s.erode_px, "smart");
+        let mut pieces = pipeline::frames_from_sheet(&work, dirs as usize);
+        let cleaned: Vec<RgbaImage> = pieces
+            .iter()
+            .map(|x| pipeline::trim(&pipeline::drop_islands(&pipeline::keep_main(x, 0.15), 0.004), 0))
+            .filter(|x| x.width() > 2 && x.height() > 2)
+            .collect();
+        if cleaned.len() >= 2 {
+            pieces = cleaned;
+        }
+        pieces = pipeline::align_frames(&pieces, 2);
+
+        let margin = if size >= 24 { 2 } else { 0 };
+        let inner = (size.saturating_sub(2 * margin)).max(8);
+        let mw = pieces.iter().map(|f| f.width()).max().unwrap_or(1).max(1);
+        let mh = pieces.iter().map(|f| f.height()).max().unwrap_or(1).max(1);
+        let r = (inner as f32 / mw as f32).min(inner as f32 / mh as f32);
+        let resized: Vec<RgbaImage> = pieces
+            .into_iter()
+            .map(|f| {
+                let nw = ((f.width() as f32 * r).round() as u32).max(1);
+                let nh = ((f.height() as f32 * r).round() as u32).max(1);
+                let mut sm = imageops::resize(&f, nw, nh, if r >= 1.0 { FilterType::Nearest } else { FilterType::Triangle });
+                for px in sm.pixels_mut() {
+                    px[3] = if px[3] > 127 { 255 } else { 0 };
+                }
+                pipeline::majority_filter(&sm, 1)
+            })
+            .collect();
+
+        let sheet = pipeline::strip(&resized, 0);
+        let fixed = fixed_pal.unwrap_or_else(|| {
+            let px = pipeline::opaque_pixels(&sheet);
+            let k = colors.min(px.len()).max(4);
+            pipeline::kmeans_palette(&px, k, 18, 7, use_cs)
+                .into_iter()
+                .map(pipeline::rgb_to_hex)
+                .collect()
+        });
+
+        let omode = req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" });
+        let out_frames_raw: Vec<RgbaImage> = resized
+            .iter()
+            .map(|f| {
+                let (mut q, _) = pipeline::quantize(f, colors, Some(&fixed), use_cs, use_dm, 1.0);
+                q = pipeline::despeckle(&q, 1);
+                if omode != "none" {
+                    q = pipeline::add_outline(&q, req.outline_color.as_deref().unwrap_or(&s.outline_color), omode, false);
+                }
+                q
+            })
+            .collect();
+        let mut out_frames = pipeline::fit_canvas_common(&out_frames_raw, inner, inner, "bottom_center");
+        if margin > 0 {
+            out_frames = out_frames
+                .into_iter()
+                .map(|f| {
+                    let mut c = RgbaImage::new(size, size);
+                    imageops::overlay(&mut c, &f, margin as i64, margin as i64);
+                    c
+                })
+                .collect();
+        }
+
+        let sheet_img = pipeline::strip(&out_frames, 0);
+        let gif = pipeline::make_gif(&out_frames, 4, (128 / size).max(1))?;
+
+        let aid = new_id();
+        let mut owned_names = Vec::new();
+        let mut files = vec![
+            ("source.png".to_string(), pipeline::encode(&raw)?),
+            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+            ("anim.gif".to_string(), gif),
+        ];
+        for (i, f) in out_frames.iter().enumerate() {
+            let fnm = format!("frame_{i:02}.png");
+            owned_names.push(fnm.clone());
+            files.push((fnm, pipeline::encode(f)?));
+        }
+        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        self.store(
+            &cfg,
+            &aid,
+            "turnaround",
+            &req.prompt,
+            file_refs,
+            json!({
+                "prompt": p,
+                "directions": dirs,
+                "direction_labels": labels,
+                "frames": out_frames.len(),
+                "fps": 4,
+                "size": size,
+                "colors": colors,
+                "palette": fixed,
+                "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "reference_locked": ref_img.is_some(),
+                "width": sheet_img.width(),
+                "height": sheet_img.height(),
+                "frame_files": owned_names,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
     pub async fn pixelate(&self, req: PixelateReq) -> Result<Value> {
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
@@ -1574,6 +1871,78 @@ mod tests {
         assert_eq!(res["height"], 1024);
         assert_eq!(res["prompt"], "raw wizard prompt");
         assert_eq!(res["original_resolution"], true);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn turnaround_4dir_and_8dir_mock() {
+        let dir = std::env::temp_dir().join(format!("polypix64_turn_test_{}", Uuid::new_v4().simple()));
+        let mut cfg = AppConfig::default();
+        cfg.comfy.mode = ConnectionMode::Mock;
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+
+        let ref_img = RgbaImage::from_pixel(32, 32, Rgba([60, 140, 240, 255]));
+        let ref_png = pipeline::encode(&ref_img).unwrap();
+
+        let res4 = studio
+            .turnaround(TurnaroundReq {
+                prompt: "knight".into(),
+                directions: 4,
+                size: 32,
+                colors: 16,
+                palette: Some("auto".into()),
+                seed: Some(42),
+                style: "character".into(),
+                era: "16bit".into(),
+                shading: "auto".into(),
+                color_space: None,
+                dither_method: None,
+                outline: false,
+                outline_mode: None,
+                outline_color: None,
+                image_bytes: Some(ref_png),
+                strength: 0.65,
+                keep_palette: true,
+                raw_prompt: false,
+                custom_prompt: String::new(),
+                negative_prompt: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(res4["directions"], 4);
+        assert_eq!(res4["frames"], 4);
+        assert_eq!(res4["reference_locked"], true);
+
+        let res8 = studio
+            .turnaround(TurnaroundReq {
+                prompt: "knight".into(),
+                directions: 8,
+                size: 32,
+                colors: 16,
+                palette: Some("auto".into()),
+                seed: Some(42),
+                style: "character".into(),
+                era: "16bit".into(),
+                shading: "auto".into(),
+                color_space: None,
+                dither_method: None,
+                outline: false,
+                outline_mode: None,
+                outline_color: None,
+                image_bytes: None,
+                strength: 0.65,
+                keep_palette: false,
+                raw_prompt: false,
+                custom_prompt: String::new(),
+                negative_prompt: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(res8["directions"], 8);
+        assert_eq!(res8["frames"], 8);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

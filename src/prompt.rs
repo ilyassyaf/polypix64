@@ -249,6 +249,43 @@ pub fn build_tile_prompt(
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn build_turnaround_prompt(
+    subject: &str,
+    directions: u32,
+    style: &str,
+    colors: u32,
+    size: u32,
+    era: &str,
+    shading: &str,
+    custom_prompt: &str,
+) -> String {
+    if !custom_prompt.trim().is_empty() {
+        return custom_prompt.trim().to_string();
+    }
+    let st = style_spec(style);
+    let sh = lookup_triple(SHADINGS, shading);
+    let dir_clause = if directions >= 8 {
+        "8 completely separated full-body turnaround views in a single horizontal row (front, front-right, right side, back-right, back, back-left, left side, front-left)"
+    } else {
+        "4 completely separated full-body turnaround views in a single horizontal row (front view, right side view, back view, left side view)"
+    };
+    let parts = [
+        "Pixel art style.".to_string(),
+        format!("pixel art character turnaround reference sheet of {}, {}", subject.trim().trim_end_matches('.'), st.subject),
+        era_clause(era).to_string(),
+        format!(
+            "{dir_clause}, never two rows, wide empty white space between each pose, generous empty white margin on the left and right edges, consistent character proportions, identical outfit and palette across every direction, feet on the same ground line"
+        ),
+        sh.to_string(),
+        pixel_rules(colors),
+        format!("each frame about {size}x{size} pixels"),
+        TRANSPARENT_BACKDROP.to_string(),
+        "no text, no labels, no numbers, no grid lines, no borders, no watermark".to_string(),
+    ];
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
 pub fn build_video_prompt(
     subject: &str,
     motion: &str,
@@ -408,5 +445,13 @@ mod tests {
         assert_eq!(apply_prompt_template(base.clone(), "", "  "), base);
         let custom = build_sprite_prompt("a slime", "creature", "front", 16, 32, "", "transparent", "16bit", "auto", "auto", "auto", None, "verbatim raw prompt");
         assert_eq!(custom, "verbatim raw prompt");
+    }
+
+    #[test]
+    fn turnaround_prompt_4dir_and_8dir() {
+        let p4 = build_turnaround_prompt("a knight", 4, "character", 24, 64, "16bit", "auto", "");
+        assert!(p4.contains("4 completely separated full-body turnaround views"));
+        let p8 = build_turnaround_prompt("a knight", 8, "character", 24, 64, "16bit", "auto", "");
+        assert!(p8.contains("8 completely separated full-body turnaround views"));
     }
 }

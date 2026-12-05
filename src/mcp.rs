@@ -3,7 +3,8 @@ use crate::config::AppConfig;
 use crate::palettes;
 use crate::prompt;
 use crate::studio::{
-    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, VideoReq,
+    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, TurnaroundReq,
+    VideoReq,
 };
 use anyhow::Result;
 use base64::Engine;
@@ -258,6 +259,43 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&sheet),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "generate_turnaround" => {
+            let prompt = s_opt(&args, "prompt").unwrap_or_default();
+            let image_bytes = match s_opt(&args, "image_path") {
+                Some(p) if !p.trim().is_empty() => Some(std::fs::read(p)?),
+                _ => None,
+            };
+            let rec = ctx
+                .studio
+                .turnaround(TurnaroundReq {
+                    prompt,
+                    directions: u_opt(&args, "directions").unwrap_or(4),
+                    size: u_opt(&args, "size").unwrap_or(64),
+                    colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                    palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                    seed: args.get("seed").and_then(|v| v.as_u64()),
+                    style: s_opt(&args, "style").unwrap_or_else(|| "character".into()),
+                    era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                    shading: s_opt(&args, "shading").unwrap_or_else(|| "auto".into()),
+                    color_space: s_opt(&args, "color_space"),
+                    dither_method: s_opt(&args, "dither_method"),
+                    outline: b_opt(&args, "outline").unwrap_or(false),
+                    outline_mode: s_opt(&args, "outline_mode"),
+                    outline_color: s_opt(&args, "outline_color"),
+                    image_bytes,
+                    strength: f_opt(&args, "strength").unwrap_or(0.65) as f32,
+                    keep_palette: b_opt(&args, "keep_palette").unwrap_or(true),
+                    raw_prompt: false,
+                    custom_prompt: String::new(),
+                    negative_prompt: s_opt(&args, "negative_prompt"),
+                })
+                .await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
             Ok(vec![
                 img_block(&sheet),
@@ -548,6 +586,19 @@ fn tool_schemas() -> Value {
             },
             "required": ["prompt"]
         })),
+        ("generate_turnaround", "Generate a 4-direction or 8-direction RPG character turnaround sheet (optional reference image).", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "directions": { "type": "integer", "enum": [4, 8] },
+                "size": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "image_path": { "type": "string" },
+                "strength": { "type": "number" }
+            },
+            "required": ["prompt"]
+        })),
         ("edit_sprite", "Repaint an existing sprite from an instruction (optional mask).", json!({
             "type": "object",
             "properties": {
@@ -659,7 +710,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 18);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),

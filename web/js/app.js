@@ -500,7 +500,22 @@ function wireTabs() {
     const p = CONFIG?.negative_presets?.find((x) => x.id === $('genNegPreset').value);
     if (p) $('genNegative').value = p.prompt;
   };
-  $('animVideo').onchange = () => { $('videoOpts').hidden = !$('animVideo').checked; };
+  $('animVideo').onchange = () => {
+    $('videoOpts').hidden = !$('animVideo').checked;
+    if ($('animVideo').checked && $('animTurnaround')) {
+      $('animTurnaround').checked = false;
+      if ($('turnOpts')) $('turnOpts').hidden = true;
+    }
+  };
+  if ($('animTurnaround')) {
+    $('animTurnaround').onchange = () => {
+      if ($('turnOpts')) $('turnOpts').hidden = !$('animTurnaround').checked;
+      if ($('animTurnaround').checked && $('animVideo')) {
+        $('animVideo').checked = false;
+        if ($('videoOpts')) $('videoOpts').hidden = true;
+      }
+    };
+  }
   $('pixelColors').oninput = () => { $('pixelColorsVal').textContent = $('pixelColors').value; };
   $('tileBand').oninput = () => { $('tileBandVal').textContent = $('tileBand').value; };
   const syncGenDimRow = () => {
@@ -858,10 +873,30 @@ async function tileset() {
 }
 
 async function animate() {
+  const useTurn = $('animTurnaround')?.checked;
+  const useVideo = !useTurn && $('animVideo').checked;
   const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim();
-  if (!prompt) { toast('Describe the character first', true); return; }
-  const useVideo = $('animVideo').checked;
-  await withBusy($('btnAnimate'), useVideo ? 'Rendering video' : 'Animating', async () => {
+  if (!prompt && !(useTurn && $('animTurnFromCanvas')?.checked)) { toast('Describe the character first', true); return; }
+  await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (useVideo ? 'Rendering video' : 'Animating'), async () => {
+    if (useTurn) {
+      const rec = await api.turnaround({
+        prompt: prompt || 'character sprite',
+        directions: parseInt($('animTurnDirs')?.value, 10) || 4,
+        strength: parseFloat($('animTurnStr')?.value) || 0.65,
+        image_b64: $('animTurnFromCanvas')?.checked ? frameDataURL() : null,
+        size: parseInt($('animSize').value, 10),
+        colors: parseInt($('animColors').value, 10),
+        style: $('animStyle').value,
+        era: $('animEra').value,
+        palette: $('animPalette').value,
+        outline: $('animOutline').checked,
+        seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
+      });
+      await useAnimation(rec);
+      toast(`${rec.directions}-dir turnaround ready (${rec.frames} frames)`);
+      loadHistory();
+      return;
+    }
     const body = {
       prompt,
       motion: $('animMotion').value,
@@ -1339,6 +1374,7 @@ function wireModals() {
     fillModelOpts('setClip', m.text_encoders, s.clip);
     fillModelOpts('setVae', m.vae, s.vae);
     fillModelOpts('setLora', ['', ...(m.loras || [])], s.lora);
+    fillModelOpts('setVideoLora', ['', ...(m.loras || [])], s.video_lora);
     fillModelOpts('setSampler', m.samplers, s.sampler);
     fillModelOpts('setScheduler', m.schedulers, s.scheduler);
   };
@@ -1625,6 +1661,7 @@ function wireModals() {
     $('setVidSteps').value = s.video_steps;
     $('setVidCfg').value = s.video_cfg;
     $('setWanShift').value = s.wan_shift;
+    if ($('setVideoLoraStr')) $('setVideoLoraStr').value = s.video_lora_strength ?? 1.0;
     $('setColorSpace').value = s.color_space;
     $('setKeyTol').value = s.key_tolerance;
     $('setErode').value = s.erode_px;
@@ -1674,6 +1711,8 @@ function wireModals() {
       video_steps: parseInt($('setVidSteps').value, 10),
       video_cfg: parseFloat($('setVidCfg').value),
       wan_shift: parseFloat($('setWanShift').value),
+      video_lora: $('setVideoLora')?.value || '',
+      video_lora_strength: parseFloat($('setVideoLoraStr')?.value ?? '1.0'),
       color_space: $('setColorSpace').value,
       key_tolerance: parseInt($('setKeyTol').value, 10),
       erode_px: parseInt($('setErode').value, 10),
@@ -1816,6 +1855,67 @@ async function scanWizardModels() {
   }
 }
 
+let dlPollTimer = null;
+async function renderDownloadsList() {
+  const list = $('wizDownloadsList');
+  if (!list) return;
+  const dir = $('wizDownloadDir')?.value.trim() || $('wizComfyDir')?.value.trim() || '';
+  try {
+    const res = await api.downloads(dir);
+    if ($('wizDownloadDir') && !$('wizDownloadDir').value && res.comfy_dir) {
+      $('wizDownloadDir').value = res.comfy_dir;
+    }
+    const items = res.items || [];
+    let anyActive = false;
+    list.innerHTML = '';
+    items.forEach((it) => {
+      const st = it.state;
+      const downloading = st && st.status === 'downloading';
+      if (downloading) anyActive = true;
+      const row = document.createElement('div');
+      row.className = 'dl-row';
+      const info = document.createElement('div');
+      info.className = 'dl-info';
+      const pct = downloading ? (st.percent || 0) : (it.installed ? 100 : 0);
+      const statusTxt = it.installed
+        ? 'Installed'
+        : downloading
+          ? `Downloading ${pct}%`
+          : (st && st.status === 'error')
+            ? `Error: ${st.error || 'failed'}`
+            : (it.partial_bytes > 0 ? `Paused (${Math.round(it.partial_bytes / 1048576)} MB)` : it.size_hint);
+      info.innerHTML = `<b>${it.name}</b><span><code>models/${it.folder}/${it.filename}</code> · ${statusTxt}</span>` +
+        (downloading ? `<div class="dl-bar"><div class="dl-fill" style="width:${pct}%"></div></div>` : '');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = it.installed ? 'btn ghost tiny' : 'btn primary tiny';
+      btn.textContent = it.installed ? 'Ready' : (downloading ? 'Cancel' : (it.partial_bytes > 0 ? 'Resume' : 'Download'));
+      btn.disabled = it.installed;
+      btn.onclick = async () => {
+        try {
+          if (downloading) {
+            await api.cancelDownload({ id: it.id });
+          } else {
+            const targetDir = $('wizDownloadDir')?.value.trim() || $('wizComfyDir')?.value.trim() || '';
+            if (!targetDir) { toast('Enter your ComfyUI folder path first', true); return; }
+            await api.startDownload({ id: it.id, comfy_dir: targetDir });
+          }
+          renderDownloadsList();
+        } catch (e) { toast(e.message, true); }
+      };
+      row.appendChild(info);
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+    clearTimeout(dlPollTimer);
+    if (anyActive) dlPollTimer = setTimeout(renderDownloadsList, 1000);
+  } catch (e) {
+    list.innerHTML = `<p class="dim">${e.message}</p>`;
+  }
+}
+
+if ($('btnRefreshDownloads')) $('btnRefreshDownloads').onclick = renderDownloadsList;
+
 function openWizard() {
   if (!$('wizardModal')) return;
   $('wizStep1').hidden = false;
@@ -1823,6 +1923,7 @@ function openWizard() {
   $('wizStepLabel').textContent = 'STEP 1/2 · CONNECT ENGINE';
   $('wizardModal').classList.add('open');
   probeWizardUrl($('wizUrl')?.value.trim() || 'http://127.0.0.1:8188');
+  renderDownloadsList();
 }
 
 // ---------------------------------------------------------------- timeline

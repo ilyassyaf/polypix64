@@ -1042,6 +1042,13 @@ pub fn build_wan_workflow(
         wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
         wf["7"]["inputs"]["start_image"] = json!(["20", 0]);
     }
+    if !s.video_lora.trim().is_empty() && s.video_lora_strength != 0.0 {
+        wf["11"] = json!({
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": { "lora_name": s.video_lora, "strength_model": s.video_lora_strength, "model": ["1", 0] }
+        });
+        wf["6"]["inputs"]["model"] = json!(["11", 0]);
+    }
     wf
 }
 
@@ -1449,11 +1456,15 @@ mod tests {
 
     #[test]
     fn wan_workflow_applies_overrides() {
-        let cfg = AppConfig::default();
+        let mut cfg = AppConfig::default();
+        cfg.pipeline.video_lora = "wan2.2_4step.safetensors".into();
+        cfg.pipeline.video_lora_strength = 0.85;
         let wf = build_wan_workflow(&cfg, "walk", 480, 480, 17, 99, None, Some(12), Some(3.5), Some("no blur"));
         assert_eq!(wf["8"]["inputs"]["steps"], json!(12));
         assert_eq!(wf["8"]["inputs"]["cfg"], json!(3.5));
         assert_eq!(wf["5"]["inputs"]["text"], json!("no blur"));
+        assert_eq!(wf["11"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(wf["6"]["inputs"]["model"], json!(["11", 0]));
     }
 
     #[test]

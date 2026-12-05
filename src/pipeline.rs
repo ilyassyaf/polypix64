@@ -211,6 +211,29 @@ pub fn chroma_key(
     if w == 0 || h == 0 {
         return img.clone();
     }
+    if key.is_none() {
+        let mut border_total = 0usize;
+        let mut border_trans = 0usize;
+        for x in 0..w {
+            for y in [0, h - 1] {
+                border_total += 1;
+                if img.get_pixel(x, y)[3] < 128 {
+                    border_trans += 1;
+                }
+            }
+        }
+        for y in 0..h {
+            for x in [0, w - 1] {
+                border_total += 1;
+                if img.get_pixel(x, y)[3] < 128 {
+                    border_trans += 1;
+                }
+            }
+        }
+        if border_trans * 2 > border_total {
+            return img.clone();
+        }
+    }
     let key_rgb = key.unwrap_or_else(|| dominant_border_color(img));
     let tol_sq = (tolerance as i32) * (tolerance as i32);
     let mut out = img.clone();
@@ -1559,5 +1582,19 @@ mod tests {
         }
         let seamless = make_seamless(&tile, "mirror", 0.22, None);
         assert_eq!(seam_score(&seamless).total, 0.0);
+    }
+
+    #[test]
+    fn chroma_key_preserves_already_transparent_sprite() {
+        let mut img = RgbaImage::new(16, 16);
+        for y in 4..16 {
+            for x in 5..11 {
+                img.put_pixel(x, y, Rgba([20, 18, 30, 255]));
+            }
+        }
+        let keyed = chroma_key(&img, None, 36, 1, "smart");
+        assert_eq!(keyed.get_pixel(7, 10)[3], 255);
+        assert_eq!(keyed.get_pixel(7, 15)[3], 255);
+        assert_eq!(keyed.get_pixel(0, 0)[3], 0);
     }
 }

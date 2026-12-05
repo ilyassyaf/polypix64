@@ -130,3 +130,30 @@ web/            Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas)
 docs/           Overhaul progress log & screenshots
 Cargo.toml      Rust crate manifest
 ```
+
+---
+
+## Roadmap
+
+### `v0.65.0` — User Freedom, Advanced Settings & Editor Ergonomics
+- **Prompt Customization & Raw Override**: Full editable prompt templates (prefix/suffix/style/era clauses), saved custom prompt presets, and one-click raw prompt mode for complete control.
+- **Export / Import Settings Profiles**: Shareable `.json` setup bundles (pipeline defaults, prompt templates, custom palettes, hotkeys, and workflow configs — with API keys stripped on export).
+- **Higher & Custom Resolutions**: Arbitrary `W×H` canvas & output sizing beyond `256 px` (HD-2D sprites, portraits, tilesets, scenes) plus an **"Original Generated Resolution"** passthrough mode (skip downscaling when full-res output is wanted).
+- **Right-Click Functionality**: Right-click secondary colour / quick erase on canvas, plus context menus on layers, timeline frames, palette swatches, and gallery cards.
+- **Customizable Hotkeys**: Full keyboard shortcut system (`B`, `E`, `G`, `L`, `I`, `Ctrl+Z/Y`, `[` / `]`, `Space` play/pause, frame step) with a visual cheatsheet and remappable keybindings.
+- **Live ComfyUI Progress & Polish**: Stream WebSocket step progress (`step 4/9`) into the Studio UI, add "blend new colours" option on Edit, wire full `animate_video` options in Rust, and add "Pixelate current canvas" on the Pixelate tab.
+
+### `v0.70.0` — Cloud API Providers (BYOK) & Multi-Model Workflows
+- **Pluggable Cloud APIs (BYOK)**: Run generation & animation against external cloud APIs alongside local ComfyUI — **Seedance**, **Kling**, **Wan (Cloud)**, fal.ai, Replicate, and custom OpenAI/HTTP endpoints configured in **Settings → Engine Connection**.
+- **Multi-Model ComfyUI Workflows**: Built-in profiles for **GGUF** (`UnetLoaderGGUF`), **SDXL + Pixel-Art LoRA**, **Flux**, and user-imported custom ComfyUI API workflow `.json` templates (`{{prompt}}`, `{{seed}}`, `{{width}}`, `{{height}}`).
+- **Character Turnarounds & Consistency**: Reference-locked multi-direction spritesheets (4-dir / 8-dir RPG sheets) and 4-step distilled video LoRA support.
+- **Guided Model Downloader**: Resumable HuggingFace downloads directly into your ComfyUI `models/` folders from the Cartridge Setup Wizard.
+
+### `v0.80.0` — Pro Pixel Editor & Game-Engine Pipeline
+- **Selection & Masking Tools**: Marquee select, magic wand, freehand lasso mask selection, cut/copy/paste, and transform/nudge.
+- **Animation Tags & Frame Durations**: Named clip tags (`idle`, `walk`, `attack`) with per-frame timings exported to Aseprite `.ase` tags, Godot `SpriteFrames` (`.tres`), Phaser JSON, and Unity slices.
+- **Auto-Tile Sets (16-tile / 47-tile Blob)**: Generate full connected terrain tilesets from a single prompt.
+
+### `v1.0.0` — Cross-Platform CI & Packaging
+- **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.
+- **Single-File Project Format (`.pp64`) & Batch CLI**: Portable project archives with embedded palette/layers/history and batch folder pixelation (`polypix64 pixelate ./raw/*.png`).

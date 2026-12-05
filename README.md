@@ -5,6 +5,7 @@
 [![Release v0.64.0](https://img.shields.io/badge/release-v0.64.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x86__64-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
+[![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
 **[Download `polypix64-v0.64.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~11.2 MB portable binary with the entire web Studio embedded (`rust-embed`). No Python runtime required unless you use Managed ComfyUI mode.
 
@@ -158,3 +159,11 @@ Cargo.toml      Rust crate manifest
 ### `v1.0.0` — Cross-Platform CI & Packaging
 - **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.
 - **Single-File Project Format (`.pp64`) & Batch CLI**: Portable project archives with embedded palette/layers/history and batch folder pixelation (`polypix64 pixelate ./raw/*.png`).
+
+---
+
+## Support PolyPix64
+
+PolyPix64 is free, local-first, and open source. If it saves you time on your game sprites or pixel-art workflow, consider supporting development:
+
+- **[Buy Me a Coffee via SociaBuzz](https://sociabuzz.com/ilyassyaf/tribe)** — supports local & international payments.

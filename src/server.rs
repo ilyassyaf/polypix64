@@ -1,0 +1,1088 @@
+use crate::comfy::ComfyManager;
+use crate::config::{AppConfig, ConnectionMode};
+use crate::meta::config_metadata_json;
+use crate::palettes;
+use crate::prompt;
+use crate::studio::{
+    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, VideoReq,
+};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use rust_embed::RustEmbed;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+
+#[derive(RustEmbed)]
+#[folder = "web/"]
+struct WebAssets;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<RwLock<AppConfig>>,
+    pub config_path: PathBuf,
+    pub comfy: ComfyManager,
+    pub studio: StudioService,
+    pub web_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UrlQuery {
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssetsQuery {
+    pub limit: Option<usize>,
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectsQuery {
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct PromptPreviewIn {
+    pub kind: String,
+    pub prompt: String,
+    pub motion: String,
+    pub frames: u32,
+    pub style: String,
+    pub view: String,
+    pub size: u32,
+    pub height: Option<u32>,
+    pub colors: u32,
+    pub extra: String,
+    pub backdrop: String,
+    pub era: String,
+    pub shading: String,
+    pub lighting: String,
+    pub facing: String,
+}
+
+impl Default for PromptPreviewIn {
+    fn default() -> Self {
+        Self {
+            kind: "sprite".into(),
+            prompt: String::new(),
+            motion: "walking".into(),
+            frames: 6,
+            style: "character".into(),
+            view: "side".into(),
+            size: 64,
+            height: None,
+            colors: 24,
+            extra: String::new(),
+            backdrop: "transparent".into(),
+            era: "16bit".into(),
+            shading: "auto".into(),
+            lighting: "auto".into(),
+            facing: "auto".into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PaletteSaveIn {
+    pub name: String,
+    pub colors: Vec<String>,
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PaletteImportIn {
+    pub name: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct EditIn {
+    pub image_b64: String,
+    pub instruction: String,
+    pub strength: f32,
+    pub size: Option<u32>,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub keep_palette: bool,
+    pub mask_b64: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub key_tolerance: Option<u32>,
+    pub era: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+}
+
+impl Default for EditIn {
+    fn default() -> Self {
+        Self {
+            image_b64: String::new(),
+            instruction: String::new(),
+            strength: 0.55,
+            size: None,
+            colors: 24,
+            palette: Some("auto".into()),
+            seed: None,
+            keep_palette: true,
+            mask_b64: None,
+            outline: false,
+            outline_mode: None,
+            outline_color: None,
+            color_space: None,
+            dither_method: None,
+            key_tolerance: None,
+            era: "16bit".into(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct PixelateIn {
+    pub image_b64: String,
+    pub width: u32,
+    pub height: Option<u32>,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub dither: bool,
+    pub outline: bool,
+    pub remove_bg: bool,
+    pub background: Option<String>,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub dither_strength: f32,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub outline_corners: bool,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub key_mode: String,
+    pub snap_mode: String,
+    pub despeckle_strength: u32,
+    pub symmetry: String,
+}
+
+impl Default for PixelateIn {
+    fn default() -> Self {
+        Self {
+            image_b64: String::new(),
+            width: 64,
+            height: None,
+            colors: 24,
+            palette: Some("auto".into()),
+            dither: false,
+            outline: false,
+            remove_bg: false,
+            background: None,
+            color_space: None,
+            dither_method: None,
+            dither_strength: 1.0,
+            outline_mode: None,
+            outline_color: None,
+            outline_corners: false,
+            key_tolerance: None,
+            erode_px: None,
+            key_mode: "smart".into(),
+            snap_mode: "box".into(),
+            despeckle_strength: 1,
+            symmetry: "none".into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct VideoIn {
+    pub prompt: String,
+    pub motion: String,
+    pub frames: u32,
+    pub fps: u32,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub video_size: u32,
+    pub steps: Option<u32>,
+    pub image_b64: Option<String>,
+    #[serde(rename = "loop")]
+    pub loop_anim: bool,
+    pub motion_gain: f32,
+    pub era: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub video_cfg: Option<f64>,
+    pub negative_prompt: Option<String>,
+}
+
+impl Default for VideoIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            motion: "walking to the right".into(),
+            frames: 12,
+            fps: 10,
+            size: 64,
+            colors: 24,
+            palette: Some("auto".into()),
+            seed: None,
+            video_size: 480,
+            steps: None,
+            image_b64: None,
+            loop_anim: true,
+            motion_gain: 1.8,
+            era: "16bit".into(),
+            color_space: None,
+            dither_method: None,
+            outline: false,
+            outline_mode: None,
+            outline_color: None,
+            video_cfg: None,
+            negative_prompt: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct ExportIn {
+    pub frames_b64: Vec<String>,
+    pub fps: u32,
+    pub scale: u32,
+    pub format: String,
+    pub columns: u32,
+    pub padding: u32,
+    pub spacing: u32,
+    pub power_of_two: bool,
+    pub ping_pong: bool,
+    pub atlas_format: String,
+    pub name: String,
+    pub palette: Option<Vec<String>>,
+}
+
+impl Default for ExportIn {
+    fn default() -> Self {
+        Self {
+            frames_b64: vec![],
+            fps: 10,
+            scale: 1,
+            format: "all".into(),
+            columns: 0,
+            padding: 0,
+            spacing: 0,
+            power_of_two: false,
+            ping_pong: false,
+            atlas_format: "generic".into(),
+            name: "sprite".into(),
+            palette: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct RepaletteIn {
+    pub image_b64: String,
+    pub palette: Option<String>,
+    pub colors: usize,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub dither_strength: f32,
+}
+
+impl Default for RepaletteIn {
+    fn default() -> Self {
+        Self {
+            image_b64: String::new(),
+            palette: Some("auto".into()),
+            colors: 24,
+            color_space: None,
+            dither_method: None,
+            dither_strength: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectIn {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub data: Value,
+}
+
+fn decode_b64(s: &str) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
+    let raw = s.split(',').next_back().unwrap_or(s).trim();
+    base64::engine::general_purpose::STANDARD
+        .decode(raw)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "detail": format!("invalid base64: {e}") }))))
+}
+
+fn err500(e: anyhow::Error) -> (StatusCode, Json<Value>) {
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "detail": e.to_string() })))
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(serve_index))
+        .route("/web/{*path}", get(serve_web))
+        .route("/files/{*path}", get(serve_file))
+        .route("/api/health", get(api_health))
+        .route("/api/config", get(api_config))
+        .route(
+            "/api/settings",
+            get(api_get_settings)
+                .post(api_update_settings)
+                .patch(api_update_settings),
+        )
+        .route("/api/settings/reset", post(api_reset_settings))
+        .route("/api/comfy/health", get(api_comfy_health))
+        .route("/api/comfy/models", get(api_comfy_models))
+        .route("/api/models", get(api_comfy_models))
+        .route("/api/engine/start", post(api_engine_start))
+        .route("/api/engine/interrupt", post(api_engine_interrupt))
+        .route("/api/engine/queue", get(api_engine_queue))
+        .route("/api/prompt/preview", post(api_prompt_preview))
+        .route("/api/palettes", post(api_create_palette))
+        .route("/api/palettes/{pid}", delete(api_delete_palette))
+        .route("/api/palettes/import", post(api_import_palette))
+        .route("/api/palettes/{pid}/gpl", get(api_palette_gpl))
+        .route("/api/generate", post(api_generate))
+        .route("/api/animate", post(api_animate))
+        .route("/api/animate-video", post(api_animate_video))
+        .route("/api/tileset", post(api_tileset))
+        .route("/api/edit", post(api_edit))
+        .route("/api/pixelate", post(api_pixelate))
+        .route("/api/pixelate-upload", post(api_pixelate_upload))
+        .route("/api/repalette", post(api_repalette))
+        .route("/api/export", post(api_export))
+        .route("/api/assets", get(api_assets))
+        .route("/api/assets/{aid}", get(api_get_asset).delete(api_delete_asset))
+        .route("/api/projects", get(api_list_projects).post(api_save_project))
+        .route("/api/projects/{pid}", get(api_get_project))
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .with_state(state)
+}
+
+async fn serve_index(State(st): State<AppState>) -> Response {
+    if let Some(bytes) = load_web_bytes(&st.web_dir, "index.html") {
+        Html(String::from_utf8_lossy(&bytes).into_owned()).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "index.html not found").into_response()
+    }
+}
+
+async fn serve_web(State(st): State<AppState>, AxumPath(path): AxumPath<String>) -> Response {
+    let clean = path.trim_start_matches('/');
+    if clean.contains("..") {
+        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
+    }
+    if let Some(bytes) = load_web_bytes(&st.web_dir, clean) {
+        let mime = mime_guess::from_path(clean).first_or_octet_stream().to_string();
+        ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+    } else {
+        (StatusCode::NOT_FOUND, "not found").into_response()
+    }
+}
+
+fn load_web_bytes(web_dir: &Option<PathBuf>, rel: &str) -> Option<Vec<u8>> {
+    if let Some(dir) = web_dir {
+        let candidate = dir.join(rel);
+        if candidate.is_file() {
+            return std::fs::read(candidate).ok();
+        }
+    }
+    WebAssets::get(rel).map(|f| f.data.into_owned())
+}
+
+async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>) -> Response {
+    let rel = Path::new(&path);
+    if rel
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
+    }
+    let cfg = st.config.read().await;
+    let target = cfg.assets_dir_path().join(rel);
+    match tokio::fs::read(&target).await {
+        Ok(bytes) => {
+            let mime = mime_guess::from_path(&target).first_or_octet_stream().to_string();
+            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "file not found").into_response(),
+    }
+}
+
+async fn api_health(State(st): State<AppState>) -> Json<Value> {
+    let cfg = st.config.read().await.clone();
+    let ch = st.comfy.probe_health(None).await;
+    let models = st.comfy.probe_models(None).await;
+    let models_ready = if cfg.comfy.mode == ConnectionMode::Mock {
+        true
+    } else {
+        models.checks.iter().filter(|c| c.required).all(|c| c.ok)
+    };
+    let engine = if cfg.comfy.mode == ConnectionMode::Mock {
+        json!({"running": true, "model": "procedural (mock)"})
+    } else {
+        json!({
+            "running": ch.running,
+            "url": ch.url,
+            "model": cfg.pipeline.unet,
+            "lora": cfg.pipeline.lora,
+            "lora_strength": cfg.pipeline.lora_strength,
+            "steps": cfg.pipeline.steps,
+            "cfg": cfg.pipeline.cfg,
+            "sampler": cfg.pipeline.sampler,
+            "gpu": ch.gpu,
+            "vram_total": ch.vram_total,
+            "vram_free": ch.vram_free,
+        })
+    };
+    Json(json!({
+        "ok": true,
+        "provider": cfg.comfy.mode.as_str(),
+        "configured": cfg.comfy.configured,
+        "comfy": ch,
+        "engine": engine,
+        "models_ready": models_ready,
+        "video_ready": cfg.comfy.mode == ConnectionMode::Mock,
+        "time": chrono::Utc::now().timestamp()
+    }))
+}
+
+async fn api_config(State(st): State<AppState>) -> Json<Value> {
+    let cfg = st.config.read().await.clone();
+    let ch = st.comfy.probe_health(None).await;
+    let models = st.comfy.probe_models(None).await;
+    let settings = cfg.to_api_settings_json(&st.config_path);
+    let models_val = serde_json::to_value(&models).unwrap_or_else(|_| json!({}));
+    let engine = if cfg.comfy.mode == ConnectionMode::Mock {
+        json!({"running": true, "model": "procedural (mock)"})
+    } else {
+        json!({
+            "running": ch.running,
+            "url": ch.url,
+            "model": cfg.pipeline.unet,
+            "gpu": ch.gpu,
+            "vram_total": ch.vram_total,
+            "vram_free": ch.vram_free,
+        })
+    };
+    Json(config_metadata_json(
+        &cfg.data_dir_path(),
+        settings,
+        models_val,
+        engine,
+        cfg.comfy.mode.as_str(),
+        cfg.comfy.configured,
+    ))
+}
+
+async fn api_get_settings(State(st): State<AppState>) -> Json<Value> {
+    let cfg = st.config.read().await;
+    Json(cfg.to_api_settings_json(&st.config_path))
+}
+
+async fn api_update_settings(
+    State(st): State<AppState>,
+    Json(patch): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut cfg = st.config.write().await;
+    cfg.apply_patch(&patch, &st.config_path).map_err(err500)?;
+    Ok(Json(cfg.to_api_settings_json(&st.config_path)))
+}
+
+async fn api_reset_settings(
+    State(st): State<AppState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut cfg = st.config.write().await;
+    cfg.reset_pipeline_defaults(&st.config_path).map_err(err500)?;
+    Ok(Json(cfg.to_api_settings_json(&st.config_path)))
+}
+
+async fn api_comfy_health(State(st): State<AppState>, Query(q): Query<UrlQuery>) -> Json<Value> {
+    let res = st
+        .comfy
+        .probe_health(q.url.as_deref().filter(|s| !s.trim().is_empty()))
+        .await;
+    Json(serde_json::to_value(res).unwrap_or_else(|_| json!({})))
+}
+
+async fn api_comfy_models(State(st): State<AppState>, Query(q): Query<UrlQuery>) -> Json<Value> {
+    let res = st
+        .comfy
+        .probe_models(q.url.as_deref().filter(|s| !s.trim().is_empty()))
+        .await;
+    Json(serde_json::to_value(res).unwrap_or_else(|_| json!({})))
+}
+
+async fn api_engine_start(State(st): State<AppState>) -> Json<Value> {
+    match st.comfy.ensure_running().await {
+        Ok(()) => Json(json!({ "ok": true, "engine": st.comfy.probe_health(None).await })),
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string(), "engine": st.comfy.probe_health(None).await })),
+    }
+}
+
+async fn api_engine_interrupt(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({ "ok": st.comfy.interrupt().await }))
+}
+
+async fn api_engine_queue(State(st): State<AppState>) -> Json<Value> {
+    Json(serde_json::to_value(st.comfy.queue_status().await).unwrap_or_else(|_| json!({"running": 0, "pending": 0})))
+}
+
+async fn api_prompt_preview(Json(body): Json<PromptPreviewIn>) -> Json<Value> {
+    let p = match body.kind.as_str() {
+        "tile" => prompt::build_tile_prompt(&body.prompt, body.colors, body.size, &body.extra, &body.era, "even", ""),
+        "sheet" => prompt::build_sheet_prompt(&body.prompt, &body.motion, body.frames, &body.style, &body.view, body.colors, body.size, &body.era, &body.shading, &body.facing, ""),
+        "video" => prompt::build_video_prompt(&body.prompt, &body.motion, body.colors, &body.era, ""),
+        "edit" => prompt::build_edit_prompt(&body.prompt, body.colors, body.size, &body.era, ""),
+        _ => prompt::build_sprite_prompt(&body.prompt, &body.style, &body.view, body.colors, body.size, &body.extra, &body.backdrop, &body.era, &body.shading, &body.lighting, &body.facing, body.height, ""),
+    };
+    Json(json!({ "prompt": p }))
+}
+
+async fn api_create_palette(
+    State(st): State<AppState>,
+    Json(body): Json<PaletteSaveIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let data_dir = st.config.read().await.data_dir_path();
+    let pal = palettes::save_custom_palette(&data_dir, &body.name, &body.colors, body.id.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() }))))?;
+    Ok(Json(serde_json::to_value(pal).unwrap()))
+}
+
+async fn api_delete_palette(
+    State(st): State<AppState>,
+    AxumPath(pid): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let data_dir = st.config.read().await.data_dir_path();
+    if !palettes::delete_custom_palette(&data_dir, &pid) {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "detail": "no such custom palette" }))));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_import_palette(
+    State(st): State<AppState>,
+    Json(body): Json<PaletteImportIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let data_dir = st.config.read().await.data_dir_path();
+    let cols = palettes::parse_palette_text(&body.text);
+    if cols.len() < 2 {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "no valid colours found in palette text" }))));
+    }
+    let pal = palettes::save_custom_palette(&data_dir, body.name.as_deref().unwrap_or("Imported Palette"), &cols, None)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() }))))?;
+    Ok(Json(serde_json::to_value(pal).unwrap()))
+}
+
+async fn api_palette_gpl(State(st): State<AppState>, AxumPath(pid): AxumPath<String>) -> Response {
+    let data_dir = st.config.read().await.data_dir_path();
+    let Some(cols) = palettes::get_palette(&data_dir, Some(&pid)) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "detail": "no such palette" }))).into_response();
+    };
+    let gpl = palettes::export_gpl(&pid, &cols);
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{pid}.gpl\"")),
+        ],
+        gpl,
+    )
+        .into_response()
+}
+
+async fn api_generate(
+    State(st): State<AppState>,
+    Json(body): Json<GenerateReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "prompt is required" }))));
+    }
+    st.studio.generate_sprite(body).await.map(Json).map_err(err500)
+}
+
+async fn api_animate(
+    State(st): State<AppState>,
+    Json(body): Json<AnimateReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "prompt is required" }))));
+    }
+    st.studio.animate(body).await.map(Json).map_err(err500)
+}
+
+async fn api_animate_video(
+    State(st): State<AppState>,
+    Json(body): Json<VideoIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let init_bytes = match &body.image_b64 {
+        Some(s) if !s.trim().is_empty() => Some(decode_b64(s)?),
+        _ => None,
+    };
+    st.studio
+        .animate_video(VideoReq {
+            prompt: body.prompt,
+            motion: body.motion,
+            frames: body.frames,
+            fps: body.fps,
+            size: body.size,
+            colors: body.colors,
+            palette: body.palette,
+            seed: body.seed,
+            video_size: body.video_size,
+            steps: body.steps,
+            init_bytes,
+            loop_anim: body.loop_anim,
+            motion_gain: body.motion_gain,
+            era: body.era,
+            color_space: body.color_space,
+            dither_method: body.dither_method,
+            outline: body.outline,
+            outline_mode: body.outline_mode,
+            outline_color: body.outline_color,
+            video_cfg: body.video_cfg,
+            negative_prompt: body.negative_prompt,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_tileset(
+    State(st): State<AppState>,
+    Json(body): Json<TileReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.studio.tileset(body).await.map(Json).map_err(err500)
+}
+
+async fn api_edit(
+    State(st): State<AppState>,
+    Json(body): Json<EditIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let image_bytes = decode_b64(&body.image_b64)?;
+    let mask_bytes = match &body.mask_b64 {
+        Some(m) if !m.trim().is_empty() => Some(decode_b64(m)?),
+        _ => None,
+    };
+    st.studio
+        .edit_sprite(EditReq {
+            image_bytes,
+            instruction: body.instruction,
+            strength: body.strength,
+            size: body.size,
+            colors: body.colors,
+            palette: body.palette,
+            seed: body.seed,
+            keep_palette: body.keep_palette,
+            mask_bytes,
+            outline: body.outline,
+            outline_mode: body.outline_mode,
+            outline_color: body.outline_color,
+            color_space: body.color_space,
+            dither_method: body.dither_method,
+            key_tolerance: body.key_tolerance,
+            era: body.era,
+            negative_prompt: body.negative_prompt,
+            steps: body.steps,
+            cfg: body.cfg,
+            lora_strength: body.lora_strength,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_pixelate(
+    State(st): State<AppState>,
+    Json(body): Json<PixelateIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let image_bytes = decode_b64(&body.image_b64)?;
+    st.studio
+        .pixelate(PixelateReq {
+            image_bytes,
+            width: body.width,
+            height: body.height,
+            colors: body.colors,
+            palette: body.palette,
+            dither: body.dither,
+            outline: body.outline,
+            remove_bg: body.remove_bg,
+            background: body.background,
+            color_space: body.color_space,
+            dither_method: body.dither_method,
+            dither_strength: body.dither_strength,
+            outline_mode: body.outline_mode,
+            outline_color: body.outline_color,
+            outline_corners: body.outline_corners,
+            key_tolerance: body.key_tolerance,
+            erode_px: body.erode_px,
+            key_mode: body.key_mode,
+            snap_mode: body.snap_mode,
+            despeckle_strength: body.despeckle_strength,
+            symmetry: body.symmetry,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_pixelate_upload(
+    State(st): State<AppState>,
+    mut mp: Multipart,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut image_bytes = Vec::new();
+    let mut width = 64u32;
+    let mut colors = 24usize;
+    let mut palette = Some("auto".to_string());
+    let mut remove_bg = false;
+
+    while let Ok(Some(field)) = mp.next_field().await {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "file" => {
+                image_bytes = field.bytes().await.unwrap_or_default().to_vec();
+            }
+            "width" => {
+                if let Ok(t) = field.text().await {
+                    width = t.parse().unwrap_or(64);
+                }
+            }
+            "colors" => {
+                if let Ok(t) = field.text().await {
+                    colors = t.parse().unwrap_or(24);
+                }
+            }
+            "palette" => {
+                if let Ok(t) = field.text().await {
+                    palette = Some(t);
+                }
+            }
+            "remove_bg" => {
+                if let Ok(t) = field.text().await {
+                    remove_bg = matches!(t.as_str(), "1" | "true" | "on" | "yes");
+                }
+            }
+            _ => {}
+        }
+    }
+    if image_bytes.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "missing file field" }))));
+    }
+    st.studio
+        .pixelate(PixelateReq {
+            image_bytes,
+            width,
+            height: None,
+            colors,
+            palette,
+            dither: false,
+            outline: false,
+            remove_bg,
+            background: None,
+            color_space: None,
+            dither_method: None,
+            dither_strength: 1.0,
+            outline_mode: None,
+            outline_color: None,
+            outline_corners: false,
+            key_tolerance: None,
+            erode_px: None,
+            key_mode: "smart".into(),
+            snap_mode: "box".into(),
+            despeckle_strength: 1,
+            symmetry: "none".into(),
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_repalette(
+    State(st): State<AppState>,
+    Json(body): Json<RepaletteIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let image_bytes = decode_b64(&body.image_b64)?;
+    let (png, pal) = st
+        .studio
+        .repalette(
+            &image_bytes,
+            body.palette.as_deref(),
+            body.colors,
+            body.color_space.as_deref(),
+            body.dither_method.as_deref(),
+            body.dither_strength,
+        )
+        .await
+        .map_err(err500)?;
+    Ok(Json(json!({
+        "image_b64": base64::engine::general_purpose::STANDARD.encode(png),
+        "palette": pal
+    })))
+}
+
+async fn api_export(
+    State(st): State<AppState>,
+    Json(body): Json<ExportIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let mut frames = Vec::with_capacity(body.frames_b64.len());
+    for f in &body.frames_b64 {
+        frames.push(decode_b64(f)?);
+    }
+    st.studio
+        .export_animation(ExportReq {
+            frames,
+            fps: body.fps,
+            scale: body.scale,
+            format: body.format,
+            columns: body.columns,
+            padding: body.padding,
+            spacing: body.spacing,
+            power_of_two: body.power_of_two,
+            ping_pong: body.ping_pong,
+            atlas_format: body.atlas_format,
+            name: body.name,
+            palette: body.palette,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_assets(State(st): State<AppState>, Query(q): Query<AssetsQuery>) -> Json<Value> {
+    let limit = q.limit.unwrap_or(60).clamp(1, 200);
+    let items = st.studio.list_assets(limit, q.kind.as_deref()).await;
+    Json(json!({ "items": items }))
+}
+
+async fn api_get_asset(
+    State(st): State<AppState>,
+    AxumPath(aid): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.studio
+        .get_asset(&aid)
+        .await
+        .map(Json)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "detail": "no such asset" }))))
+}
+
+async fn api_delete_asset(
+    State(st): State<AppState>,
+    AxumPath(aid): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !st.studio.delete_asset(&aid).await {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "detail": "no such asset" }))));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn api_save_project(
+    State(st): State<AppState>,
+    Json(body): Json<ProjectIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dir = st.config.read().await.projects_dir_path();
+    std::fs::create_dir_all(&dir).map_err(|e| err500(e.into()))?;
+    let pid = body.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
+        format!(
+            "{}-{}",
+            chrono::Local::now().format("%Y%m%d-%H%M%S"),
+            &uuid::Uuid::new_v4().simple().to_string()[..4]
+        )
+    });
+    if pid.contains("..") || pid.contains('/') || pid.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "invalid project id" }))));
+    }
+    let payload = json!({
+        "id": pid,
+        "name": body.name.unwrap_or_else(|| "untitled_rom".into()),
+        "data": body.data,
+        "saved": chrono::Utc::now().timestamp_millis() as f64 / 1000.0
+    });
+    std::fs::write(dir.join(format!("{pid}.json")), serde_json::to_string(&payload).unwrap())
+        .map_err(|e| err500(e.into()))?;
+    Ok(Json(json!({ "ok": true, "id": pid })))
+}
+
+async fn api_list_projects(State(st): State<AppState>, Query(q): Query<ProjectsQuery>) -> Json<Value> {
+    let limit = q.limit.unwrap_or(30).clamp(1, 200);
+    let dir = st.config.read().await.projects_dir_path();
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Ok(raw) = std::fs::read_to_string(&p) {
+                    if let Ok(d) = serde_json::from_str::<Value>(&raw) {
+                        let frames = d
+                            .get("data")
+                            .and_then(|x| x.get("frames"))
+                            .and_then(|f| f.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                        out.push(json!({
+                            "id": d.get("id").and_then(|i| i.as_str()).unwrap_or("project"),
+                            "name": d.get("name").and_then(|n| n.as_str()).unwrap_or(""),
+                            "saved": d.get("saved").and_then(|s| s.as_f64()).unwrap_or(0.0),
+                            "frames": frames
+                        }));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        let sa = a.get("saved").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let sb = b.get("saved").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out.truncate(limit);
+    Json(json!({ "items": out }))
+}
+
+async fn api_get_project(
+    State(st): State<AppState>,
+    AxumPath(pid): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if pid.contains("..") || pid.contains('/') || pid.contains('\\') {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "invalid project id" }))));
+    }
+    let dir = st.config.read().await.projects_dir_path();
+    let p = dir.join(format!("{pid}.json"));
+    let raw = std::fs::read_to_string(p)
+        .map_err(|_| (StatusCode::NOT_FOUND, Json(json!({ "detail": "no such project" }))))?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| err500(e.into()))?;
+    Ok(Json(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline;
+    use axum::body::Body;
+    use axum::http::Request;
+    use image::{Rgba, RgbaImage};
+    use tempfile::tempdir;
+    use tower::ServiceExt;
+
+    fn test_state(mode: ConnectionMode) -> (AppState, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("polypix64.json");
+        let mut cfg = AppConfig::default();
+        cfg.comfy.mode = mode;
+        cfg.data_dir = Some(dir.path().join("data").display().to_string());
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared.clone(), comfy.clone());
+        let st = AppState {
+            config: shared,
+            config_path: cfg_path,
+            comfy,
+            studio,
+            web_dir: None,
+        };
+        (st, dir)
+    }
+
+    async fn post_json(app: &Router, uri: &str, body: Value) -> (StatusCode, Value) {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let val: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+        (status, val)
+    }
+
+    #[tokio::test]
+    async fn full_mock_api_routes_work() {
+        let (st, _dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+
+        // Generate 2 variants
+        let (sc, gen) = post_json(&app, "/api/generate", json!({"prompt": "blue wizard", "size": 32, "count": 2})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(gen["variants"].as_array().unwrap().len(), 2);
+        let aid = gen["id"].as_str().unwrap().to_string();
+
+        // Sample base64 PNG
+        let img = RgbaImage::from_pixel(16, 16, Rgba([60, 120, 220, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+
+        // Edit
+        let (sc, ed) = post_json(&app, "/api/edit", json!({"image_b64": b64, "instruction": "red cloak", "size": 32})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!(ed["url"].as_str().unwrap().contains("/files/"));
+
+        // Animate
+        let (sc, anim) = post_json(&app, "/api/animate", json!({"prompt": "knight", "frames": 4, "size": 32})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(anim["frame_urls"].as_array().unwrap().len(), 4);
+
+        // Tileset
+        let (sc, tile) = post_json(&app, "/api/tileset", json!({"prompt": "stone floor", "size": 32, "mode": "mirror"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(tile["seam"]["total"], 0.0);
+
+        // Pixelate + Repalette + Export
+        let (sc, px) = post_json(&app, "/api/pixelate", json!({"image_b64": b64, "width": 16, "palette": "pico8"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(px["width"], 16);
+
+        let (sc, rp) = post_json(&app, "/api/repalette", json!({"image_b64": b64, "palette": "gameboy"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!(!rp["image_b64"].as_str().unwrap().is_empty());
+
+        let (sc, ex) = post_json(&app, "/api/export", json!({"frames_b64": [b64, b64], "format": "all", "name": "hero"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!(ex["ase_url"].as_str().unwrap().ends_with("hero.ase"));
+        assert!(ex["zip_url"].as_str().unwrap().ends_with("bundle.zip"));
+
+        // Assets list & get
+        let r_list = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/assets").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r_list.status(), StatusCode::OK);
+        let list_val: Value = serde_json::from_slice(&axum::body::to_bytes(r_list.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert!(list_val["items"].as_array().unwrap().len() >= 5);
+
+        let r_get = app
+            .oneshot(Request::builder().uri(format!("/api/assets/{aid}")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r_get.status(), StatusCode::OK);
+    }
+}

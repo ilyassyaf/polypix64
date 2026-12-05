@@ -1,0 +1,618 @@
+// Canvas editor: rendering, tools, zoom/pan.
+import {
+  state, frame, layer, composite, setPixel, getPixel, hexToRgba, rgbaToHex,
+  pushUndo, markDirty, saveLocal,
+} from './state.js';
+
+const $ = (id) => document.getElementById(id);
+let els = null;
+let ctxMain, ctxGrid, ctxOverlay;
+let drawing = false, lastCell = null, startCell = null, shape = null, pan = null;
+let spaceDown = false;
+let offset = { x: 0, y: 0 };
+let raf = 0;
+export const hooks = { onChange: () => {}, onColor: () => {}, onStatus: () => {} };
+
+// ---------------------------------------------------------------- mask (edit)
+// A mask is painted straight onto the overlay: white cells are the only ones
+// the img2img pass may touch, everything else is copied back untouched.
+let maskMode = false;
+let mask = null;
+let maskPainting = false;
+let maskEraseNow = false;
+let maskRectStart = null;
+let maskRectCur = null;
+let compareImg = null;
+
+export function setCompareImage(url) {
+  if (!url) { compareImg = null; render(); return; }
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => { compareImg = img; render(); };
+  img.src = url;
+}
+
+export function clearCompare() {
+  compareImg = null;
+  render();
+}
+
+export function setMaskMode(on) {
+  maskMode = !!on;
+  if (maskMode) ensureMask();
+  render();
+}
+
+export function maskActive() { return maskMode; }
+
+export function clearMask() {
+  if (mask) mask.fill(0);
+  render();
+}
+
+export function hasMask() {
+  return !!mask && mask.some((v) => v > 0);
+}
+
+export function maskPixelCount() {
+  if (!mask) return 0;
+  let n = 0;
+  for (let i = 0; i < mask.length; i++) if (mask[i]) n++;
+  return n;
+}
+
+export function maskDataURL() {
+  const p = state.project;
+  ensureMask();
+  const c = document.createElement('canvas');
+  c.width = p.w; c.height = p.h;
+  const x = c.getContext('2d');
+  const img = x.createImageData(p.w, p.h);
+  for (let i = 0; i < mask.length; i++) {
+    const v = mask[i] ? 255 : 0;
+    img.data[i * 4] = v; img.data[i * 4 + 1] = v; img.data[i * 4 + 2] = v;
+    img.data[i * 4 + 3] = 255;
+  }
+  x.putImageData(img, 0, 0);
+  return c.toDataURL('image/png');
+}
+
+function ensureMask() {
+  const p = state.project;
+  if (!p) return;
+  if (!mask || mask.length !== p.w * p.h) mask = new Uint8Array(p.w * p.h);
+}
+
+function paintMask(x, y, size, val = 1) {
+  const p = state.project;
+  const half = Math.floor(size / 2);
+  for (let dy = -half; dy < size - half; dy++) {
+    for (let dx = -half; dx < size - half; dx++) {
+      const px = x + dx, py = y + dy;
+      if (px < 0 || py < 0 || px >= p.w || py >= p.h) continue;
+      mask[py * p.w + px] = val;
+    }
+  }
+}
+
+function paintMaskRect(a, b, val = 1) {
+  const p = state.project;
+  const x0 = Math.max(0, Math.min(a.x, b.x)), x1 = Math.min(p.w - 1, Math.max(a.x, b.x));
+  const y0 = Math.max(0, Math.min(a.y, b.y)), y1 = Math.min(p.h - 1, Math.max(a.y, b.y));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) mask[y * p.w + x] = val;
+  }
+}
+
+function maskLine(a, b, size, val = 1) {
+  let x0 = a.x, y0 = a.y;
+  const dx = Math.abs(b.x - x0), dy = Math.abs(b.y - y0);
+  const sx = x0 < b.x ? 1 : -1, sy = y0 < b.y ? 1 : -1;
+  let err = dx - dy, guard = 0;
+  while (guard++ < 4096) {
+    paintMask(x0, y0, size, val);
+    if (x0 === b.x && y0 === b.y) break;
+    const e2 = 2 * err;
+    if (e2 > -dy) { err -= dy; x0 += sx; }
+    if (e2 < dx) { err += dx; y0 += sy; }
+  }
+}
+
+function drawMaskOverlay() {
+  const p = state.project, z = state.zoom;
+  if (!mask || mask.length !== p.w * p.h) return;
+  ctxOverlay.fillStyle = 'rgba(255,64,86,0.42)';
+  for (let y = 0; y < p.h; y++) {
+    let run = -1;
+    for (let x = 0; x <= p.w; x++) {
+      const on = x < p.w && mask[y * p.w + x];
+      if (on && run < 0) run = x;
+      else if (!on && run >= 0) {
+        ctxOverlay.fillRect(run * z, y * z, (x - run) * z, z);
+        run = -1;
+      }
+    }
+  }
+}
+
+export function initEditor() {
+  els = {
+    main: $('mainCanvas'), grid: $('gridCanvas'), overlay: $('overlayCanvas'),
+    wrap: $('canvasWrap'), viewport: $('viewport'), cursor: $('cursorPos'),
+  };
+  ctxMain = els.main.getContext('2d');
+  ctxGrid = els.grid.getContext('2d');
+  ctxOverlay = els.overlay.getContext('2d');
+  ctxMain.imageSmoothingEnabled = false;
+  ctxGrid.imageSmoothingEnabled = false;
+
+  els.main.addEventListener('pointerdown', onDown);
+  els.main.addEventListener('pointermove', onMove);
+  els.main.addEventListener('contextmenu', (e) => { if (maskMode) e.preventDefault(); });
+  window.addEventListener('pointerup', onUp);
+  els.viewport.addEventListener('wheel', onWheel, { passive: false });
+  window.addEventListener('keydown', (e) => { if (e.code === 'Space') spaceDown = true; });
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space') spaceDown = false; });
+}
+
+// ---------------------------------------------------------------- geometry
+function cellFromEvent(e) {
+  const r = els.main.getBoundingClientRect();
+  const z = state.zoom;
+  return {
+    x: Math.floor((e.clientX - r.left) / z),
+    y: Math.floor((e.clientY - r.top) / z),
+  };
+}
+
+function inBounds(c) {
+  return c.x >= 0 && c.y >= 0 && c.x < state.project.w && c.y < state.project.h;
+}
+
+// ---------------------------------------------------------------- render
+export function render() {
+  const p = state.project;
+  if (!p) return;
+  const { w, h } = p;
+  const z = state.zoom;
+  const cssW = w * z, cssH = h * z;
+
+  if (els.main.width !== w || els.main.height !== h) {
+    els.main.width = w; els.main.height = h;
+    ctxMain = els.main.getContext('2d');
+    ctxMain.imageSmoothingEnabled = false;
+  }
+  if (els.grid.width !== cssW || els.grid.height !== cssH) {
+    els.grid.width = cssW; els.grid.height = cssH;
+    els.overlay.width = cssW; els.overlay.height = cssH;
+    ctxGrid = els.grid.getContext('2d');
+    ctxOverlay = els.overlay.getContext('2d');
+  }
+  els.wrap.style.width = cssW + 'px';
+  els.wrap.style.height = cssH + 'px';
+  els.wrap.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+
+  const data = composite(frame(p), w, h);
+  ctxMain.putImageData(new ImageData(data, w, h), 0, 0);
+
+  // onion skin of the previous (and optional next) frame, under the pixel grid
+  ctxGrid.clearRect(0, 0, cssW, cssH);
+  if (state.onion && p.current > 0) {
+    const prev = composite(p.frames[p.current - 1], w, h);
+    const tmp = document.createElement('canvas');
+    tmp.width = w; tmp.height = h;
+    tmp.getContext('2d').putImageData(new ImageData(prev, w, h), 0, 0);
+    ctxGrid.globalAlpha = 0.28;
+    ctxGrid.imageSmoothingEnabled = false;
+    ctxGrid.drawImage(tmp, 0, 0, cssW, cssH);
+    ctxGrid.globalAlpha = 1;
+  }
+  if (state.onion && state.onionNext && p.current < p.frames.length - 1) {
+    const nxt = composite(p.frames[p.current + 1], w, h);
+    const tmp = document.createElement('canvas');
+    tmp.width = w; tmp.height = h;
+    tmp.getContext('2d').putImageData(new ImageData(nxt, w, h), 0, 0);
+    ctxGrid.globalAlpha = 0.22;
+    ctxGrid.imageSmoothingEnabled = false;
+    ctxGrid.drawImage(tmp, 0, 0, cssW, cssH);
+    ctxGrid.globalAlpha = 1;
+  }
+  if (state.showGrid && z >= 5) {
+    ctxGrid.lineWidth = 1;
+    ctxGrid.strokeStyle = 'rgba(255,255,255,0.055)';
+    ctxGrid.beginPath();
+    for (let x = 1; x < w; x++) { ctxGrid.moveTo(x * z + 0.5, 0); ctxGrid.lineTo(x * z + 0.5, cssH); }
+    for (let y = 1; y < h; y++) { ctxGrid.moveTo(0, y * z + 0.5); ctxGrid.lineTo(cssW, y * z + 0.5); }
+    ctxGrid.stroke();
+    ctxGrid.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctxGrid.beginPath();
+    for (let x = 8; x < w; x += 8) { ctxGrid.moveTo(x * z + 0.5, 0); ctxGrid.lineTo(x * z + 0.5, cssH); }
+    for (let y = 8; y < h; y += 8) { ctxGrid.moveTo(0, y * z + 0.5); ctxGrid.lineTo(cssW, y * z + 0.5); }
+    ctxGrid.stroke();
+  }
+  ctxOverlay.clearRect(0, 0, cssW, cssH);
+  if (compareImg) {
+    ctxOverlay.imageSmoothingEnabled = false;
+    ctxOverlay.drawImage(compareImg, 0, 0, cssW, cssH);
+  }
+  if (state.symmetry !== 'none') {
+    ctxOverlay.save();
+    ctxOverlay.strokeStyle = 'rgba(34,211,238,0.55)';
+    ctxOverlay.setLineDash([4, 4]);
+    ctxOverlay.lineWidth = 1;
+    if (state.symmetry === 'h' || state.symmetry === 'hv') {
+      const mx = Math.floor((w * z) / 2) + 0.5;
+      ctxOverlay.beginPath(); ctxOverlay.moveTo(mx, 0); ctxOverlay.lineTo(mx, cssH); ctxOverlay.stroke();
+    }
+    if (state.symmetry === 'v' || state.symmetry === 'hv') {
+      const my = Math.floor((h * z) / 2) + 0.5;
+      ctxOverlay.beginPath(); ctxOverlay.moveTo(0, my); ctxOverlay.lineTo(cssW, my); ctxOverlay.stroke();
+    }
+    ctxOverlay.restore();
+  }
+  if (shape) drawShapePreview();
+  if (maskMode) {
+    drawMaskOverlay();
+    if (maskRectStart && maskRectCur) {
+      const x0 = Math.min(maskRectStart.x, maskRectCur.x) * z;
+      const y0 = Math.min(maskRectStart.y, maskRectCur.y) * z;
+      const rw = (Math.abs(maskRectStart.x - maskRectCur.x) + 1) * z;
+      const rh = (Math.abs(maskRectStart.y - maskRectCur.y) + 1) * z;
+      ctxOverlay.strokeStyle = maskEraseNow ? '#22d3ee' : '#ff4056';
+      ctxOverlay.lineWidth = 1.5;
+      ctxOverlay.strokeRect(x0 + 0.5, y0 + 0.5, rw, rh);
+    }
+  }
+  $('docSize').textContent = `${w} × ${h}`;
+  $('zoomLabel').textContent = z + '×';
+}
+
+export function setZoom(z, anchor) {
+  const p = state.project;
+  if (!p) return;
+  state.zoom = Math.max(1, Math.min(48, Math.round(z)));
+  render();
+}
+
+export function fitZoom() {
+  const p = state.project;
+  if (!p || !els) return;
+  const r = els.viewport.getBoundingClientRect();
+  const z = Math.floor(Math.min((r.width - 120) / p.w, (r.height - 120) / p.h));
+  state.zoom = Math.max(1, Math.min(40, z || 1));
+  offset = { x: 0, y: 0 };
+  render();
+}
+
+// ---------------------------------------------------------------- primitives
+function stampRaw(l, w, h, x, y, size, rgba) {
+  const half = Math.floor(size / 2);
+  for (let dy = -half; dy < size - half; dy++) {
+    for (let dx = -half; dx < size - half; dx++) {
+      setPixel(l, w, h, x + dx, y + dy, rgba);
+    }
+  }
+}
+
+function stamp(x, y, size, rgba) {
+  const l = layer();
+  const p = state.project;
+  stampRaw(l, p.w, p.h, x, y, size, rgba);
+  if (state.symmetry === 'h' || state.symmetry === 'hv') {
+    stampRaw(l, p.w, p.h, p.w - 1 - x, y, size, rgba);
+  }
+  if (state.symmetry === 'v' || state.symmetry === 'hv') {
+    stampRaw(l, p.w, p.h, x, p.h - 1 - y, size, rgba);
+  }
+  if (state.symmetry === 'hv') {
+    stampRaw(l, p.w, p.h, p.w - 1 - x, p.h - 1 - y, size, rgba);
+  }
+}
+
+function colorReplace(x, y, rgba) {
+  const p = state.project, l = layer();
+  const target = getPixel(l, p.w, x, y);
+  if (target[3] === 0 && rgba[3] === 0) return;
+  if (target[0] === rgba[0] && target[1] === rgba[1] && target[2] === rgba[2] && target[3] === rgba[3]) return;
+  for (let i = 0; i < l.data.length; i += 4) {
+    if (l.data[i] === target[0] && l.data[i + 1] === target[1] && l.data[i + 2] === target[2] && l.data[i + 3] === target[3]) {
+      l.data[i] = rgba[0]; l.data[i + 1] = rgba[1]; l.data[i + 2] = rgba[2]; l.data[i + 3] = rgba[3];
+    }
+  }
+}
+
+function shadePixel(x, y, size, darken) {
+  const p = state.project, l = layer();
+  const factor = darken ? 0.86 : 1.15;
+  const half = Math.floor(size / 2);
+  for (let dy = -half; dy < size - half; dy++) {
+    for (let dx = -half; dx < size - half; dx++) {
+      const px = x + dx, py = y + dy;
+      if (px < 0 || py < 0 || px >= p.w || py >= p.h) continue;
+      const c = getPixel(l, p.w, px, py);
+      if (c[3] === 0) continue;
+      const out = [
+        Math.max(0, Math.min(255, Math.round(darken ? c[0] * factor : c[0] + (255 - c[0]) * 0.14))),
+        Math.max(0, Math.min(255, Math.round(darken ? c[1] * factor : c[1] + (255 - c[1]) * 0.14))),
+        Math.max(0, Math.min(255, Math.round(darken ? c[2] * factor : c[2] + (255 - c[2]) * 0.14))),
+        c[3],
+      ];
+      setPixel(l, p.w, p.h, px, py, out);
+    }
+  }
+}
+
+function lineTo(a, b, size, rgba) {
+  let x0 = a.x, y0 = a.y;
+  const x1 = b.x, y1 = b.y;
+  const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy;
+  let guard = 0;
+  while (guard++ < 4096) {
+    stamp(x0, y0, size, rgba);
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 > -dy) { err -= dy; x0 += sx; }
+    if (e2 < dx) { err += dx; y0 += sy; }
+  }
+}
+
+function floodFill(x, y, rgba) {
+  const p = state.project, l = layer();
+  const target = getPixel(l, p.w, x, y);
+  if (target[0] === rgba[0] && target[1] === rgba[1] && target[2] === rgba[2] && target[3] === rgba[3]) return;
+  const match = (c) => c[0] === target[0] && c[1] === target[1] && c[2] === target[2] && c[3] === target[3];
+  const stack = [[x, y]];
+  const seen = new Uint8Array(p.w * p.h);
+  while (stack.length) {
+    const [cx, cy] = stack.pop();
+    if (cx < 0 || cy < 0 || cx >= p.w || cy >= p.h) continue;
+    const idx = cy * p.w + cx;
+    if (seen[idx]) continue;
+    seen[idx] = 1;
+    const c = getPixel(l, p.w, cx, cy);
+    if (!match(c)) continue;
+    setPixel(l, p.w, p.h, cx, cy, rgba);
+    stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+  }
+}
+
+function shapePixels(a, b, kind, size, rgba) {
+  const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x);
+  const y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+  const put = (x, y) => stamp(x, y, size, rgba);
+  if (kind === 'line') {
+    lineTo(a, b, size, rgba);
+  } else if (kind === 'rect') {
+    if (state.shapeFill) {
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) put(x, y);
+    } else {
+      for (let x = x0; x <= x1; x++) { put(x, y0); put(x, y1); }
+      for (let y = y0; y <= y1; y++) { put(x0, y); put(x1, y); }
+    }
+  } else {
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const rx = Math.max(0.5, (x1 - x0) / 2), ry = Math.max(0.5, (y1 - y0) / 2);
+    if (state.shapeFill) {
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const nx = (x - cx) / rx, ny = (y - cy) / ry;
+          if (nx * nx + ny * ny <= 1.05) put(x, y);
+        }
+      }
+    } else {
+      let prev = null;
+      for (let a2 = 0; a2 <= 360; a2 += 2) {
+        const rad = (a2 * Math.PI) / 180;
+        const x = Math.round(cx + rx * Math.cos(rad));
+        const y = Math.round(cy + ry * Math.sin(rad));
+        if (!prev) put(x, y); else lineTo(prev, { x, y }, size, rgba);
+        prev = { x, y };
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- events
+function onDown(e) {
+  e.preventDefault();
+  const p = state.project;
+  if (!p) return;
+  const c = cellFromEvent(e);
+
+  if (state.tool === 'pan' || spaceDown) {
+    pan = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    return;
+  }
+  if (maskMode) {
+    ensureMask();
+    if (!inBounds(c)) return;
+    drawing = true;
+    maskPainting = true;
+    maskEraseNow = (e.button === 2) || state.maskErase;
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    if (state.maskShape === 'rect') {
+      maskRectStart = c;
+      maskRectCur = c;
+    } else {
+      paintMask(c.x, c.y, state.brush, maskEraseNow ? 0 : 1);
+      lastCell = c;
+    }
+    render();
+    hooks.onStatus();
+    return;
+  }
+  if (e.button === 2) return;
+
+  if (state.tool === 'eyedropper') {
+    const data = composite(frame(p), p.w, p.h);
+    const i = (c.y * p.w + c.x) * 4;
+    if (c.x >= 0 && c.y >= 0 && c.x < p.w && c.y < p.h && data[i + 3] > 0) {
+      const hex = rgbaToHex([data[i], data[i + 1], data[i + 2]]);
+      hooks.onColor(hex);
+    }
+    return;
+  }
+
+  if (!inBounds(c)) return;
+  pushUndo();
+  drawing = true;
+  try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+  const rgba = hexToRgba(state.color, 255);
+  const clear = [0, 0, 0, 0];
+
+  if (state.tool === 'pencil') { stamp(c.x, c.y, state.brush, rgba); lastCell = c; }
+  else if (state.tool === 'eraser') { stamp(c.x, c.y, state.brush, clear); lastCell = c; }
+  else if (state.tool === 'fill') { floodFill(c.x, c.y, rgba); drawing = false; }
+  else if (state.tool === 'replace') { colorReplace(c.x, c.y, rgba); drawing = false; }
+  else if (state.tool === 'shade') { shadePixel(c.x, c.y, state.brush, e.altKey); lastCell = c; }
+  else { startCell = c; shape = state.tool; }
+  afterEdit();
+}
+
+function onMove(e) {
+  const p = state.project;
+  if (!p || !els) return;
+  if (pan) {
+    offset = { x: pan.ox + (e.clientX - pan.x), y: pan.oy + (e.clientY - pan.y) };
+    els.wrap.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+    return;
+  }
+  const c = cellFromEvent(e);
+  els.cursor.textContent = inBounds(c) ? `${c.x}, ${c.y}` : '—';
+  if (!drawing) return;
+  if (maskPainting) {
+    if (!inBounds(c)) return;
+    if (maskRectStart) {
+      maskRectCur = c;
+    } else {
+      maskLine(lastCell || c, c, state.brush, maskEraseNow ? 0 : 1);
+      lastCell = c;
+    }
+    render();
+    hooks.onStatus();
+    return;
+  }
+  const rgba = hexToRgba(state.color, 255);
+  const clear = [0, 0, 0, 0];
+  if (state.tool === 'pencil' || state.tool === 'eraser') {
+    if (!inBounds(c)) return;
+    lineTo(lastCell || c, c, state.brush, state.tool === 'pencil' ? rgba : clear);
+    lastCell = c;
+    afterEdit(true);
+  } else if (state.tool === 'shade') {
+    if (!inBounds(c) || (lastCell && lastCell.x === c.x && lastCell.y === c.y)) return;
+    shadePixel(c.x, c.y, state.brush, e.altKey);
+    lastCell = c;
+    afterEdit(true);
+  } else if (shape) {
+    ctxOverlay.clearRect(0, 0, els.overlay.width, els.overlay.height);
+    drawShapePreview(c);
+    els.cursor.textContent = `${c.x}, ${c.y}`;
+  }
+}
+
+function onUp(e) {
+  if (pan) { pan = null; return; }
+  if (maskPainting) {
+    if (maskRectStart && maskRectCur) {
+      paintMaskRect(maskRectStart, maskRectCur, maskEraseNow ? 0 : 1);
+    }
+    maskPainting = false;
+    maskRectStart = null;
+    maskRectCur = null;
+    drawing = false;
+    lastCell = null;
+    render();
+    hooks.onStatus();
+    return;
+  }
+  if (!drawing) return;
+  const p = state.project;
+  if (shape && startCell) {
+    const c = cellFromEvent(e);
+    shapePixels(startCell, c, shape, state.brush, hexToRgba(state.color, 255));
+    shape = null;
+    ctxOverlay.clearRect(0, 0, els.overlay.width, els.overlay.height);
+  }
+  drawing = false; lastCell = null; startCell = null;
+  afterEdit();
+}
+
+function drawShapePreview(cur) {
+  if (!shape || !startCell) return;
+  const z = state.zoom;
+  const a = startCell, b = cur || startCell;
+  ctxOverlay.clearRect(0, 0, els.overlay.width, els.overlay.height);
+  ctxOverlay.strokeStyle = state.color;
+  ctxOverlay.lineWidth = 1;
+  if (shape === 'line') {
+    ctxOverlay.beginPath();
+    ctxOverlay.moveTo((a.x + 0.5) * z, (a.y + 0.5) * z);
+    ctxOverlay.lineTo((b.x + 0.5) * z, (b.y + 0.5) * z);
+    ctxOverlay.stroke();
+    return;
+  }
+  const x0 = Math.min(a.x, b.x) * z, y0 = Math.min(a.y, b.y) * z;
+  const w = (Math.abs(a.x - b.x) + 1) * z, h = (Math.abs(a.y - b.y) + 1) * z;
+  if (shape === 'rect') ctxOverlay.strokeRect(x0 + 0.5, y0 + 0.5, w, h);
+  else {
+    ctxOverlay.beginPath();
+    ctxOverlay.ellipse(x0 + w / 2, y0 + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, Math.PI * 2);
+    ctxOverlay.stroke();
+  }
+}
+
+function onWheel(e) {
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    setZoom(state.zoom + (e.deltaY < 0 ? 1 : -1));
+  }
+}
+
+function afterEdit(light = false) {
+  markDirty();
+  render();
+  if (!light) hooks.onChange();
+  if (!raf) {
+    raf = requestAnimationFrame(() => { raf = 0; saveLocal(); });
+  }
+}
+
+// ---------------------------------------------------------------- export helpers
+export function frameCanvas(frameObj, scale = 1) {
+  const p = state.project;
+  const c = document.createElement('canvas');
+  c.width = p.w * scale; c.height = p.h * scale;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const tmp = document.createElement('canvas');
+  tmp.width = p.w; tmp.height = p.h;
+  tmp.getContext('2d').putImageData(new ImageData(composite(frameObj, p.w, p.h), p.w, p.h), 0, 0);
+  ctx.drawImage(tmp, 0, 0, c.width, c.height);
+  return c;
+}
+
+export function frameDataURL(frameIdx = state.project.current, scale = 1) {
+  return frameCanvas(state.project.frames[frameIdx], scale).toDataURL('image/png');
+}
+
+export function loadPixelsIntoFrame(imgData, frameIdx = 0) {
+  const p = state.project;
+  const f = p.frames[frameIdx] || p.frames[0];
+  const l = f.layers[0];
+  for (let y = 0; y < Math.min(p.h, imgData.height); y++) {
+    for (let x = 0; x < Math.min(p.w, imgData.width); x++) {
+      const si = (y * imgData.width + x) * 4;
+      const di = (y * p.w + x) * 4;
+      l.data[di] = imgData.data[si];
+      l.data[di + 1] = imgData.data[si + 1];
+      l.data[di + 2] = imgData.data[si + 2];
+      l.data[di + 3] = imgData.data[si + 3];
+    }
+  }
+}
+
+export function resetView() { offset = { x: 0, y: 0 }; }

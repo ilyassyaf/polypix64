@@ -1,0 +1,109 @@
+# PolyPix64 (formerly Pixart Engine) — Overhaul & Rebrand Progress
+
+Tracking the phased improvements across engine configuration, art-direction variety, pixel pipeline, Studio UI/editor, advanced exporters, and CLI/MCP parity.
+
+Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
+
+---
+
+## Phase 1: Bug Fixes, Runtime Settings, Expanded Prompts/Palettes & Pixel Pipeline
+- [x] **1.1 Housekeeping & Bug Fixes**
+  - [x] Remove stray `.tmp_edit_check.py`
+  - [x] Fix duplicate colour in NES palette (`app/palettes.py`)
+  - [x] Fix `motion` / `motion_prompt` overwrite in `animate_video` (`app/studio.py`)
+  - [x] Vectorize `majority_filter` with NumPy (`app/pipeline.py`)
+- [x] **1.2 Runtime Settings & Model Discovery**
+  - [x] Persistent `DATA / "settings.json"` (`get_settings`, `update_settings`, `reset_settings`) in `app/config.py`
+  - [x] `discover_models()`, `SAMPLERS`, `SCHEDULERS`, negative prompt, batch generation, `interrupt()`, `queue_status()` in `app/providers/local.py`
+  - [x] Mock provider parity (`generate_batch`, `discover_models`, `interrupt`, `queue_status`) in `app/providers/mock.py`
+- [x] **1.3 Expanded Palettes & Custom Palette Manager**
+  - [x] Add categories + 14 built-in palettes (`db16`, `db32`, `slso8`, `nyx8`, `oil6`, `famicube`, `c64`, `ega16`, `apollo`, `zughy32`, `resurrect64`, `pastel16`, `cyberpunk16`, `dungeon16`) in `app/palettes.py`
+  - [x] Custom palette CRUD + `.gpl` / `.hex` import/export (`DATA / "palettes.json"`)
+- [x] **1.4 Expanded Prompt & Art Direction System**
+  - [x] New styles (`weapon`, `effect`, `building`, `vehicle`), `ERAS`, `SHADINGS`, `LIGHTINGS`, `FACINGS`, `MOTION_PRESETS`, `NEGATIVE_PRESETS`, prompt override in `app/prompt.py`
+- [x] **1.5 Upgraded Pixel Pipeline**
+  - [x] Perceptual Oklab quantization (`color_space="oklab"`)
+  - [x] Dither methods (`bayer2`, `bayer4`, `bayer8`, `floyd`, `atkinson`) + `dither_strength`
+  - [x] Outline modes (`none`, `dark`, `custom`, `selective`, `inline`) + 8-way corners
+  - [x] Keying (`flood`/`global`, `erode_px`), `enforce_symmetry`, `snap_to_grid` (`average`/`dominant`/`center`), `fit_canvas` anchors, `offset_blend` / `none` tiles, `brick` preview
+- [x] **1.6 Studio Service & REST API Expansion**
+  - [x] `Studio` methods updated for all options + non-square aspect + `count` batch variants
+  - [x] New API endpoints (`/api/settings`, `/api/models`, `/api/engine/interrupt`, `/api/engine/queue`, `/api/prompt/preview`, `/api/palettes/*`)
+
+## Phase 2: Studio UI Overhaul, Settings Modal, Editor Tools & Gallery Upgrades
+- [x] **2.1 Editor & State Core Upgrades**
+  - [x] Fix Line tool (`web/js/editor.js`)
+  - [x] Filled shapes, symmetry drawing + guides, Color Replace, Shade tool, Mask erase/rect, Before/After compare, dual onion skin
+  - [x] Chunked base64 project export, multi-layer resize, flip/rotate/nudge, layer reorder/merge/opacity (`web/js/state.js`)
+- [x] **2.2 Studio UI, Settings Modal & Gallery**
+  - [x] API client extensions (`web/js/api.js`)
+  - [x] Topbar New/Resize Canvas, Open Project, Settings modals (`web/index.html`, `web/js/app.js`, `web/css/app.css`)
+  - [x] Expanded Generate, Animate, Edit, Tiles, Pixelate tabs + Variant strip + Cancel button + Prompt preview
+  - [x] Center toolbar, Right panel Palette/Layer controls, Timeline Move/Ping-Pong
+  - [x] Gallery filter, search, delete, and Remix
+  - [x] Pixel-themed Studio UI (`web/css/app.css`, `web/index.html`, `web/js/app.js`: zero border-radius, hardware bevels, stepped shadows, `Pixelify Sans`/`Press Start 2P`, 3 pixel themes: Pixel Dark, Aseprite Slate, Game Boy)
+
+## Phase 3: Advanced Exports, CLI & MCP Parity, Full Tests & Docs
+- [x] **3.1 Advanced Exporters**
+  - [x] `app/exporters.py`: `pack_sheet`, `atlas_json`, `make_webp`, `make_apng`, `make_aseprite`, `make_zip_bundle`
+  - [x] Wire into `Studio.export_animation`, `POST /api/export`, and Studio Export modal
+- [x] **3.2 CLI Parity** (`cli.py`)
+- [x] **3.3 MCP Server Parity** (`mcp_server/server.py`)
+- [x] **3.4 Comprehensive Tests & Final Documentation**
+  - [x] Expanded `tests/test_pipeline.py`, `tests/test_api.py`, new `tests/test_exporters_and_cli.py`
+  - [x] Updated `README.md`
+
+---
+
+## Verification Log
+- **Phase 1**: `.venv\Scripts\python.exe -m pytest tests -q` -> **34 passed in 81.29s** (all existing API + pipeline tests green with new settings, Oklab, vectorized `majority_filter`, and expanded API).
+- **Phase 2**: `node --check web/js/*.js` -> **JS syntax OK**; FastAPI `TestClient` smoke (`GET /`, `/api/config`, `/api/settings`, `/api/models`) -> **UI+API smoke OK**.
+- **Phase 3 (Final)**:
+  - `.venv\Scripts\python.exe -m pytest tests -q` -> **46 passed in 89.43s**
+  - `PIXART_PROVIDER=mock .venv\Scripts\python.exe tests\test_mcp_client.py` -> **MCP OK** (17 tools listed & tested)
+  - `node --check web/js/*.js` -> **JS syntax OK**
+- **Phase 2 Pixel Theme**: `node --check web/js/*.js` -> **JS syntax OK**; `pytest tests\test_api.py -k "test_index_served or test_config" -q` -> **2 passed**; `GET /web/css/app.css` & `GET /` -> **Pixel UI CSS+HTML verified**.
+- **End-to-End Testing Skill ([SKILL.md](file:///e:/Pixart%20Engine/.agents/skills/pixart-e2e-testing/SKILL.md), [run_e2e.py](file:///e:/Pixart%20Engine/.agents/skills/pixart-e2e-testing/scripts/run_e2e.py))**:
+  - **Stage 1 (Automated)**: JS syntax **PASS** (0.2s), Pytest suite **PASS** (46 passed in 76.72s), Live HTTP server E2E **PASS** (16.7s), CLI subcommands E2E **PASS** (10.3s), MCP stdio client E2E **PASS** (8.3s).
+  - **Stage 2 (Live Browser Studio UI at `http://127.0.0.1:8099`)**: Initial load & `mock engine` **PASS**, Theme switching (`aseprite`, `gameboy`, `pixel-dark`) **PASS**, 2-variant generation + variant switching **PASS**, Line tool + Symmetry drawing **PASS**, Settings / Canvas Size / Export / Gallery modals & Remix **PASS**; **0 console errors**, **0 failed network requests**.
+- **Responsive Layout Fix (`862×698` & `1400×900`)**:
+  - `node --check web/js/*.js` -> **JS syntax OK**
+  - Live Browser audit (`http://127.0.0.1:8099`): **0 topbar overlaps**, **0 region overlaps**, `#tools.bottom <= .timeline.top`, single-line `<select>` heights (`28–32px`), `#btnCanvas` clickable without occlusion, `#btnToggleRight` / `#btnCloseRight` slide-over drawer verified, **0 console errors**, **0 failed requests**.
+- **5-Tab Functional Browser E2E (`http://127.0.0.1:8099`, `1400×900`, `PIXART_PROVIDER=mock`)**:
+  - **Generate** (`64×64`, `count=2`, `selective`, `bayer4`), **Edit** (masked `33 px` img2img + Before/After toggle), **Animate** (`Walk` preset, `4` frames @ `32×32`, playback toggle; added `48` option to `#animSize`), **Tiles** (`32×32`, `offset_blend`, `brick` preview, `seam 0`), and **Pixelate** (`sample_art.png` -> `48×65`, `pico8`, `floyd`, `dark` outline, `remove_bg`) all verified with **0 console errors** and **0 failed requests**.
+- **Live Real-Model GPU E2E (`PIXART_PROVIDER=local`, `NVIDIA GeForce RTX 4060 Laptop GPU`, Z-Image-Turbo fp8 + Pixel Art LoRA)**:
+  - **Generate** (`67.9s` cold, `64×64`, `grid 6×6` `reliable=True`), **Edit** (`34.5s`, `64×64`), **Animate** (`39.5s`, `6` frames `384×64`), **Tiles** (`29.5s`, `32×32`, `seam 3.12 -> 0.0`), **Pixelate** (`1.2s`, `48×52` PICO-8) — all **PASS**.
+  - Live Browser UI check (`http://127.0.0.1:8099`): `#engineText` showed `cuda:0 RTX 4060 Laptop GPU : cudaMallocAsync`, all 5 real thumbnails loaded in `#history`, `#animSize` `48` option verified, **0 console errors**, **0 failed requests**.
+- **Core Real-Model Quality Fixes & Live GPU E2E v2**:
+  - `app/pipeline.py`, `app/prompt.py`, `app/studio.py`, `app/api.py`, `web/index.html`, `web/js/app.js`: added `chroma_key(..., mode="smart")` (`remove_enclosed_bg` + full-perimeter seeding), rewritten `frames_from_sheet` (outer-margin ignoring, 2-row detection, valley splitting), `pixelate` outline-after-despeckle + margin, stronger sheet/tile/edit prompts, and `#genKeyMode` UI control.
+  - `pytest tests\test_pipeline.py -q`: **24 passed** (including 3 new regression tests); `node --check web/js/*.js`: **JS syntax OK**.
+  - Live GPU E2E v2 (`RTX 4060 Laptop GPU`): Generate (`66.3s`, white pocket removed, orb glow preserved), Edit (`43.2s`), Animate (`35.3s`, 6 frames inside bounds), Tiles (`30.1s`, `seam 3.8 -> 0.0`), Pixelate (`1.8s`, `48×52` PICO-8) — all **PASS**.
+- **PolyPix64 Rebrand (1990s 9999-in-1 Bootleg Cartridge Theme)**:
+  - Rebranded backend (`app/config.py` with `POLYPIX_*` + legacy `PIXART_*` fallback, `app/main.py`, `app/exporters.py`, `app/providers/local.py`), CLI (`prog="polypix64"`), MCP (`polypix64`, `polypix64://guide`), `.env.example`, `run.py`, `setup_local.py`, `web/favicon.svg`, `web/index.html`, `web/css/app.css` (`polypix64` + `brick9999` themes + 4-colour topbar stripe), `web/js/app.js`, `web/js/state.js`, `tests/test_api.py`, `run_e2e.py`, and `README.md`.
+  - `node --check web/js/*.js`: **JS syntax OK**; `pytest tests -q`: **49 passed in 73.61s**; `POLYPIX_PROVIDER=mock .venv\Scripts\python.exe tests\test_mcp_client.py`: **MCP OK** (`server: polypix64`).
+  - Live Browser Studio UI (`http://127.0.0.1:8099`, `1400×900` & `862×698`): `PolyPix64` header + `9999-IN-1` badge, `9999-in-1 demo chip` status, `polypix64` / `brick9999` theme switching, mock generation, zero overlaps, **0 console errors**, **0 failed requests**.
+
+---
+
+## Rust Standalone Binary & Decoupled ComfyUI Rewrite
+- [x] **Rust Phase 1 — Decoupled Config, ComfyUI Client, Axum Core & Wizard/Settings UI**
+  - Installed `rustc 1.100.1` / `cargo 1.100.1` on `E:\` (`RUSTUP_HOME=E:\.rustup`, `CARGO_HOME=E:\.cargo`).
+  - Added [Cargo.toml](file:///e:/Pixart%20Engine/Cargo.toml), [src/config.rs](file:///e:/Pixart%20Engine/src/config.rs) (`polypix64.json`, `external` / `managed` / `mock` modes, `POLYPIX_*` / `PIXART_*` fallback), [src/comfy.rs](file:///e:/Pixart%20Engine/src/comfy.rs) (`/system_stats`, `/object_info` model & node probing, managed process lifecycle, WebSocket runner), [src/meta.rs](file:///e:/Pixart%20Engine/src/meta.rs), [src/server.rs](file:///e:/Pixart%20Engine/src/server.rs) (Axum + embedded `web/`), and [src/main.rs](file:///e:/Pixart%20Engine/src/main.rs) (`clap` CLI: `serve`, `animate`, `mcp`).
+  - Added **Cartridge Setup Wizard** (`#wizardModal`), topbar `Help` button, and tabbed **Settings Modal** (`Engine Connection` + `Models & Defaults`) in [web/index.html](file:///e:/Pixart%20Engine/web/index.html), [web/css/app.css](file:///e:/Pixart%20Engine/web/css/app.css), [web/js/api.js](file:///e:/Pixart%20Engine/web/js/api.js), and [web/js/app.js](file:///e:/Pixart%20Engine/web/js/app.js).
+  - Verified: `node --check web/js/*.js` (**JS syntax OK**), `cargo test` (**7 passed**), `cargo build` (`target\debug\polypix64.exe` built), and live browser check on `http://127.0.0.1:8099` (`1400×900` & `862×698`) with **0 overlaps**, **0 console errors**, and **0 failed HTTP requests**.
+- [x] **Rust Phase 2 — Pixel Pipeline, Exporters, Mock Provider & All 29 `/api/*` Routes**
+  - Ported [src/palettes.rs](file:///e:/Pixart%20Engine/src/palettes.rs) (all 25 built-in palettes + custom `palettes.json` + `.gpl`/`.hex` import/export), [src/prompt.rs](file:///e:/Pixart%20Engine/src/prompt.rs) (all 12 styles, 10 eras, shadings, lightings, motion & negative presets, and all 5 prompt builders), and [src/meta.rs](file:///e:/Pixart%20Engine/src/meta.rs).
+  - Ported [src/pipeline.rs](file:///e:/Pixart%20Engine/src/pipeline.rs) (Oklab + RGB k-means++, Bayer 2/4/8 + Floyd-Steinberg + Atkinson dithering, `smart`/`flood`/`global` chroma-key with enclosed-pocket removal, grid snap, 5 outline modes, symmetry, seamless tiles + `seam_score`, `frames_from_sheet` valley splitting, `fit_canvas_common`, and animated GIF).
+  - Ported [src/exporters.rs](file:///e:/Pixart%20Engine/src/exporters.rs) (`pack_sheet`, Phaser/Godot/generic Atlas JSON, animated WebP, APNG, binary `.ase`, `.zip` bundle) and [src/mock.rs](file:///e:/Pixart%20Engine/src/mock.rs).
+  - Ported [src/studio.rs](file:///e:/Pixart%20Engine/src/studio.rs), wired all 29 `/api/*` routes in [src/server.rs](file:///e:/Pixart%20Engine/src/server.rs) with 32 MB body limit, and wired `polypix64 animate` in [src/main.rs](file:///e:/Pixart%20Engine/src/main.rs).
+  - Verified: `cargo test` (**13 passed, 0 failed**), `cargo build` (`target\debug\polypix64.exe`), and live browser check against `polypix64.exe serve --port 8099 --mock` (Generate 2 variants, masked Edit + Before/After, 4-frame Animate, Tiles `offset_blend`, ZIP Export, and Gallery with **0 console errors** and **0 failed HTTP requests**).
+- [x] **Rust Phase 3 — Full CLI Subcommands, 17-Tool MCP Stdio Server & Python Retirement**
+  - Implemented [src/mcp.rs](file:///e:/Pixart%20Engine/src/mcp.rs) (line-delimited JSON-RPC 2.0 over stdio: `initialize`, `tools/list` with all 17 tools, `tools/call` returning image+text blocks, `resources/list` & `resources/read` for `polypix64://guide`).
+  - Expanded [src/main.rs](file:///e:/Pixart%20Engine/src/main.rs) CLI with full parity subcommands (`serve`, `generate`, `animate`, `edit`, `tileset`, `pixelate`, `repalette`, `export`, `palettes`, `styles`, `models`, `settings`, `gallery`, `health`, `mcp`) and routed tracing logs to `stderr`.
+  - Cleaned all compiler warnings across [src/studio.rs](file:///e:/Pixart%20Engine/src/studio.rs) and built standalone release binary `target\release\polypix64.exe` (**11.15 MB**, **0 warnings**).
+  - Verified: `cargo test` (**14 passed, 0 failed**), all release CLI subcommands (`palettes`, `styles`, `generate`, `animate`, `tileset`, `edit`, `pixelate`, `export`), and live MCP stdio interoperability via Python `mcp` SDK (`server: polypix64 0.64.0`, 17 tools, `generate_sprite` image+text, `polypix64://guide`).
+  - Retired legacy Python backend (`app/`, `mcp_server/`, `cli.py`, `run.py`, `setup_local.py`, `tests/`, `requirements.txt`) and updated [README.md](file:///e:/Pixart%20Engine/README.md).
+- **Rust Live GPU E2E (`polypix64.exe` + Managed ComfyUI `v0.47.0` on `RTX 4060 Laptop GPU`, Z-Image-Turbo fp8 + Pixel Art LoRA)**:
+  - **Generate** (`63.6s` cold, `64×64`, 24 colours, `smart` chroma-key): crisp wizard sprite, clean transparent background, zero enclosed white pockets.
+  - **Edit** (`46.6s`, `64×64`, img2img), **Animate** (`31.8s`, 6 frames `384×64`), **Tiles** (`28.6s`, `32×32`, `seam 9.38 -> 5.88`), **Pixelate** (`0.0s`, `48×50` PICO-8), and **Export** (all 7 artifact URLs HTTP 200: `.gif`, `sheet.png`, `atlas.json`, `.webp`, `.apng`, `.ase`, `.zip`) — all **PASS**.
+  - **Live Browser UI (`http://127.0.0.1:8099`, `1400×900`)**: `#engineText` showed `cuda:0 RTX 4060 Laptop GPU : cudaMallocAsync`, Settings `Test Connection` & live model selectors verified, Cartridge Setup Wizard Step 2 showed all 6 green `OK` badges, **0 console errors**, **0 failed HTTP requests**.

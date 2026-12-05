@@ -1,0 +1,1355 @@
+use crate::comfy::{build_image_workflow, build_wan_workflow, ComfyManager, WorkflowParams};
+use crate::config::{AppConfig, ConnectionMode};
+use crate::exporters;
+use crate::mock;
+use crate::palettes::get_palette;
+use crate::pipeline;
+use crate::prompt;
+use anyhow::{bail, Result};
+use image::imageops::{self, FilterType};
+use image::{Rgba, RgbaImage};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::{Mutex, RwLock};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct StudioService {
+    pub config: Arc<RwLock<AppConfig>>,
+    pub comfy: ComfyManager,
+    gpu_lock: Arc<Mutex<()>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct GenerateReq {
+    pub prompt: String,
+    pub style: String,
+    pub view: String,
+    pub size: u32,
+    pub height: Option<u32>,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub outline: Option<bool>,
+    pub dither: bool,
+    pub extra: String,
+    pub backdrop: String,
+    pub era: String,
+    pub shading: String,
+    pub lighting: String,
+    pub facing: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub dither_strength: f32,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub outline_corners: bool,
+    pub snap_mode: String,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub key_mode: String,
+    pub majority_passes: u32,
+    pub despeckle_strength: u32,
+    pub symmetry: String,
+    pub anchor: String,
+    pub count: u32,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub sampler: Option<String>,
+    pub scheduler: Option<String>,
+    pub lora: Option<String>,
+    pub lora_strength: Option<f64>,
+    pub unet: Option<String>,
+}
+
+impl Default for GenerateReq {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            style: "character".into(),
+            view: "side".into(),
+            size: 64,
+            height: None,
+            colors: 24,
+            palette: Some("auto".into()),
+            seed: None,
+            outline: None,
+            dither: false,
+            extra: String::new(),
+            backdrop: "transparent".into(),
+            era: "16bit".into(),
+            shading: "auto".into(),
+            lighting: "auto".into(),
+            facing: "auto".into(),
+            color_space: None,
+            dither_method: None,
+            dither_strength: 1.0,
+            outline_mode: None,
+            outline_color: None,
+            outline_corners: false,
+            snap_mode: "auto".into(),
+            key_tolerance: None,
+            erode_px: None,
+            key_mode: "smart".into(),
+            majority_passes: 1,
+            despeckle_strength: 1,
+            symmetry: "none".into(),
+            anchor: "bottom_center".into(),
+            count: 1,
+            custom_prompt: String::new(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            sampler: None,
+            scheduler: None,
+            lora: None,
+            lora_strength: None,
+            unet: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AnimateReq {
+    pub prompt: String,
+    pub motion: String,
+    pub frames: u32,
+    pub fps: u32,
+    pub style: String,
+    pub view: String,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub era: String,
+    pub shading: String,
+    pub facing: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+}
+
+impl Default for AnimateReq {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            motion: "walking".into(),
+            frames: 6,
+            fps: 10,
+            style: "character".into(),
+            view: "side".into(),
+            size: 64,
+            colors: 24,
+            palette: Some("auto".into()),
+            seed: None,
+            era: "16bit".into(),
+            shading: "auto".into(),
+            facing: "auto".into(),
+            color_space: None,
+            dither_method: None,
+            outline: false,
+            outline_mode: None,
+            outline_color: None,
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct TileReq {
+    pub prompt: String,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub extra: String,
+    pub mode: String,
+    pub band: f32,
+    pub preview_layout: String,
+    pub dither: bool,
+    pub dither_method: Option<String>,
+    pub color_space: Option<String>,
+    pub era: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+}
+
+impl Default for TileReq {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            size: 32,
+            colors: 16,
+            palette: Some("auto".into()),
+            seed: None,
+            extra: String::new(),
+            mode: "mirror".into(),
+            band: 0.22,
+            preview_layout: "grid".into(),
+            dither: false,
+            dither_method: None,
+            color_space: None,
+            era: "16bit".into(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EditReq {
+    pub image_bytes: Vec<u8>,
+    pub instruction: String,
+    pub strength: f32,
+    pub size: Option<u32>,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub keep_palette: bool,
+    pub mask_bytes: Option<Vec<u8>>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub key_tolerance: Option<u32>,
+    pub era: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PixelateReq {
+    pub image_bytes: Vec<u8>,
+    pub width: u32,
+    pub height: Option<u32>,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub dither: bool,
+    pub outline: bool,
+    pub remove_bg: bool,
+    pub background: Option<String>,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub dither_strength: f32,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub outline_corners: bool,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub key_mode: String,
+    pub snap_mode: String,
+    pub despeckle_strength: u32,
+    pub symmetry: String,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct VideoReq {
+    pub prompt: String,
+    pub motion: String,
+    pub frames: u32,
+    pub fps: u32,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub video_size: u32,
+    pub steps: Option<u32>,
+    pub init_bytes: Option<Vec<u8>>,
+    pub loop_anim: bool,
+    pub motion_gain: f32,
+    pub era: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub video_cfg: Option<f64>,
+    pub negative_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportReq {
+    pub frames: Vec<Vec<u8>>,
+    pub fps: u32,
+    pub scale: u32,
+    pub format: String,
+    pub columns: u32,
+    pub padding: u32,
+    pub spacing: u32,
+    pub power_of_two: bool,
+    pub ping_pong: bool,
+    pub atlas_format: String,
+    pub name: String,
+    pub palette: Option<Vec<String>>,
+}
+
+fn new_id() -> String {
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let uid = &Uuid::new_v4().simple().to_string()[..6];
+    format!("{ts}-{uid}")
+}
+
+fn gen_dims(w: u32, h: u32) -> (u32, u32) {
+    if w == h {
+        return (1024, 1024);
+    }
+    let ratio = w as f64 / h.max(1) as f64;
+    let (gw, gh) = if ratio >= 1.0 {
+        let gw = (1024.0 * ratio.sqrt()).round().clamp(512.0, 1536.0);
+        let gh = (gw / ratio).round().clamp(512.0, 1536.0);
+        (gw as u32, gh as u32)
+    } else {
+        let gh = (1024.0 * (1.0 / ratio).sqrt()).round().clamp(512.0, 1536.0);
+        let gw = (gh * ratio).round().clamp(512.0, 1536.0);
+        (gw as u32, gh as u32)
+    };
+    (((gw / 16) * 16).max(512), ((gh / 16) * 16).max(512))
+}
+
+fn random_seed(seed: Option<u64>) -> u64 {
+    seed.unwrap_or_else(|| {
+        let b = Uuid::new_v4().into_bytes();
+        u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as u64 % (1u64 << 31)
+    })
+}
+
+impl StudioService {
+    pub fn new(config: Arc<RwLock<AppConfig>>, comfy: ComfyManager) -> Self {
+        Self {
+            config,
+            comfy,
+            gpu_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    async fn run_image_gen(&self, cfg: &AppConfig, params: WorkflowParams) -> Result<Vec<RgbaImage>> {
+        if cfg.comfy.mode == ConnectionMode::Mock {
+            return Ok(mock::generate_batch(
+                &params.prompt,
+                params.width,
+                params.height,
+                Some(params.seed),
+                params.batch,
+            ));
+        }
+        let _g = self.gpu_lock.lock().await;
+        let wf = build_image_workflow(cfg, &params);
+        let bytes_list = self.comfy.run_workflow_ws(wf, "10", 420).await?;
+        let mut out = Vec::with_capacity(bytes_list.len());
+        for b in bytes_list {
+            out.push(pipeline::decode(&b)?);
+        }
+        Ok(out)
+    }
+
+    pub async fn generate_sprite(&self, req: GenerateReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let w = req.size.clamp(8, 256);
+        let h = req.height.unwrap_or(w).clamp(8, 256);
+        let colors = req.colors.clamp(2, 64);
+        let count = req.count.clamp(1, 4);
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req
+            .dither_method
+            .as_deref()
+            .unwrap_or(if req.dither { "bayer4" } else { &s.dither_method });
+        let use_tol = req.key_tolerance.unwrap_or(s.key_tolerance);
+        let use_erode = req.erode_px.unwrap_or(s.erode_px);
+        let use_oc = req.outline_color.as_deref().unwrap_or(&s.outline_color);
+
+        let default_out = matches!(
+            req.style.as_str(),
+            "character" | "creature" | "item" | "prop" | "weapon" | "building" | "vehicle"
+        ) && w.max(h) <= 96;
+        let omode = if let Some(om) = &req.outline_mode {
+            om.as_str()
+        } else if let Some(flag) = req.outline {
+            if flag { s.outline_mode.as_str() } else { "none" }
+        } else if default_out {
+            s.outline_mode.as_str()
+        } else {
+            "none"
+        };
+        let outline_flag = omode != "none";
+
+        let p = prompt::build_sprite_prompt(
+            &req.prompt,
+            &req.style,
+            &req.view,
+            colors as u32,
+            w,
+            &req.extra,
+            &req.backdrop,
+            &req.era,
+            &req.shading,
+            &req.lighting,
+            &req.facing,
+            Some(h),
+            &req.custom_prompt,
+        );
+        let (gw, gh) = gen_dims(w, h);
+        let seed = random_seed(req.seed);
+
+        let raws = self
+            .run_image_gen(
+                &cfg,
+                WorkflowParams {
+                    prompt: p.clone(),
+                    width: gw,
+                    height: gh,
+                    seed,
+                    steps: req.steps,
+                    cfg: req.cfg,
+                    batch: count,
+                    init_image: None,
+                    mask_image: None,
+                    denoise: 1.0,
+                    unet: req.unet.clone(),
+                    clip: None,
+                    vae: None,
+                    lora: req.lora.clone(),
+                    lora_strength: req.lora_strength,
+                    sampler: req.sampler.clone(),
+                    scheduler: req.scheduler.clone(),
+                    shift: None,
+                    negative_prompt: req.negative_prompt.clone(),
+                },
+            )
+            .await?;
+
+        let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        let mut records = Vec::new();
+        for (idx, raw) in raws.into_iter().enumerate() {
+            let mut work = raw.clone();
+            if req.backdrop == "transparent" && req.style != "scene" && req.style != "tile" {
+                work = pipeline::chroma_key(&work, None, use_tol, use_erode, &req.key_mode);
+                work = pipeline::trim(&work, 0);
+            }
+            let (mut art, meta) = pipeline::to_pixel_art(
+                &work,
+                Some(w),
+                if h != w { Some(h) } else { None },
+                colors,
+                fixed_pal.as_deref(),
+                req.dither,
+                outline_flag,
+                &req.snap_mode,
+                use_cs,
+                Some(use_dm),
+                req.dither_strength,
+                Some(omode),
+                use_oc,
+                req.outline_corners,
+                req.majority_passes,
+                req.despeckle_strength,
+                &req.symmetry,
+            );
+            if req.style != "scene" && req.style != "tile" {
+                let use_anchor = if matches!(req.style.as_str(), "item" | "prop" | "weapon" | "effect" | "ui")
+                    && req.anchor == "bottom_center"
+                {
+                    "center"
+                } else {
+                    req.anchor.as_str()
+                };
+                art = pipeline::fit_canvas(&art, w, h, use_anchor);
+            }
+
+            let aid = new_id();
+            let files = vec![
+                ("source.png", pipeline::encode(&raw)?),
+                ("sprite.png", pipeline::encode(&art)?),
+                ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, 8))?),
+            ];
+            let mut rec = self.store(
+                &cfg,
+                &aid,
+                "sprite",
+                &req.prompt,
+                files,
+                json!({
+                    "prompt": p, "style": req.style, "view": req.view, "era": req.era,
+                    "shading": req.shading, "lighting": req.lighting, "facing": req.facing,
+                    "size": w, "height": art.height(), "width": art.width(), "colors": colors,
+                    "palette": meta.palette, "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                    "seed": seed + idx as u64, "grid": meta.grid,
+                    "outline": outline_flag, "outline_mode": omode,
+                    "dither_method": use_dm, "color_space": use_cs,
+                    "symmetry": req.symmetry, "backdrop": req.backdrop, "extra": req.extra,
+                    "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                }),
+            )?;
+            if let Some(m) = rec.as_object_mut() {
+                m.insert("height".into(), json!(art.height()));
+            }
+            records.push(rec);
+        }
+
+        if records.is_empty() {
+            bail!("No images returned by generator");
+        }
+        let mut primary = records[0].clone();
+        if records.len() > 1 {
+            if let Some(obj) = primary.as_object_mut() {
+                obj.insert("variants".into(), Value::Array(records));
+            }
+        }
+        Ok(primary)
+    }
+
+    pub async fn tileset(&self, req: TileReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let size = req.size.clamp(8, 128);
+        let colors = req.colors.clamp(2, 64);
+        let mode = if matches!(req.mode.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+            req.mode.as_str()
+        } else {
+            "mirror"
+        };
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req
+            .dither_method
+            .as_deref()
+            .unwrap_or(if req.dither { "bayer4" } else { "none" });
+        let p = prompt::build_tile_prompt(&req.prompt, colors as u32, size, &req.extra, &req.era, "even", "");
+        let seed = random_seed(req.seed);
+
+        let raws = self
+            .run_image_gen(
+                &cfg,
+                WorkflowParams {
+                    prompt: p.clone(),
+                    width: 1024,
+                    height: 1024,
+                    seed,
+                    steps: req.steps,
+                    cfg: req.cfg,
+                    batch: 1,
+                    init_image: None,
+                    mask_image: None,
+                    denoise: 1.0,
+                    unet: None,
+                    clip: None,
+                    vae: None,
+                    lora: None,
+                    lora_strength: req.lora_strength,
+                    sampler: None,
+                    scheduler: None,
+                    shift: None,
+                    negative_prompt: req.negative_prompt.clone(),
+                },
+            )
+            .await?;
+        let raw = raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No tile generated"))?;
+        let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        let (art, meta) = pipeline::pixelate(
+            &raw,
+            size,
+            Some(size),
+            colors,
+            fixed_pal.as_deref(),
+            req.dither,
+            false,
+            use_cs,
+            Some(use_dm),
+            1.0,
+            Some("none"),
+            &s.outline_color,
+            false,
+            "box",
+            1,
+            "none",
+        );
+        let raw_seam = pipeline::seam_score(&art);
+        let tile = pipeline::make_seamless(&art, mode, req.band, Some(&meta.palette));
+        let seam = pipeline::seam_score(&tile);
+
+        let aid = new_id();
+        let files = vec![
+            ("source.png", pipeline::encode(&raw)?),
+            ("tile.png", pipeline::encode(&tile)?),
+            ("preview.png", pipeline::encode(&pipeline::tile_preview(&tile, 3, 4, &req.preview_layout))?),
+        ];
+        self.store(
+            &cfg,
+            &aid,
+            "tile",
+            &req.prompt,
+            files,
+            json!({
+                "prompt": p, "size": size, "colors": colors, "era": req.era,
+                "palette": meta.palette, "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "seed": req.seed, "width": tile.width(), "height": tile.height(),
+                "mode": mode, "band": req.band, "preview_layout": req.preview_layout,
+                "seam": seam, "seam_raw": raw_seam,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
+    pub async fn edit_sprite(&self, req: EditReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let src = pipeline::decode(&req.image_bytes)?;
+        let w = req.size.unwrap_or(src.width()).clamp(8, 256);
+        let h = ((src.height() as f32 * (w as f32 / src.width().max(1) as f32)).round() as u32).max(1);
+        let colors = req.colors.clamp(2, 64);
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req.dither_method.as_deref().unwrap_or("none");
+        let use_tol = req.key_tolerance.unwrap_or(s.key_tolerance);
+
+        let mut fixed = get_palette(&data_dir, req.palette.as_deref());
+        if fixed.is_none() && req.keep_palette {
+            let px = pipeline::opaque_pixels(&src);
+            if !px.is_empty() {
+                let pal = pipeline::kmeans_palette(&px, colors.min(px.len()).max(2), 18, 7, use_cs);
+                fixed = Some(pal.into_iter().map(pipeline::rgb_to_hex).collect());
+            }
+        }
+
+        let p = prompt::build_edit_prompt(&req.instruction, colors as u32, w, &req.era, "");
+        let mask_img = match &req.mask_bytes {
+            Some(mb) => Some(pipeline::decode(mb)?),
+            None => None,
+        };
+        let seed = random_seed(req.seed);
+        let eff_steps = req.steps.unwrap_or_else(|| {
+            ((s.steps as f32) / req.strength.max(0.45)).round().clamp(s.steps as f32, 16.0) as u32
+        });
+
+        let raw = if cfg.comfy.mode == ConnectionMode::Mock {
+            mock::generate_from_image(&p, &src, req.strength, Some(seed), 1024, mask_img.as_ref())
+        } else {
+            let _g = self.gpu_lock.lock().await;
+            let gen_sz = 1024u32;
+            let r = (gen_sz as f32 / src.width().max(1) as f32).min(gen_sz as f32 / src.height().max(1) as f32);
+            let nw = ((src.width() as f32 * r).round() as u32).max(1);
+            let nh = ((src.height() as f32 * r).round() as u32).max(1);
+            let small = imageops::resize(&src, nw, nh, if r > 1.0 { FilterType::Nearest } else { FilterType::Triangle });
+            let mut canvas = RgbaImage::from_pixel(gen_sz, gen_sz, Rgba([255, 255, 255, 255]));
+            imageops::overlay(&mut canvas, &small, ((gen_sz - nw) / 2) as i64, ((gen_sz - nh) / 2) as i64);
+            let init_name = self.comfy.upload_image(pipeline::encode(&canvas)?, None).await?;
+            let mask_name = if let Some(mk) = &mask_img {
+                let m_res = imageops::resize(mk, nw, nh, FilterType::Nearest);
+                let mut plate = RgbaImage::from_pixel(gen_sz, gen_sz, Rgba([0, 0, 0, 255]));
+                imageops::overlay(&mut plate, &m_res, ((gen_sz - nw) / 2) as i64, ((gen_sz - nh) / 2) as i64);
+                let m_fname = format!("polypix_mask_{}.png", &Uuid::new_v4().simple().to_string()[..10]);
+                Some(self.comfy.upload_image(pipeline::encode(&plate)?, Some(&m_fname)).await?)
+            } else {
+                None
+            };
+            let wf = build_image_workflow(
+                &cfg,
+                &WorkflowParams {
+                    prompt: p.clone(),
+                    width: gen_sz,
+                    height: gen_sz,
+                    seed,
+                    steps: Some(eff_steps),
+                    cfg: req.cfg,
+                    batch: 1,
+                    init_image: Some(init_name),
+                    mask_image: mask_name,
+                    denoise: req.strength.clamp(0.15, 0.95) as f64,
+                    unet: None,
+                    clip: None,
+                    vae: None,
+                    lora: None,
+                    lora_strength: req.lora_strength,
+                    sampler: None,
+                    scheduler: None,
+                    shift: None,
+                    negative_prompt: req.negative_prompt.clone(),
+                },
+            );
+            let imgs = self.comfy.run_workflow_ws(wf, "10", 420).await?;
+            pipeline::decode(&imgs[0])?
+        };
+
+        let work = pipeline::trim(&pipeline::chroma_key(&raw, None, use_tol, s.erode_px, "smart"), 0);
+        let (mut art, meta) = pipeline::to_pixel_art(
+            &work,
+            Some(w),
+            None,
+            colors,
+            fixed.as_deref(),
+            false,
+            req.outline,
+            "auto",
+            use_cs,
+            Some(use_dm),
+            1.0,
+            req.outline_mode.as_deref(),
+            req.outline_color.as_deref().unwrap_or(&s.outline_color),
+            false,
+            1,
+            1,
+            "none",
+        );
+        art = pipeline::fit_canvas(&art, w, h, "bottom_center");
+        if mask_img.is_some() {
+            art = pipeline::apply_mask(&pipeline::fit_canvas(&src, w, h, "bottom_center"), &art, mask_img.as_ref());
+        }
+
+        let aid = new_id();
+        let mut files = vec![
+            ("source.png", pipeline::encode(&raw)?),
+            ("sprite.png", pipeline::encode(&art)?),
+            ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, 8))?),
+            ("before.png", req.image_bytes),
+        ];
+        if let Some(mk) = &mask_img {
+            files.push(("mask.png", pipeline::encode(&pipeline::fit_canvas(mk, w, h, "bottom_center"))?));
+        }
+        self.store(
+            &cfg,
+            &aid,
+            "edit",
+            &req.instruction,
+            files,
+            json!({
+                "prompt": p, "instruction": req.instruction, "strength": req.strength,
+                "size": w, "colors": colors, "palette": meta.palette,
+                "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "seed": req.seed, "grid": meta.grid,
+                "width": art.width(), "height": art.height(), "masked": mask_img.is_some(),
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
+    pub async fn animate(&self, req: AnimateReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let frames = req.frames.clamp(2, 12);
+        let size = req.size.clamp(8, 128);
+        let colors = req.colors.clamp(2, 64);
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req.dither_method.as_deref().unwrap_or("none");
+        let p = prompt::build_sheet_prompt(
+            &req.prompt,
+            &req.motion,
+            frames,
+            &req.style,
+            &req.view,
+            colors as u32,
+            size,
+            &req.era,
+            &req.shading,
+            &req.facing,
+            "",
+        );
+        let cw = ((frames * 256).clamp(1536, 2048) / 16) * 16;
+        let seed = random_seed(req.seed);
+
+        let raw = if cfg.comfy.mode == ConnectionMode::Mock {
+            mock::generate_sheet(&p, frames, cw, 768, Some(seed))
+        } else {
+            let raws = self
+                .run_image_gen(
+                    &cfg,
+                    WorkflowParams {
+                        prompt: p.clone(),
+                        width: cw,
+                        height: 768,
+                        seed,
+                        steps: req.steps,
+                        cfg: req.cfg,
+                        batch: 1,
+                        init_image: None,
+                        mask_image: None,
+                        denoise: 1.0,
+                        unet: None,
+                        clip: None,
+                        vae: None,
+                        lora: None,
+                        lora_strength: req.lora_strength,
+                        sampler: None,
+                        scheduler: None,
+                        shift: None,
+                        negative_prompt: req.negative_prompt.clone(),
+                    },
+                )
+                .await?;
+            raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No sheet generated"))?
+        };
+
+        let work = pipeline::chroma_key(&raw, None, s.key_tolerance, s.erode_px, "smart");
+        let mut pieces = pipeline::frames_from_sheet(&work, frames as usize);
+        let cleaned: Vec<RgbaImage> = pieces
+            .iter()
+            .map(|x| pipeline::trim(&pipeline::drop_islands(&pipeline::keep_main(x, 0.15), 0.004), 0))
+            .filter(|x| x.width() > 2 && x.height() > 2)
+            .collect();
+        if cleaned.len() >= 2 {
+            pieces = cleaned;
+        }
+        pieces = pipeline::align_frames(&pieces, 2);
+
+        let margin = if size >= 24 { 2 } else { 0 };
+        let inner = (size.saturating_sub(2 * margin)).max(8);
+        let mw = pieces.iter().map(|f| f.width()).max().unwrap_or(1).max(1);
+        let mh = pieces.iter().map(|f| f.height()).max().unwrap_or(1).max(1);
+        let r = (inner as f32 / mw as f32).min(inner as f32 / mh as f32);
+        let resized: Vec<RgbaImage> = pieces
+            .into_iter()
+            .map(|f| {
+                let nw = ((f.width() as f32 * r).round() as u32).max(1);
+                let nh = ((f.height() as f32 * r).round() as u32).max(1);
+                let mut sm = imageops::resize(&f, nw, nh, if r >= 1.0 { FilterType::Nearest } else { FilterType::Triangle });
+                for px in sm.pixels_mut() {
+                    px[3] = if px[3] > 127 { 255 } else { 0 };
+                }
+                pipeline::majority_filter(&sm, 1)
+            })
+            .collect();
+
+        let sheet = pipeline::strip(&resized, 0);
+        let fixed = get_palette(&data_dir, req.palette.as_deref()).unwrap_or_else(|| {
+            let px = pipeline::opaque_pixels(&sheet);
+            let k = colors.min(px.len()).max(4);
+            pipeline::kmeans_palette(&px, k, 18, 7, use_cs)
+                .into_iter()
+                .map(pipeline::rgb_to_hex)
+                .collect()
+        });
+
+        let omode = req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" });
+        let out_frames_raw: Vec<RgbaImage> = resized
+            .iter()
+            .map(|f| {
+                let (mut q, _) = pipeline::quantize(f, colors, Some(&fixed), use_cs, use_dm, 1.0);
+                q = pipeline::despeckle(&q, 1);
+                if omode != "none" {
+                    q = pipeline::add_outline(&q, req.outline_color.as_deref().unwrap_or(&s.outline_color), omode, false);
+                }
+                q
+            })
+            .collect();
+        let mut out_frames = pipeline::fit_canvas_common(&out_frames_raw, inner, inner, "bottom_center");
+        if margin > 0 {
+            out_frames = out_frames
+                .into_iter()
+                .map(|f| {
+                    let mut c = RgbaImage::new(size, size);
+                    imageops::overlay(&mut c, &f, margin as i64, margin as i64);
+                    c
+                })
+                .collect();
+        }
+
+        let sheet_img = pipeline::strip(&out_frames, 0);
+        let gif = pipeline::make_gif(&out_frames, req.fps, (128 / size).max(1))?;
+
+        let aid = new_id();
+        let mut owned_names = Vec::new();
+        let mut files = vec![
+            ("source.png".to_string(), pipeline::encode(&raw)?),
+            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+            ("anim.gif".to_string(), gif),
+        ];
+        for (i, f) in out_frames.iter().enumerate() {
+            let fnm = format!("frame_{i:02}.png");
+            owned_names.push(fnm.clone());
+            files.push((fnm, pipeline::encode(f)?));
+        }
+
+        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        self.store(
+            &cfg,
+            &aid,
+            "animation",
+            &req.prompt,
+            file_refs,
+            json!({
+                "prompt": p, "motion": req.motion, "style": req.style, "view": req.view, "era": req.era,
+                "frames": out_frames.len(), "fps": req.fps, "size": size, "colors": colors,
+                "palette": fixed, "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "seed": req.seed, "width": sheet_img.width(), "height": sheet_img.height(),
+                "frame_files": owned_names,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
+    pub async fn animate_video(&self, req: VideoReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let frames = req.frames.clamp(2, 24);
+        let fps = req.fps.clamp(4, 24);
+        let size = req.size.clamp(16, 128);
+        let colors = req.colors.clamp(2, 64);
+        let video_size = req.video_size.clamp(256, 768);
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req.dither_method.as_deref().unwrap_or("none");
+
+        let init = match &req.init_bytes {
+            Some(b) => Some(pipeline::decode(b)?),
+            None => None,
+        };
+        let length = 17u32;
+        let p = prompt::build_video_prompt(&req.prompt, &req.motion, colors as u32, &req.era, "");
+        let seed = random_seed(req.seed);
+
+        let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
+            mock::generate_video(&p, video_size, video_size, length, Some(seed), init.as_ref())
+        } else {
+            let _g = self.gpu_lock.lock().await;
+            let init_name = if let Some(im) = &init {
+                Some(self.comfy.upload_image(pipeline::encode(im)?, None).await?)
+            } else {
+                None
+            };
+            let wf = build_wan_workflow(&cfg, &p, video_size, video_size, length, seed, init_name.as_deref());
+            let bytes = self.comfy.run_workflow_ws(wf, "10", 2400).await?;
+            let mut v = Vec::with_capacity(bytes.len());
+            for b in bytes {
+                v.push(pipeline::decode(&b)?);
+            }
+            v
+        };
+
+        let picked: Vec<RgbaImage> = (0..frames)
+            .map(|i| {
+                let idx = (i as usize * raw_frames.len()) / frames as usize;
+                raw_frames[idx.min(raw_frames.len().saturating_sub(1))].clone()
+            })
+            .collect();
+        let pieces: Vec<RgbaImage> = picked
+            .iter()
+            .map(|f| pipeline::trim(&pipeline::chroma_key(f, None, s.key_tolerance, s.erode_px, "smart"), 0))
+            .collect();
+
+        let sheet = pipeline::strip(&pieces, 0);
+        let fixed = get_palette(&data_dir, req.palette.as_deref()).unwrap_or_else(|| {
+            let px = pipeline::opaque_pixels(&sheet);
+            let k = colors.min(px.len()).max(4);
+            pipeline::kmeans_palette(&px, k, 18, 7, use_cs)
+                .into_iter()
+                .map(pipeline::rgb_to_hex)
+                .collect()
+        });
+        let omode = req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" });
+        let out_raw: Vec<RgbaImage> = pieces
+            .iter()
+            .map(|f| {
+                let (mut q, _) = pipeline::quantize(f, colors, Some(&fixed), use_cs, use_dm, 1.0);
+                q = pipeline::despeckle(&q, 1);
+                q = pipeline::fill_holes(&q, 0.012);
+                if omode != "none" {
+                    q = pipeline::add_outline(&q, req.outline_color.as_deref().unwrap_or(&s.outline_color), omode, false);
+                }
+                q
+            })
+            .collect();
+        let out_frames = pipeline::fit_canvas_common(&out_raw, size, size, "bottom_center");
+        let sheet_img = pipeline::strip(&out_frames, 0);
+        let gif = pipeline::make_gif(&out_frames, fps, (128 / size).max(1))?;
+
+        let aid = new_id();
+        let mut owned_names = Vec::new();
+        let mut files = vec![
+            ("source.png".to_string(), pipeline::encode(&raw_frames[0])?),
+            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+            ("anim.gif".to_string(), gif),
+        ];
+        for (i, f) in out_frames.iter().enumerate() {
+            let fnm = format!("frame_{i:02}.png");
+            owned_names.push(fnm.clone());
+            files.push((fnm, pipeline::encode(f)?));
+        }
+        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        self.store(
+            &cfg,
+            &aid,
+            "animation",
+            &req.prompt,
+            file_refs,
+            json!({
+                "prompt": p, "motion_prompt": req.motion, "frames": out_frames.len(), "fps": fps,
+                "size": size, "colors": colors, "palette": fixed,
+                "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "width": sheet_img.width(), "height": sheet_img.height(),
+                "model": "wan2.2-ti2v-5b", "frame_files": owned_names,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
+    pub async fn pixelate(&self, req: PixelateReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let mut img = pipeline::decode(&req.image_bytes)?;
+        if req.remove_bg {
+            let key = req.background.as_deref().map(pipeline::hex_to_rgb);
+            img = pipeline::chroma_key(
+                &img,
+                key,
+                req.key_tolerance.unwrap_or(s.key_tolerance),
+                req.erode_px.unwrap_or(s.erode_px),
+                &req.key_mode,
+            );
+            img = pipeline::trim(&img, 0);
+        }
+        let fixed = get_palette(&data_dir, req.palette.as_deref());
+        let (art, meta) = pipeline::pixelate(
+            &img,
+            req.width,
+            req.height,
+            req.colors,
+            fixed.as_deref(),
+            req.dither,
+            req.outline,
+            req.color_space.as_deref().unwrap_or(&s.color_space),
+            req.dither_method.as_deref(),
+            req.dither_strength,
+            req.outline_mode.as_deref(),
+            req.outline_color.as_deref().unwrap_or(&s.outline_color),
+            req.outline_corners,
+            &req.snap_mode,
+            req.despeckle_strength,
+            &req.symmetry,
+        );
+
+        let aid = new_id();
+        let files = vec![
+            ("sprite.png", pipeline::encode(&art)?),
+            ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, 8))?),
+            ("source.png", req.image_bytes),
+        ];
+        self.store(
+            &cfg,
+            &aid,
+            "pixelate",
+            "",
+            files,
+            json!({
+                "width": art.width(), "height": art.height(), "palette": meta.palette,
+                "palette_name": req.palette.as_deref().unwrap_or("auto"), "colors": req.colors,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
+    pub async fn repalette(
+        &self,
+        image_bytes: &[u8],
+        palette: Option<&str>,
+        colors: usize,
+        color_space: Option<&str>,
+        dither_method: Option<&str>,
+        dither_strength: f32,
+    ) -> Result<(Vec<u8>, Vec<String>)> {
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+        let img = pipeline::decode(image_bytes)?;
+        let fixed = get_palette(&data_dir, palette);
+        let (out, pal) = pipeline::quantize(
+            &img,
+            colors,
+            fixed.as_deref(),
+            color_space.unwrap_or(&s.color_space),
+            dither_method.unwrap_or("none"),
+            dither_strength,
+        );
+        Ok((pipeline::encode(&out)?, pal))
+    }
+
+    pub async fn export_animation(&self, req: ExportReq) -> Result<Value> {
+        let cfg = self.config.read().await.clone();
+        if req.frames.is_empty() {
+            bail!("no frames");
+        }
+        let mut imgs = Vec::with_capacity(req.frames.len());
+        for f in &req.frames {
+            imgs.push(pipeline::decode(f)?);
+        }
+        let w = imgs.iter().map(|i| i.width()).max().unwrap_or(1);
+        let h = imgs.iter().map(|i| i.height()).max().unwrap_or(1);
+        let imgs: Vec<RgbaImage> = imgs
+            .into_iter()
+            .map(|i| pipeline::fit_canvas(&i, w, h, "bottom_center"))
+            .collect();
+
+        let mut seq = imgs.clone();
+        if req.ping_pong && seq.len() > 2 {
+            let mut rev: Vec<RgbaImage> = seq[1..seq.len() - 1].iter().cloned().rev().collect();
+            seq.append(&mut rev);
+        }
+        let scale = req.scale.max(1);
+        let scaled: Vec<RgbaImage> = if scale > 1 {
+            imgs.iter()
+                .map(|i| imageops::resize(i, i.width() * scale, i.height() * scale, FilterType::Nearest))
+                .collect()
+        } else {
+            imgs.clone()
+        };
+        let (sheet, rects) = exporters::pack_sheet(&scaled, req.columns, req.padding, req.spacing, req.power_of_two)?;
+        let name = if req.name.trim().is_empty() { "sprite" } else { req.name.trim() };
+        let atlas = exporters::atlas_json(name, sheet.dimensions(), &rects, req.fps, &req.atlas_format);
+        let gif = pipeline::make_gif(&seq, req.fps, scale)?;
+        let ase = exporters::make_aseprite(&imgs, req.fps, req.palette.as_deref(), "Layer 1")?;
+
+        let aid = new_id();
+        let mut owned_names = Vec::new();
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("anim.gif".into(), gif.clone()),
+            ("sheet.png".into(), pipeline::encode(&sheet)?),
+            ("atlas.json".into(), serde_json::to_vec_pretty(&atlas)?),
+        ];
+        for (i, f) in imgs.iter().enumerate() {
+            let fnm = format!("frame_{i:02}.png");
+            owned_names.push(fnm.clone());
+            files.push((fnm, pipeline::encode(f)?));
+        }
+        let fmt = req.format.as_str();
+        let mut has_webp = false;
+        let mut has_apng = false;
+        let mut has_ase = false;
+        let mut has_zip = false;
+        if fmt == "webp" || fmt == "all" {
+            files.push(("anim.webp".into(), exporters::make_webp(&imgs, req.fps, scale, true, req.ping_pong)?));
+            has_webp = true;
+        }
+        if fmt == "apng" || fmt == "all" {
+            files.push(("anim.apng".into(), exporters::make_apng(&imgs, req.fps, scale, true, req.ping_pong)?));
+            has_apng = true;
+        }
+        if matches!(fmt, "ase" | "zip" | "all") {
+            files.push((format!("{name}.ase"), ase.clone()));
+            has_ase = true;
+        }
+        if fmt == "zip" || fmt == "all" {
+            let zb = exporters::make_zip_bundle(
+                name,
+                &imgs,
+                &sheet,
+                &atlas,
+                req.palette.as_deref(),
+                Some(&gif),
+                Some(&ase),
+            )?;
+            files.push(("bundle.zip".into(), zb));
+            has_zip = true;
+        }
+
+        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let mut rec = self.store(
+            &cfg,
+            &aid,
+            "export",
+            name,
+            file_refs,
+            json!({
+                "fps": req.fps, "frames": imgs.len(), "width": w, "height": h, "scale": scale,
+                "format": fmt, "atlas": atlas, "frame_files": owned_names,
+            }),
+        )?;
+        if let Some(m) = rec.as_object_mut() {
+            if has_webp {
+                m.insert("webp_url".into(), json!(format!("/files/{aid}/anim.webp")));
+            }
+            if has_apng {
+                m.insert("apng_url".into(), json!(format!("/files/{aid}/anim.apng")));
+            }
+            if has_ase {
+                m.insert("ase_url".into(), json!(format!("/files/{aid}/{name}.ase")));
+            }
+            if has_zip {
+                m.insert("zip_url".into(), json!(format!("/files/{aid}/bundle.zip")));
+            }
+            m.insert("atlas_url".into(), json!(format!("/files/{aid}/atlas.json")));
+        }
+        Ok(rec)
+    }
+
+    fn store(
+        &self,
+        cfg: &AppConfig,
+        aid: &str,
+        kind: &str,
+        title: &str,
+        files: Vec<(&str, Vec<u8>)>,
+        meta: Value,
+    ) -> Result<Value> {
+        let dir = cfg.assets_dir_path().join(aid);
+        std::fs::create_dir_all(&dir)?;
+        for (name, bytes) in files {
+            std::fs::write(dir.join(name), bytes)?;
+        }
+        let mut m = meta.as_object().cloned().unwrap_or_default();
+        m.insert("id".into(), json!(aid));
+        m.insert("kind".into(), json!(kind));
+        m.insert("title".into(), json!(title));
+        m.insert("created".into(), json!(chrono::Utc::now().timestamp_millis() as f64 / 1000.0));
+        m.insert("provider".into(), json!(cfg.comfy.mode.as_str()));
+        let full = Value::Object(m);
+        std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(&full)?)?;
+        Ok(to_public(&cfg.assets_dir_path(), full))
+    }
+
+    pub async fn list_assets(&self, limit: usize, kind: Option<&str>) -> Vec<Value> {
+        let assets_dir = {
+            let cfg = self.config.read().await;
+            cfg.assets_dir_path()
+        };
+        let Ok(entries) = std::fs::read_dir(&assets_dir) else {
+            return vec![];
+        };
+        let mut items = Vec::new();
+        for entry in entries.flatten() {
+            let meta_path = entry.path().join("meta.json");
+            if !meta_path.is_file() {
+                continue;
+            }
+            if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(k) = kind.filter(|x| !x.is_empty()) {
+                        if v.get("kind").and_then(|x| x.as_str()) != Some(k) {
+                            continue;
+                        }
+                    }
+                    items.push(to_public(&assets_dir, v));
+                }
+            }
+        }
+        items.sort_by(|a, b| {
+            let ta = a.get("created").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let tb = b.get("created").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        items.truncate(limit);
+        items
+    }
+
+    pub async fn get_asset(&self, aid: &str) -> Option<Value> {
+        if aid.contains("..") || aid.contains('/') || aid.contains('\\') {
+            return None;
+        }
+        let assets_dir = {
+            let cfg = self.config.read().await;
+            cfg.assets_dir_path()
+        };
+        let meta_path = assets_dir.join(aid).join("meta.json");
+        let raw = std::fs::read_to_string(meta_path).ok()?;
+        let v = serde_json::from_str::<Value>(&raw).ok()?;
+        Some(to_public(&assets_dir, v))
+    }
+
+    pub async fn delete_asset(&self, aid: &str) -> bool {
+        if aid.contains("..") || aid.contains('/') || aid.contains('\\') || aid.is_empty() {
+            return false;
+        }
+        let assets_dir = {
+            let cfg = self.config.read().await;
+            cfg.assets_dir_path()
+        };
+        let dir = assets_dir.join(aid);
+        if !dir.is_dir() {
+            return false;
+        }
+        std::fs::remove_dir_all(dir).is_ok()
+    }
+}
+
+pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
+    let aid = meta.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let dir = assets_dir.join(&aid);
+    let mut files: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            if let Some(n) = e.file_name().to_str() {
+                files.push(n.to_string());
+            }
+        }
+    }
+    files.sort();
+
+    let has = |name: &str| files.iter().any(|f| f == name);
+    let frame_files: Vec<String> = meta
+        .get("frame_files")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+
+    let primary = if has("sprite.png") {
+        format!("/files/{aid}/sprite.png")
+    } else if has("tile.png") {
+        format!("/files/{aid}/tile.png")
+    } else if has("sheet.png") {
+        format!("/files/{aid}/sheet.png")
+    } else if let Some(first) = frame_files.first() {
+        format!("/files/{aid}/{first}")
+    } else {
+        String::new()
+    };
+
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("files".into(), json!(files));
+        obj.insert("url".into(), json!(primary));
+        let preview = if has("preview.png") {
+            format!("/files/{aid}/preview.png")
+        } else {
+            primary.clone()
+        };
+        obj.insert("preview_url".into(), json!(preview));
+        if has("anim.gif") {
+            obj.insert("gif_url".into(), json!(format!("/files/{aid}/anim.gif")));
+        }
+        if has("sheet.png") {
+            obj.insert("sheet_url".into(), json!(format!("/files/{aid}/sheet.png")));
+        }
+        if has("source.png") {
+            obj.insert("source_url".into(), json!(format!("/files/{aid}/source.png")));
+        }
+        let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}")).collect();
+        obj.insert("frame_urls".into(), json!(frame_urls));
+    }
+    meta
+}

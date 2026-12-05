@@ -1,0 +1,471 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionMode {
+    External,
+    Managed,
+    Mock,
+}
+
+impl Default for ConnectionMode {
+    fn default() -> Self {
+        Self::External
+    }
+}
+
+impl ConnectionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::External => "external",
+            Self::Managed => "managed",
+            Self::Mock => "mock",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "external" | "local" => Some(Self::External),
+            "managed" => Some(Self::Managed),
+            "mock" => Some(Self::Mock),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComfyConfig {
+    pub mode: ConnectionMode,
+    pub url: String,
+    pub comfy_dir: String,
+    pub python_path: String,
+    pub extra_args: Vec<String>,
+    pub auto_start: bool,
+    pub boot_timeout_secs: u64,
+    pub configured: bool,
+}
+
+impl Default for ComfyConfig {
+    fn default() -> Self {
+        Self {
+            mode: ConnectionMode::External,
+            url: "http://127.0.0.1:8188".to_string(),
+            comfy_dir: String::new(),
+            python_path: String::new(),
+            extra_args: vec!["--disable-auto-launch".to_string()],
+            auto_start: true,
+            boot_timeout_secs: 180,
+            configured: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PipelineSettings {
+    pub unet: String,
+    pub clip: String,
+    pub vae: String,
+    pub lora: String,
+    pub lora_strength: f64,
+    pub steps: u32,
+    pub cfg: f64,
+    pub sampler: String,
+    pub scheduler: String,
+    pub shift: f64,
+    pub negative_prompt: String,
+    pub wan_unet: String,
+    pub wan_clip: String,
+    pub wan_vae: String,
+    pub wan_shift: f64,
+    pub video_steps: u32,
+    pub video_cfg: f64,
+    pub video_sampler: String,
+    pub video_scheduler: String,
+    pub video_negative_prompt: String,
+    pub color_space: String,
+    pub key_tolerance: u32,
+    pub erode_px: u32,
+    pub dither_method: String,
+    pub outline_mode: String,
+    pub outline_color: String,
+}
+
+impl Default for PipelineSettings {
+    fn default() -> Self {
+        Self {
+            unet: "z_image_turbo_fp8_e4m3fn.safetensors".to_string(),
+            clip: "qwen_3_4b_fp8_mixed.safetensors".to_string(),
+            vae: "ae.safetensors".to_string(),
+            lora: "pixel_art_style_z_image_turbo.safetensors".to_string(),
+            lora_strength: 0.9,
+            steps: 9,
+            cfg: 1.0,
+            sampler: "res_multistep".to_string(),
+            scheduler: "simple".to_string(),
+            shift: 3.0,
+            negative_prompt: String::new(),
+            wan_unet: "wan2.2_ti2v_5B_fp8.safetensors".to_string(),
+            wan_clip: "umt5_xxl_fp8_e4m3fn_scaled.safetensors".to_string(),
+            wan_vae: "wan2.2_vae.safetensors".to_string(),
+            wan_shift: 8.0,
+            video_steps: 20,
+            video_cfg: 5.0,
+            video_sampler: "uni_pc".to_string(),
+            video_scheduler: "simple".to_string(),
+            video_negative_prompt: "blurry, photographic, realistic, static, frozen, watermark".to_string(),
+            color_space: "oklab".to_string(),
+            key_tolerance: 36,
+            erode_px: 1,
+            dither_method: "none".to_string(),
+            outline_mode: "dark".to_string(),
+            outline_color: "#14121f".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub host: String,
+    pub port: u16,
+    pub data_dir: Option<String>,
+    pub comfy: ComfyConfig,
+    pub pipeline: PipelineSettings,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 8000,
+            data_dir: None,
+            comfy: ComfyConfig::default(),
+            pipeline: PipelineSettings::default(),
+        }
+    }
+}
+
+/// Read `POLYPIX_<suffix>` first, falling back to legacy `PIXART_<suffix>`.
+pub fn env_var(suffix: &str) -> Option<String> {
+    for prefix in ["POLYPIX_", "PIXART_"] {
+        if let Ok(v) = std::env::var(format!("{prefix}{suffix}")) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_config_path() -> PathBuf {
+    if let Some(p) = env_var("CONFIG") {
+        return PathBuf::from(p);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let adjacent = dir.join("polypix64.json");
+            if adjacent.exists() {
+                return adjacent;
+            }
+        }
+    }
+    if let Some(base) = dirs::config_dir() {
+        return base.join("polypix64").join("polypix64.json");
+    }
+    PathBuf::from("polypix64.json")
+}
+
+impl AppConfig {
+    pub fn load_or_default(cfg_path: &Path) -> Self {
+        let mut cfg = if cfg_path.exists() {
+            match std::fs::read_to_string(cfg_path) {
+                Ok(raw) => serde_json::from_str::<AppConfig>(&raw).unwrap_or_default(),
+                Err(_) => AppConfig::default(),
+            }
+        } else {
+            AppConfig::default()
+        };
+        cfg.apply_env_overrides();
+        cfg
+    }
+
+    pub fn apply_env_overrides(&mut self) {
+        if let Some(p) = env_var("PROVIDER") {
+            if let Some(mode) = ConnectionMode::from_str_lossy(&p) {
+                self.comfy.mode = mode;
+            }
+        }
+        if let Some(u) = env_var("COMFY_URL") {
+            self.comfy.url = u.trim_end_matches('/').to_string();
+        }
+        if let Some(h) = env_var("HOST") {
+            self.host = h;
+        }
+        if let Some(p) = env_var("PORT").and_then(|s| s.parse::<u16>().ok()) {
+            self.port = p;
+        }
+        if let Some(d) = env_var("DATA") {
+            self.data_dir = Some(d);
+        }
+    }
+
+    pub fn data_dir_path(&self) -> PathBuf {
+        if let Some(d) = &self.data_dir {
+            if !d.trim().is_empty() {
+                return PathBuf::from(d);
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let local_data = cwd.join("data");
+            if local_data.exists() {
+                return local_data;
+            }
+        }
+        if let Some(base) = dirs::data_local_dir() {
+            return base.join("polypix64").join("data");
+        }
+        PathBuf::from("data")
+    }
+
+    pub fn assets_dir_path(&self) -> PathBuf {
+        self.data_dir_path().join("assets")
+    }
+
+    pub fn projects_dir_path(&self) -> PathBuf {
+        self.data_dir_path().join("projects")
+    }
+
+    pub fn save_to(&self, cfg_path: &Path) -> Result<()> {
+        if let Some(parent) = cfg_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        let tmp = cfg_path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, cfg_path)?;
+        Ok(())
+    }
+
+    pub fn to_api_settings_json(&self, cfg_path: &Path) -> Value {
+        let mut obj = serde_json::to_value(&self.pipeline).unwrap_or_else(|_| json!({}));
+        if let Some(map) = obj.as_object_mut() {
+            map.insert("comfy".into(), serde_json::to_value(&self.comfy).unwrap_or_else(|_| json!({})));
+            map.insert("configured".into(), json!(self.comfy.configured));
+            map.insert("config_path".into(), json!(cfg_path.display().to_string()));
+            map.insert("provider".into(), json!(self.comfy.mode.as_str()));
+        }
+        obj
+    }
+
+    pub fn apply_patch(&mut self, patch: &Value, cfg_path: &Path) -> Result<()> {
+        let Some(map) = patch.as_object() else {
+            return Ok(());
+        };
+
+        // Nested `comfy` object
+        if let Some(comfy_obj) = map.get("comfy").and_then(|v| v.as_object()) {
+            self.apply_comfy_map(comfy_obj);
+        }
+        // Top-level comfy shortcuts
+        self.apply_comfy_map(map);
+
+        // Flat pipeline fields
+        if let Some(v) = map.get("unet").and_then(|v| v.as_str()) {
+            self.pipeline.unet = v.to_string();
+        }
+        if let Some(v) = map.get("clip").and_then(|v| v.as_str()) {
+            self.pipeline.clip = v.to_string();
+        }
+        if let Some(v) = map.get("vae").and_then(|v| v.as_str()) {
+            self.pipeline.vae = v.to_string();
+        }
+        if let Some(v) = map.get("lora").and_then(|v| v.as_str()) {
+            self.pipeline.lora = v.to_string();
+        }
+        if let Some(v) = map.get("lora_strength").and_then(|v| v.as_f64()) {
+            self.pipeline.lora_strength = v.clamp(-2.0, 2.0);
+        }
+        if let Some(v) = map.get("steps").and_then(|v| v.as_u64()) {
+            self.pipeline.steps = (v as u32).clamp(1, 60);
+        }
+        if let Some(v) = map.get("cfg").and_then(|v| v.as_f64()) {
+            self.pipeline.cfg = v.clamp(0.5, 20.0);
+        }
+        if let Some(v) = map.get("sampler").and_then(|v| v.as_str()) {
+            self.pipeline.sampler = v.to_string();
+        }
+        if let Some(v) = map.get("scheduler").and_then(|v| v.as_str()) {
+            self.pipeline.scheduler = v.to_string();
+        }
+        if let Some(v) = map.get("shift").and_then(|v| v.as_f64()) {
+            self.pipeline.shift = v.clamp(0.5, 15.0);
+        }
+        if let Some(v) = map.get("negative_prompt").and_then(|v| v.as_str()) {
+            self.pipeline.negative_prompt = v.to_string();
+        }
+        if let Some(v) = map.get("wan_unet").and_then(|v| v.as_str()) {
+            self.pipeline.wan_unet = v.to_string();
+        }
+        if let Some(v) = map.get("wan_clip").and_then(|v| v.as_str()) {
+            self.pipeline.wan_clip = v.to_string();
+        }
+        if let Some(v) = map.get("wan_vae").and_then(|v| v.as_str()) {
+            self.pipeline.wan_vae = v.to_string();
+        }
+        if let Some(v) = map.get("wan_shift").and_then(|v| v.as_f64()) {
+            self.pipeline.wan_shift = v.clamp(0.5, 15.0);
+        }
+        if let Some(v) = map.get("video_steps").and_then(|v| v.as_u64()) {
+            self.pipeline.video_steps = (v as u32).clamp(1, 60);
+        }
+        if let Some(v) = map.get("video_cfg").and_then(|v| v.as_f64()) {
+            self.pipeline.video_cfg = v.clamp(0.5, 20.0);
+        }
+        if let Some(v) = map.get("video_sampler").and_then(|v| v.as_str()) {
+            self.pipeline.video_sampler = v.to_string();
+        }
+        if let Some(v) = map.get("video_scheduler").and_then(|v| v.as_str()) {
+            self.pipeline.video_scheduler = v.to_string();
+        }
+        if let Some(v) = map.get("video_negative_prompt").and_then(|v| v.as_str()) {
+            self.pipeline.video_negative_prompt = v.to_string();
+        }
+        if let Some(v) = map.get("color_space").and_then(|v| v.as_str()) {
+            if matches!(v, "oklab" | "rgb") {
+                self.pipeline.color_space = v.to_string();
+            }
+        }
+        if let Some(v) = map.get("key_tolerance").and_then(|v| v.as_u64()) {
+            self.pipeline.key_tolerance = (v as u32).clamp(0, 180);
+        }
+        if let Some(v) = map.get("erode_px").and_then(|v| v.as_u64()) {
+            self.pipeline.erode_px = (v as u32).clamp(0, 4);
+        }
+        if let Some(v) = map.get("dither_method").and_then(|v| v.as_str()) {
+            self.pipeline.dither_method = v.to_string();
+        }
+        if let Some(v) = map.get("outline_mode").and_then(|v| v.as_str()) {
+            self.pipeline.outline_mode = v.to_string();
+        }
+        if let Some(v) = map.get("outline_color").and_then(|v| v.as_str()) {
+            self.pipeline.outline_color = v.to_string();
+        }
+
+        self.save_to(cfg_path)
+    }
+
+    fn apply_comfy_map(&mut self, map: &serde_json::Map<String, Value>) {
+        if let Some(v) = map.get("mode").and_then(|v| v.as_str()) {
+            if let Some(m) = ConnectionMode::from_str_lossy(v) {
+                self.comfy.mode = m;
+            }
+        }
+        if let Some(v) = map.get("url").and_then(|v| v.as_str()) {
+            let trimmed = v.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                self.comfy.url = trimmed.to_string();
+            }
+        }
+        if let Some(v) = map.get("comfy_dir").and_then(|v| v.as_str()) {
+            self.comfy.comfy_dir = v.trim().to_string();
+        }
+        if let Some(v) = map.get("python_path").and_then(|v| v.as_str()) {
+            self.comfy.python_path = v.trim().to_string();
+        }
+        if let Some(arr) = map.get("extra_args").and_then(|v| v.as_array()) {
+            self.comfy.extra_args = arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect();
+        } else if let Some(s) = map.get("extra_args").and_then(|v| v.as_str()) {
+            self.comfy.extra_args = s.split_whitespace().map(|x| x.to_string()).collect();
+        }
+        if let Some(v) = map.get("auto_start").and_then(|v| v.as_bool()) {
+            self.comfy.auto_start = v;
+        }
+        if let Some(v) = map.get("boot_timeout_secs").and_then(|v| v.as_u64()) {
+            self.comfy.boot_timeout_secs = v.clamp(10, 1200);
+        }
+        if let Some(v) = map.get("configured").and_then(|v| v.as_bool()) {
+            self.comfy.configured = v;
+        }
+    }
+
+    pub fn reset_pipeline_defaults(&mut self, cfg_path: &Path) -> Result<()> {
+        self.pipeline = PipelineSettings::default();
+        self.save_to(cfg_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn default_config_has_no_vendor_dependency() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.comfy.mode, ConnectionMode::External);
+        assert_eq!(cfg.comfy.url, "http://127.0.0.1:8188");
+        assert!(cfg.comfy.comfy_dir.is_empty());
+        assert!(!cfg.comfy.configured);
+    }
+
+    #[test]
+    fn json_roundtrip_and_patch_clamping() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("polypix64.json");
+        let mut cfg = AppConfig::default();
+        cfg.apply_patch(
+            &json!({
+                "steps": 999,
+                "cfg": 0.01,
+                "lora_strength": 5.0,
+                "key_tolerance": 500,
+                "erode_px": 99,
+                "comfy": {
+                    "mode": "managed",
+                    "url": "http://127.0.0.1:8199/",
+                    "comfy_dir": "E:\\ComfyUI",
+                    "python_path": "E:\\ComfyUI\\venv\\Scripts\\python.exe",
+                    "extra_args": ["--lowvram", "--disable-auto-launch"],
+                    "configured": true
+                }
+            }),
+            &path,
+        )
+        .unwrap();
+
+        let reloaded = AppConfig::load_or_default(&path);
+        assert_eq!(reloaded.pipeline.steps, 60);
+        assert_eq!(reloaded.pipeline.cfg, 0.5);
+        assert_eq!(reloaded.pipeline.lora_strength, 2.0);
+        assert_eq!(reloaded.pipeline.key_tolerance, 180);
+        assert_eq!(reloaded.pipeline.erode_px, 4);
+        assert_eq!(reloaded.comfy.mode, ConnectionMode::Managed);
+        assert_eq!(reloaded.comfy.url, "http://127.0.0.1:8199");
+        assert_eq!(reloaded.comfy.comfy_dir, "E:\\ComfyUI");
+        assert!(reloaded.comfy.configured);
+    }
+
+    #[test]
+    fn polypix_and_pixart_env_fallback() {
+        std::env::remove_var("POLYPIX_TEST_KEY");
+        std::env::set_var("PIXART_TEST_KEY", "legacy");
+        assert_eq!(env_var("TEST_KEY").as_deref(), Some("legacy"));
+
+        std::env::set_var("POLYPIX_TEST_KEY", "modern");
+        assert_eq!(env_var("TEST_KEY").as_deref(), Some("modern"));
+
+        std::env::remove_var("POLYPIX_TEST_KEY");
+        std::env::remove_var("PIXART_TEST_KEY");
+    }
+}

@@ -1,0 +1,1460 @@
+// UI wiring: panels, timeline, gallery, modals, export, shortcuts.
+import { api, loadImage, fileToDataURL } from './api.js';
+import {
+  state, newProject, resizeProject, addFrame, deleteFrame, moveFrame, frame, layer,
+  pushUndo, markDirty, saveLocal, loadLocal, exportProjectJSON, importProjectJSON,
+  composite, undo as undoState, redo as redoState,
+  moveLayer, mergeLayerDown, setLayerOpacity, flipLayerH, flipLayerV, rotateLayer90,
+} from './state.js';
+import {
+  initEditor, render, fitZoom, setZoom, hooks, frameCanvas, frameDataURL, resetView,
+  setMaskMode, maskActive, clearMask, hasMask, maskDataURL, maskPixelCount,
+  setCompareImage, clearCompare,
+} from './editor.js';
+
+const $ = (id) => document.getElementById(id);
+const THEME_KEY = 'polypix64.theme.v1';
+let CONFIG = null;
+let busy = false;
+let playTimer = null;
+let playDir = 1;
+let saveTimer = null;
+let galleryKind = '';
+let galleryQuery = '';
+let lastBeforeUrl = '';
+let comparing = false;
+
+// ---------------------------------------------------------------- helpers
+function toast(msg, err = false) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(t._h);
+  t._h = setTimeout(() => { t.className = 'toast'; }, err ? 6000 : 2600);
+}
+
+function download(url, name) {
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+function downloadCanvas(canvas, name) {
+  canvas.toBlob((b) => {
+    const url = URL.createObjectURL(b);
+    download(url, name);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }, 'image/png');
+}
+
+function fillSelect(el, items, selected) {
+  if (!el || !items) return;
+  el.innerHTML = items.map((x) => `<option value="${x.id}">${x.name}</option>`).join('');
+  if (selected && [...el.options].some((o) => o.value === selected)) el.value = selected;
+}
+
+// ---------------------------------------------------------------- boot
+async function boot() {
+  const savedTheme = localStorage.getItem(THEME_KEY) || 'polypix64';
+  document.documentElement.dataset.theme = savedTheme;
+  if ($('themeSelect')) {
+    $('themeSelect').value = savedTheme;
+    $('themeSelect').onchange = (e) => {
+      document.documentElement.dataset.theme = e.target.value;
+      localStorage.setItem(THEME_KEY, e.target.value);
+    };
+  }
+  initEditor();
+  const saved = loadLocal();
+  state.project = saved || newProject(64, 64, 10);
+  state.project.current = 0;
+  state.project.layer = 0;
+
+  hooks.onChange = () => { scheduleSave(); renderPanels(); };
+  hooks.onColor = (hex) => { state.color = hex; $('colorPick').value = hex; renderSwatches(); };
+  hooks.onStatus = updateMaskHint;
+
+  wireTabs();
+  wireTopbar();
+  wireLeft();
+  wireRight();
+  wireTimeline();
+  wireExport();
+  wireModals();
+  wireKeys();
+
+  fitZoom();
+  renderPanels();
+
+  try {
+    CONFIG = await api.config();
+    fillConfigUI();
+    if (CONFIG.configured === false && CONFIG.provider !== 'mock') {
+      openWizard();
+    }
+  } catch (e) {
+    toast('API unreachable: ' + e.message, true);
+  }
+  refreshHealth();
+  loadHistory();
+  setInterval(refreshHealth, 20000);
+}
+
+function fillConfigUI() {
+  if (!CONFIG) return;
+  const styles = $('styleChips');
+  styles.innerHTML = '';
+  CONFIG.styles.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (i === 0 ? ' active' : '');
+    b.dataset.style = s.id;
+    b.textContent = s.name;
+    b.title = s.blurb;
+    b.onclick = () => [...styles.children].forEach((c) => c.classList.toggle('active', c === b));
+    styles.appendChild(b);
+  });
+
+  fillSelect($('genEra'), CONFIG.eras, '16bit');
+  fillSelect($('genView'), CONFIG.views, 'side');
+  fillSelect($('genShading'), CONFIG.shadings, 'auto');
+  fillSelect($('genLighting'), CONFIG.lightings, 'auto');
+  fillSelect($('genFacing'), CONFIG.facings, 'auto');
+  fillSelect($('genNegPreset'), CONFIG.negative_presets, 'none');
+
+  fillSelect($('animStyle'), CONFIG.styles, 'character');
+  fillSelect($('animView'), CONFIG.views, 'side');
+  fillSelect($('animEra'), CONFIG.eras, '16bit');
+  fillSelect($('tileEra'), CONFIG.eras, '16bit');
+
+  // Motion presets
+  const mp = $('motionPresets');
+  mp.innerHTML = '';
+  (CONFIG.motion_presets || []).forEach((m) => {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = m.name;
+    b.title = m.motion;
+    b.onclick = () => {
+      $('animMotion').value = m.motion;
+      if ([...$('animFrames').options].some((o) => +o.value === m.frames)) $('animFrames').value = String(m.frames);
+      if ([...$('animFps').options].some((o) => +o.value === m.fps)) $('animFps').value = String(m.fps);
+    };
+    mp.appendChild(b);
+  });
+
+  refreshPaletteSelects();
+
+  const e = CONFIG.engine || {};
+  $('genHint').textContent = `${e.model || 'engine'} · ${e.gpu || 'local'}${e.vram_total ? ` · ${e.vram_total} GB` : ''}`;
+  applySettingsToUI(CONFIG.settings || {});
+}
+
+function refreshPaletteSelects() {
+  if (!CONFIG) return;
+  const palOpts = CONFIG.palettes.map((p) => `<option value="${p.id}">${p.name}${p.colors.length ? ` (${p.colors.length})` : ''}</option>`).join('');
+  ['genPalette', 'animPalette', 'editPalette', 'tilePalette', 'pixelPalette', 'paletteSelect'].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    const prev = el.value;
+    el.innerHTML = palOpts;
+    if (prev && [...el.options].some((o) => o.value === prev)) el.value = prev;
+  });
+  if (!$('genPalette').value) $('genPalette').value = 'auto';
+  if (!$('pixelPalette').value) $('pixelPalette').value = 'pico8';
+  updateDelPalButton();
+}
+
+function updateDelPalButton() {
+  const id = $('paletteSelect')?.value;
+  const pal = CONFIG?.palettes.find((p) => p.id === id);
+  if ($('btnDelPal')) $('btnDelPal').hidden = !(pal && pal.custom);
+}
+
+function applySettingsToUI(s) {
+  if (!s) return;
+  if ($('genColorSpace') && s.color_space) $('genColorSpace').value = s.color_space;
+  if ($('genKeyTol') && s.key_tolerance != null) {
+    $('genKeyTol').value = s.key_tolerance;
+    $('genKeyTolVal').textContent = s.key_tolerance;
+  }
+  if ($('genErode') && s.erode_px != null) $('genErode').value = String(s.erode_px);
+  if ($('genOutlineColor') && s.outline_color) $('genOutlineColor').value = s.outline_color;
+}
+
+async function refreshHealth() {
+  try {
+    const h = await api.health();
+    const pill = $('enginePill');
+    pill.className = 'engine';
+    if (h.provider === 'mock') {
+      pill.classList.add('ok');
+      $('engineText').textContent = '9999-in-1 demo chip';
+      return;
+    }
+    if (!h.models_ready) {
+      pill.classList.add('bad');
+      $('engineText').textContent = 'model missing';
+      pill.title = 'Model files not found — see README setup step 2';
+      return;
+    }
+    if (h.engine && h.engine.running) {
+      pill.classList.add('ok');
+      $('engineText').textContent = h.engine.gpu ? h.engine.gpu.replace('NVIDIA GeForce ', '') : 'engine ready';
+      pill.title = `${h.engine.model} · ${h.engine.vram_free || '?'} GB VRAM free`;
+    } else {
+      pill.classList.add('bad');
+      $('engineText').textContent = 'engine asleep';
+      pill.title = 'Click to boot ComfyUI';
+      pill.onclick = async () => {
+        toast('Booting engine…');
+        await api.startEngine();
+        refreshHealth();
+      };
+    }
+  } catch (e) { /* server restarting */ }
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => { saveLocal(); }, 500);
+}
+
+// ---------------------------------------------------------------- panels
+function renderPanels() {
+  renderSwatches();
+  renderLayers();
+  renderFrames();
+  $('projectName').value = state.project.name;
+  $('fpsInput').value = state.project.fps;
+  $('docSize').textContent = `${state.project.w} × ${state.project.h}`;
+  const has = state.project.frames.some((f) => composite(f, state.project.w, state.project.h).some((v, i) => i % 4 === 3 && v > 0));
+  $('emptyState').classList.toggle('hide', has);
+}
+
+function renderSwatches() {
+  const box = $('swatches');
+  box.innerHTML = '';
+  state.project.palette.forEach((hex) => {
+    const d = document.createElement('div');
+    d.className = 'sw' + (hex.toLowerCase() === state.color.toLowerCase() ? ' active' : '');
+    d.style.background = hex;
+    d.title = hex;
+    d.onclick = () => { state.color = hex; $('colorPick').value = hex; renderSwatches(); };
+    box.appendChild(d);
+  });
+}
+
+function renderLayers() {
+  const box = $('layers');
+  box.innerHTML = '';
+  const f = frame();
+  const cur = layer();
+  if ($('layerOpacity') && cur) {
+    $('layerOpacity').value = Math.round((cur.opacity ?? 1) * 100);
+    $('layerOpVal').textContent = `${$('layerOpacity').value}%`;
+  }
+  f.layers.forEach((l, i) => {
+    const row = document.createElement('div');
+    row.className = 'layer' + (i === state.project.layer ? ' active' : '');
+    row.innerHTML = `<span class="eye">${l.visible ? '◉' : '○'}</span><span class="nm">${l.name}</span><span class="op">${Math.round(l.opacity * 100)}%</span>`;
+    row.onclick = (e) => {
+      if (e.target.classList.contains('eye')) {
+        l.visible = !l.visible;
+        markDirty(); render(); renderLayers(); scheduleSave();
+        return;
+      }
+      state.project.layer = i;
+      renderLayers();
+    };
+    row.ondblclick = () => {
+      const n = prompt('Layer name', l.name);
+      if (n) { l.name = n; renderLayers(); }
+    };
+    box.appendChild(row);
+  });
+}
+
+function renderFrames() {
+  const box = $('frames');
+  box.innerHTML = '';
+  state.project.frames.forEach((f, i) => {
+    const d = document.createElement('div');
+    d.className = 'frame' + (i === state.project.current ? ' active' : '');
+    const c = frameCanvas(f, 1);
+    c.style.maxWidth = '62px'; c.style.maxHeight = '62px';
+    d.appendChild(c);
+    const n = document.createElement('span');
+    n.className = 'n'; n.textContent = i + 1;
+    d.appendChild(n);
+    d.onclick = () => { state.project.current = i; render(); renderFrames(); };
+    box.appendChild(d);
+  });
+  const add = document.createElement('div');
+  add.className = 'frame add';
+  add.textContent = '+';
+  add.title = 'Add frame';
+  add.onclick = () => { pushUndo(); addFrame(false); afterFrameEdit(); };
+  box.appendChild(add);
+}
+
+function afterFrameEdit() {
+  render(); renderPanels(); scheduleSave();
+}
+
+// ---------------------------------------------------------------- left panel
+function wireTabs() {
+  document.querySelectorAll('.tab').forEach((t) => {
+    t.onclick = () => {
+      document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
+      document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.dataset.pane === t.dataset.tab));
+    };
+  });
+  $('genColors').oninput = () => { $('colorsVal').textContent = $('genColors').value; };
+  $('genDitherStrength').oninput = () => { $('genDitherVal').textContent = $('genDitherStrength').value; };
+  $('genKeyTol').oninput = () => { $('genKeyTolVal').textContent = $('genKeyTol').value; };
+  $('genAdvanced').onchange = () => $('advancedBox').classList.toggle('on', $('genAdvanced').checked);
+  $('genNegPreset').onchange = () => {
+    const p = CONFIG?.negative_presets?.find((x) => x.id === $('genNegPreset').value);
+    if (p) $('genNegative').value = p.prompt;
+  };
+  $('animVideo').onchange = () => { $('videoOpts').hidden = !$('animVideo').checked; };
+  $('pixelColors').oninput = () => { $('pixelColorsVal').textContent = $('pixelColors').value; };
+  $('tileBand').oninput = () => { $('tileBandVal').textContent = $('tileBand').value; };
+}
+
+function updateMaskHint() {
+  const n = maskPixelCount();
+  if (!maskActive()) {
+    $('maskHint').textContent = n
+      ? `Mask paused (${n} px painted). Right-click erases mask pixels.`
+      : 'Mask off — the whole sprite may change. Right-click erases mask pixels.';
+  } else {
+    $('maskHint').textContent = `Mask active (${n} px). Left-drag paints, right-drag erases.`;
+  }
+}
+
+function wireLeft() {
+  $('btnGenerate').dataset.label = 'Press Start: Generate';
+  $('btnGenerate').onclick = generate;
+  $('btnCancelGen').onclick = async () => { await api.interrupt(); toast('Interrupt requested'); };
+  $('btnPreviewPrompt').onclick = async () => {
+    const p = $('genPrompt').value.trim();
+    if (!p) { toast('Write a prompt first', true); return; }
+    const h = parseInt($('genHeight').value, 10) || null;
+    const r = await api.promptPreview({
+      kind: 'sprite', prompt: p, style: currentStyle(), view: $('genView').value,
+      size: parseInt($('genSize').value, 10), height: h, colors: parseInt($('genColors').value, 10),
+      extra: $('genExtra').value, backdrop: $('genBackdrop').value,
+      era: $('genEra').value, shading: $('genShading').value,
+      lighting: $('genLighting').value, facing: $('genFacing').value,
+    });
+    const el = $('promptPreviewText');
+    el.textContent = r.prompt;
+    el.hidden = false;
+  };
+
+  $('btnAnimate').dataset.label = 'Animate Cart';
+  $('btnAnimate').onclick = animate;
+  $('btnEdit').dataset.label = 'Patch ROM Sprite';
+  $('btnEdit').onclick = editSprite;
+  $('btnMask').onclick = () => {
+    const on = !maskActive();
+    setMaskMode(on);
+    $('btnMask').classList.toggle('active', on);
+    $('btnMask').textContent = on ? 'Done masking' : 'Paint mask';
+    updateMaskHint();
+  };
+  $('btnMaskRect').onclick = () => {
+    state.maskShape = state.maskShape === 'brush' ? 'rect' : 'brush';
+    $('btnMaskRect').textContent = state.maskShape === 'rect' ? 'Rect' : 'Brush';
+    $('btnMaskRect').classList.toggle('active', state.maskShape === 'rect');
+  };
+  $('btnMaskClear').onclick = () => { clearMask(); updateMaskHint(); toast('Mask cleared'); };
+  $('btnCompareBefore').onclick = () => {
+    if (!lastBeforeUrl) return;
+    comparing = !comparing;
+    $('btnCompareBefore').classList.toggle('active', comparing);
+    if (comparing) setCompareImage(lastBeforeUrl); else clearCompare();
+  };
+
+  $('btnPixelate').dataset.label = 'Downgrade to 64-Bit';
+  $('btnPixelate').onclick = pixelate;
+  $('btnTile').dataset.label = 'Bake Stage Tile';
+  $('btnTile').onclick = tileset;
+  $('tileColors').oninput = () => { $('tileColorsVal').textContent = $('tileColors').value; };
+  $('animGain').oninput = () => { $('animGainVal').textContent = $('animGain').value; };
+  $('btnRefresh').onclick = loadHistory;
+  $('editStrength').oninput = () => { $('strengthVal').textContent = $('editStrength').value; };
+}
+
+function currentStyle() {
+  const a = document.querySelector('#styleChips .chip.active');
+  return a ? a.dataset.style : 'character';
+}
+
+async function withBusy(btn, label, fn, cancelBtn = null) {
+  if (busy) return;
+  busy = true;
+  const started = Date.now();
+  const base = btn.dataset.label || btn.textContent;
+  btn.classList.add('busy'); btn.disabled = true;
+  if (cancelBtn) cancelBtn.hidden = false;
+  const l = btn.querySelector('.lbl');
+  const tick = setInterval(() => { if (l) l.textContent = `${label} ${Math.round((Date.now() - started) / 1000)}s`; }, 1000);
+  if (l) l.textContent = label;
+  try {
+    await fn();
+  } catch (e) {
+    toast(e.message || String(e), true);
+  } finally {
+    clearInterval(tick);
+    busy = false;
+    btn.classList.remove('busy'); btn.disabled = false;
+    if (cancelBtn) cancelBtn.hidden = true;
+    if (l) l.textContent = base;
+  }
+}
+
+async function generate() {
+  const prompt = $('genPrompt').value.trim();
+  if (!prompt) { toast('Write a prompt first', true); return; }
+  await withBusy($('btnGenerate'), 'Generating', async () => {
+    const hVal = parseInt($('genHeight').value, 10);
+    const body = {
+      prompt,
+      style: currentStyle(),
+      view: $('genView').value,
+      era: $('genEra').value,
+      shading: $('genShading').value,
+      lighting: $('genLighting').value,
+      facing: $('genFacing').value,
+      backdrop: $('genBackdrop').value,
+      size: parseInt($('genSize').value, 10) || 64,
+      height: hVal > 0 ? hVal : null,
+      count: parseInt($('genCount').value, 10) || 1,
+      colors: parseInt($('genColors').value, 10),
+      palette: $('genPalette').value,
+      color_space: $('genColorSpace').value,
+      outline_mode: $('genOutlineMode').value === 'auto' ? null : $('genOutlineMode').value,
+      outline_color: $('genOutlineColor').value,
+      outline_corners: $('genOutlineCorners').checked,
+      dither_method: $('genDitherMethod').value,
+      dither_strength: parseFloat($('genDitherStrength').value),
+      symmetry: $('genSymmetry').value,
+      snap_mode: $('genSnapMode').value,
+      anchor: $('genAnchor').value,
+      key_mode: $('genKeyMode')?.value || 'smart',
+      key_tolerance: parseInt($('genKeyTol').value, 10),
+      erode_px: parseInt($('genErode').value, 10),
+      majority_passes: $('genMajority').checked ? 1 : 0,
+      despeckle_strength: $('genDespeckle').checked ? 1 : 0,
+      extra: $('genExtra').value,
+      negative_prompt: $('genNegative').value.trim() || null,
+      steps: $('genSteps').value ? parseInt($('genSteps').value, 10) : null,
+      cfg: $('genCfg').value ? parseFloat($('genCfg').value) : null,
+      lora_strength: $('genLoraStr').value ? parseFloat($('genLoraStr').value) : null,
+      seed: $('genSeed').value ? parseInt($('genSeed').value, 10) : null,
+    };
+    const rec = await api.generate(body);
+    await useSprite(rec);
+    renderVariants(rec.variants || []);
+    toast(`Sprite ready · ${rec.width}×${rec.height} · ${rec.palette.length} colours`);
+    loadHistory();
+  }, $('btnCancelGen'));
+}
+
+function renderVariants(variants) {
+  const strip = $('variantStrip');
+  if (!variants || variants.length <= 1) { strip.hidden = true; strip.innerHTML = ''; return; }
+  strip.hidden = false;
+  strip.innerHTML = '';
+  variants.forEach((v, i) => {
+    const d = document.createElement('div');
+    d.className = 'variant-thumb' + (i === 0 ? ' active' : '');
+    d.innerHTML = `<img src="${v.preview_url || v.url}" alt="variant ${i + 1}" />`;
+    d.onclick = async () => {
+      [...strip.children].forEach((c) => c.classList.toggle('active', c === d));
+      await useSprite(v);
+    };
+    strip.appendChild(d);
+  });
+}
+
+async function editSprite() {
+  const instruction = $('editPrompt').value.trim();
+  if (!instruction) { toast('Describe the change first', true); return; }
+  await withBusy($('btnEdit'), 'Editing', async () => {
+    clearCompare();
+    comparing = false;
+    $('btnCompareBefore').classList.remove('active');
+    const masked = hasMask();
+    const payload = {
+      image_b64: frameDataURL(),
+      instruction,
+      strength: parseFloat($('editStrength').value),
+      colors: parseInt($('editColors').value, 10),
+      palette: $('editPalette').value,
+      keep_palette: $('editKeepPalette').checked,
+      outline: $('editOutline').checked,
+      seed: $('editSeed').value ? parseInt($('editSeed').value, 10) : null,
+    };
+    if (masked) payload.mask_b64 = maskDataURL();
+    const rec = await api.edit(payload);
+    lastBeforeUrl = `/files/${rec.id}/before.png`;
+    $('btnCompareBefore').hidden = false;
+
+    if (rec.width === state.project.w && rec.height === state.project.h) {
+      const img = await loadImage(rec.url);
+      const c = document.createElement('canvas');
+      c.width = rec.width; c.height = rec.height;
+      const x = c.getContext('2d');
+      x.imageSmoothingEnabled = false;
+      x.drawImage(img, 0, 0);
+      const data = x.getImageData(0, 0, c.width, c.height).data;
+      pushUndo();
+      layer().data.set(data);
+      if (rec.palette && rec.palette.length) {
+        state.project.palette = [...new Set([...rec.palette, ...state.project.palette])].slice(0, 48);
+      }
+      render(); renderPanels(); scheduleSave();
+      toast('Edited · Ctrl+Z to revert');
+    } else {
+      await useSprite(rec);
+      toast(`Edited · ${rec.width}×${rec.height}`);
+    }
+    if (masked) {
+      clearMask();
+      setMaskMode(false);
+      $('btnMask').classList.remove('active');
+      $('btnMask').textContent = 'Paint mask';
+      updateMaskHint();
+    }
+    loadHistory();
+  });
+}
+
+async function tileset() {
+  const subject = $('tilePrompt').value.trim();
+  if (!subject) { toast('Describe the material first', true); return; }
+  await withBusy($('btnTile'), 'Tiling', async () => {
+    const rec = await api.tileset({
+      prompt: subject,
+      size: parseInt($('tileSize').value, 10) || 32,
+      colors: parseInt($('tileColors').value, 10) || 16,
+      palette: $('tilePalette').value,
+      era: $('tileEra').value,
+      mode: $('tileMode').value,
+      band: parseFloat($('tileBand').value),
+      preview_layout: $('tileLayout').value,
+      dither: $('tileDither').checked,
+      seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
+    });
+    const img = $('tilePreviewImg');
+    img.src = rec.preview_url + '?v=' + Date.now();
+    img.hidden = false;
+    await useSprite(rec);
+    toast(`Tile ${rec.width}×${rec.height} · ${rec.mode} · seam ${rec.seam.score}`);
+    loadHistory();
+  });
+}
+
+async function animate() {
+  const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim();
+  if (!prompt) { toast('Describe the character first', true); return; }
+  const useVideo = $('animVideo').checked;
+  await withBusy($('btnAnimate'), useVideo ? 'Rendering video' : 'Animating', async () => {
+    const body = {
+      prompt,
+      motion: $('animMotion').value,
+      frames: parseInt($('animFrames').value, 10),
+      fps: parseInt($('animFps').value, 10),
+      size: parseInt($('animSize').value, 10),
+      colors: parseInt($('animColors').value, 10),
+      style: $('animStyle').value,
+      view: $('animView').value,
+      era: $('animEra').value,
+      palette: $('animPalette').value,
+      outline: $('animOutline').checked,
+      seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
+    };
+    const rec = useVideo
+      ? await api.animateVideo({
+          ...body,
+          image_b64: $('animFromCanvas').checked ? frameDataURL() : null,
+          loop: $('animLoop').checked,
+          motion_gain: parseFloat($('animGain').value),
+          video_size: parseInt($('animVideoSize').value, 10),
+          steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
+        })
+      : await api.animate(body);
+    await useAnimation(rec);
+    toast(useVideo
+      ? `${rec.frames} frames from a ${rec.video_frames}-frame Wan clip · ${rec.elapsed}s`
+        + (rec.warnings && rec.warnings.length ? ` · ⚠ ${rec.warnings[0]}` : '')
+      : `${rec.frames} frames · ${rec.fps} fps`);
+    loadHistory();
+  });
+}
+
+async function pixelate() {
+  const file = $('pixelFile').files[0];
+  if (!file) { toast('Choose an image first', true); return; }
+  const dataUrl = await fileToDataURL(file);
+  await withBusy($('btnPixelate'), 'Pixelating', async () => {
+    const rec = await api.pixelate({
+      image_b64: dataUrl,
+      width: parseInt($('pixelWidth').value, 10),
+      colors: parseInt($('pixelColors').value, 10),
+      palette: $('pixelPalette').value,
+      snap_mode: $('pixelSnap').value,
+      dither_method: $('pixelDitherMethod').value,
+      outline_mode: $('pixelOutlineMode').value,
+      remove_bg: $('pixelBg').checked,
+      symmetry: $('pixelSymmetry').value,
+    });
+    await useSprite(rec);
+    toast(`Pixelated to ${rec.width}×${rec.height}`);
+    loadHistory();
+  });
+}
+
+// ---------------------------------------------------------------- load assets
+async function useSprite(rec) {
+  clearCompare();
+  const img = await loadImage(rec.url);
+  const w = rec.width, h = rec.height;
+  const p = newProject(w, h, 10);
+  p.name = (rec.title || 'sprite').slice(0, 40) || 'sprite';
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  x.imageSmoothingEnabled = false;
+  x.drawImage(img, 0, 0, w, h);
+  const id = x.getImageData(0, 0, w, h);
+  p.frames[0].layers[0].data.set(id.data);
+  if (rec.palette && rec.palette.length) p.palette = [...new Set([...rec.palette, ...p.palette])].slice(0, 64);
+  state.project = p;
+  resetView();
+  fitZoom();
+  renderPanels();
+  render();
+  saveLocal();
+}
+
+async function useAnimation(rec) {
+  clearCompare();
+  const urls = rec.frame_urls || [];
+  if (!urls.length) throw new Error('no frames returned');
+  const first = await loadImage(urls[0]);
+  const w = first.naturalWidth || rec.size || rec.width;
+  const h = first.naturalHeight || rec.size || rec.height;
+  const p = newProject(w, h, rec.fps || 10);
+  p.name = (rec.title || 'animation').slice(0, 40);
+  p.frames = [];
+  for (const u of urls) {
+    const img = u === urls[0] ? first : await loadImage(u);
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const x = c.getContext('2d');
+    x.imageSmoothingEnabled = false;
+    x.drawImage(img, 0, 0, w, h);
+    p.frames.push({ layers: [{ name: 'Layer 1', visible: true, opacity: 1, data: x.getImageData(0, 0, w, h).data }] });
+  }
+  if (rec.palette) p.palette = [...new Set([...rec.palette, ...p.palette])].slice(0, 64);
+  p.current = 0; p.layer = 0;
+  state.project = p;
+  resetView();
+  fitZoom();
+  renderPanels();
+  render();
+  saveLocal();
+}
+
+// ---------------------------------------------------------------- history + gallery
+async function loadHistory() {
+  try {
+    const { items } = await api.assets(24);
+    const box = $('history');
+    box.innerHTML = '';
+    items.forEach((it) => {
+      const d = document.createElement('div');
+      d.className = 'thumb';
+      d.title = it.title || it.kind;
+      const img = document.createElement('img');
+      img.src = it.preview_url || it.url;
+      img.onerror = () => { img.onerror = null; img.src = it.url; };
+      d.appendChild(img);
+      if (it.kind === 'animation') {
+        const b = document.createElement('span');
+        b.className = 'badge'; b.textContent = it.frames + 'f';
+        d.appendChild(b);
+      }
+      d.onclick = () => (it.kind === 'animation' ? useAnimation(it) : useSprite(it));
+      box.appendChild(d);
+    });
+  } catch (e) { /* ignore */ }
+}
+
+function remixAsset(it) {
+  const switchTab = (name) => {
+    document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
+    document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.dataset.pane === name));
+  };
+  if (it.kind === 'tile') {
+    switchTab('tiles');
+    if (it.title) $('tilePrompt').value = it.title;
+    if (it.size) $('tileSize').value = String(it.size);
+    if (it.mode) $('tileMode').value = it.mode;
+    if (it.palette_name) $('tilePalette').value = it.palette_name;
+    if (it.seed != null) $('tileSeed').value = String(it.seed);
+  } else if (it.kind === 'animation') {
+    switchTab('animate');
+    if (it.title) $('animPrompt').value = it.title;
+    if (it.motion_prompt || typeof it.motion === 'string') $('animMotion').value = it.motion_prompt || it.motion;
+    if (it.palette_name) $('animPalette').value = it.palette_name;
+    if (it.seed != null) $('animSeed').value = String(it.seed);
+  } else {
+    switchTab('generate');
+    if (it.title) $('genPrompt').value = it.title;
+    if (it.style) document.querySelectorAll('#styleChips .chip').forEach((c) => c.classList.toggle('active', c.dataset.style === it.style));
+    if (it.view) $('genView').value = it.view;
+    if (it.era) $('genEra').value = it.era;
+    if (it.size) $('genSize').value = String(it.size);
+    if (it.colors) { $('genColors').value = it.colors; $('colorsVal').textContent = it.colors; }
+    if (it.palette_name) $('genPalette').value = it.palette_name;
+    if (it.seed != null) $('genSeed').value = String(it.seed);
+  }
+  $('galleryDrawer').classList.remove('open');
+  toast('Loaded settings into panel');
+}
+
+async function openGallery() {
+  $('galleryDrawer').classList.add('open');
+  const grid = $('galleryGrid');
+  grid.innerHTML = '<p class="dim">loading…</p>';
+  const { items } = await api.assets(80, galleryKind);
+  const q = galleryQuery.toLowerCase();
+  const filtered = q ? items.filter((it) => (it.title || '').toLowerCase().includes(q) || (it.kind || '').includes(q)) : items;
+  grid.innerHTML = filtered.length ? '' : '<p class="dim">No matching assets.</p>';
+  filtered.forEach((it) => {
+    const c = document.createElement('div');
+    c.className = 'gcard';
+    const seedTxt = it.seed != null ? ` · #${it.seed}` : '';
+    c.innerHTML = `
+      <img src="${it.preview_url || it.url}" />
+      <div class="meta" title="${it.title || ''}">${it.title || it.kind} · ${it.width}×${it.height}${seedTxt}</div>
+      <div class="gactions">
+        <button class="btn ghost tiny g-remix">Remix</button>
+        <button class="btn ghost tiny g-del">Del</button>
+      </div>`;
+    c.querySelector('img').onclick = () => {
+      (it.kind === 'animation' ? useAnimation(it) : useSprite(it));
+      $('galleryDrawer').classList.remove('open');
+    };
+    c.querySelector('.g-remix').onclick = (e) => { e.stopPropagation(); remixAsset(it); };
+    c.querySelector('.g-del').onclick = async (e) => {
+      e.stopPropagation();
+      await api.deleteAsset(it.id);
+      openGallery();
+      loadHistory();
+    };
+    grid.appendChild(c);
+  });
+}
+
+// ---------------------------------------------------------------- right panel
+function wireRight() {
+  $('colorPick').oninput = (e) => { state.color = e.target.value; renderSwatches(); };
+  $('btnAddColor').onclick = () => {
+    const hex = state.color.toLowerCase();
+    if (!state.project.palette.includes(hex)) {
+      state.project.palette.push(hex);
+      renderSwatches(); scheduleSave();
+    }
+  };
+  $('btnExtractPal').onclick = () => {
+    const data = composite(frame(), state.project.w, state.project.h);
+    const cols = [];
+    const seen = new Set();
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 128) continue;
+      const hx = '#' + [data[i], data[i + 1], data[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+      if (!seen.has(hx)) { seen.add(hx); cols.push(hx); if (cols.length >= 48) break; }
+    }
+    if (!cols.length) { toast('Canvas is empty', true); return; }
+    state.project.palette = cols;
+    renderSwatches(); scheduleSave();
+    toast(`Extracted ${cols.length} colours`);
+  };
+  $('btnImportPal').onclick = () => {
+    $('palImportName').value = state.project.name || 'Custom Palette';
+    $('palImportText').value = '';
+    $('palModal').classList.add('open');
+  };
+  $('btnDelPal').onclick = async () => {
+    const id = $('paletteSelect').value;
+    try {
+      await api.deletePalette(id);
+      CONFIG = await api.config();
+      refreshPaletteSelects();
+      toast('Custom palette deleted');
+    } catch (e) { toast(e.message, true); }
+  };
+
+  $('btnApplyPalette').onclick = async () => {
+    try {
+      const palId = $('paletteSelect').value;
+      const all = $('applyAllFrames').checked;
+      const targets = all ? state.project.frames.map((_, i) => i) : [state.project.current];
+      pushUndo();
+      for (const fi of targets) {
+        const png = frameDataURL(fi, 1);
+        const r = await api.repalette({ image_b64: png, palette: palId, colors: 24 });
+        if (r.palette && fi === state.project.current) state.project.palette = r.palette;
+        const img = await loadImage('data:image/png;base64,' + r.image_b64);
+        const c = document.createElement('canvas');
+        c.width = state.project.w; c.height = state.project.h;
+        const x = c.getContext('2d');
+        x.imageSmoothingEnabled = false;
+        x.drawImage(img, 0, 0);
+        const data = x.getImageData(0, 0, c.width, c.height).data;
+        const targetLayer = all ? state.project.frames[fi].layers[0] : layer();
+        targetLayer.data.set(data);
+      }
+      render(); renderPanels(); scheduleSave();
+      toast(all ? 'Palette applied to all frames' : 'Palette applied to layer');
+    } catch (e) { toast(e.message, true); }
+  };
+  $('paletteSelect').onchange = async (e) => {
+    const id = e.target.value;
+    updateDelPalButton();
+    const pal = CONFIG?.palettes.find((p) => p.id === id);
+    if (pal && pal.colors.length) {
+      state.project.palette = [...pal.colors];
+      renderSwatches(); scheduleSave();
+      toast(`${pal.name} palette loaded`);
+    }
+  };
+
+  $('btnAddLayer').onclick = () => {
+    pushUndo();
+    frame().layers.push({ name: `Layer ${frame().layers.length + 1}`, visible: true, opacity: 1, data: new Uint8ClampedArray(state.project.w * state.project.h * 4) });
+    state.project.layer = frame().layers.length - 1;
+    render(); renderPanels();
+  };
+  $('btnDupLayer').onclick = () => {
+    pushUndo();
+    const l = layer();
+    frame().layers.splice(state.project.layer + 1, 0, { ...l, name: l.name + ' copy', data: new Uint8ClampedArray(l.data) });
+    state.project.layer += 1;
+    render(); renderPanels();
+  };
+  $('btnLayerUp').onclick = () => { if (moveLayer(1)) { render(); renderPanels(); scheduleSave(); } };
+  $('btnLayerDown').onclick = () => { if (moveLayer(-1)) { render(); renderPanels(); scheduleSave(); } };
+  $('btnMergeLayer').onclick = () => { if (mergeLayerDown()) { render(); renderPanels(); scheduleSave(); toast('Merged down'); } };
+  $('btnDelLayer').onclick = () => {
+    if (frame().layers.length <= 1) return;
+    pushUndo();
+    frame().layers.splice(state.project.layer, 1);
+    state.project.layer = Math.max(0, state.project.layer - 1);
+    render(); renderPanels();
+  };
+  $('layerOpacity').oninput = (e) => {
+    setLayerOpacity(parseInt(e.target.value, 10) / 100);
+    $('layerOpVal').textContent = `${e.target.value}%`;
+    render(); renderLayers(); scheduleSave();
+  };
+}
+
+// ---------------------------------------------------------------- topbar
+function wireTopbar() {
+  $('projectName').onchange = (e) => { state.project.name = e.target.value; scheduleSave(); };
+  $('btnGallery').onclick = openGallery;
+  $('btnCloseGallery').onclick = () => $('galleryDrawer').classList.remove('open');
+  $('galleryFilters').querySelectorAll('.chip').forEach((ch) => {
+    ch.onclick = () => {
+      galleryKind = ch.dataset.kind;
+      $('galleryFilters').querySelectorAll('.chip').forEach((x) => x.classList.toggle('active', x === ch));
+      openGallery();
+    };
+  });
+  $('gallerySearch').oninput = (e) => { galleryQuery = e.target.value; openGallery(); };
+
+  $('btnSave').onclick = async () => {
+    saveLocal();
+    try {
+      const r = await api.saveProject({ name: state.project.name, data: JSON.parse(JSON.stringify(exportProjectJSON())) });
+      toast(`Saved · ${r.id}`);
+    } catch (e) { toast('Saved locally, server save failed: ' + e.message, true); }
+  };
+  $('btnExport').onclick = () => { $('exportModal').classList.add('open'); };
+  $('btnImport').onclick = () => $('fileInput').click();
+  $('fileInput').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const dataUrl = await fileToDataURL(f);
+    await withBusy($('btnGenerate'), 'Importing', async () => {
+      const rec = await api.pixelate({
+        image_b64: dataUrl,
+        width: parseInt($('pixelWidth').value, 10) || 64,
+        colors: parseInt($('pixelColors').value, 10) || 24,
+        palette: $('pixelPalette').value || 'auto',
+        remove_bg: true,
+      });
+      await useSprite(rec);
+      toast('Imported as pixel art');
+    });
+    e.target.value = '';
+  };
+}
+
+// ---------------------------------------------------------------- modals
+function wireModals() {
+  // Canvas size modal
+  $('btnCanvas').onclick = () => {
+    $('cvWidth').value = state.project.w;
+    $('cvHeight').value = state.project.h;
+    $('canvasModal').classList.add('open');
+  };
+  $('cvClose').onclick = () => $('canvasModal').classList.remove('open');
+  $('cvPresets').querySelectorAll('.chip').forEach((ch) => {
+    ch.onclick = () => { $('cvWidth').value = ch.dataset.w; $('cvHeight').value = ch.dataset.h; };
+  });
+  $('cvResizeCrop').onclick = () => {
+    const w = Math.max(8, Math.min(256, parseInt($('cvWidth').value, 10) || 64));
+    const h = Math.max(8, Math.min(256, parseInt($('cvHeight').value, 10) || 64));
+    pushUndo(); resizeProject(state.project, w, h, 'crop');
+    fitZoom(); render(); renderPanels(); scheduleSave();
+    $('canvasModal').classList.remove('open');
+  };
+  $('cvResizeScale').onclick = () => {
+    const w = Math.max(8, Math.min(256, parseInt($('cvWidth').value, 10) || 64));
+    const h = Math.max(8, Math.min(256, parseInt($('cvHeight').value, 10) || 64));
+    pushUndo(); resizeProject(state.project, w, h, 'scale');
+    fitZoom(); render(); renderPanels(); scheduleSave();
+    $('canvasModal').classList.remove('open');
+  };
+  $('cvNewBlank').onclick = () => {
+    const w = Math.max(8, Math.min(256, parseInt($('cvWidth').value, 10) || 64));
+    const h = Math.max(8, Math.min(256, parseInt($('cvHeight').value, 10) || 64));
+    state.project = newProject(w, h, 10);
+    resetView(); fitZoom(); render(); renderPanels(); saveLocal();
+    $('canvasModal').classList.remove('open');
+  };
+
+  $('btnToggleRight').onclick = () => $('rightPanel').classList.toggle('open');
+  $('btnCloseRight').onclick = () => $('rightPanel').classList.remove('open');
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => fitZoom(), 120);
+  });
+
+  // Open projects modal
+  $('btnOpen').onclick = async () => {
+    $('projectsModal').classList.add('open');
+    const list = $('projectsList');
+    list.innerHTML = '<p class="dim">loading…</p>';
+    try {
+      const { items } = await api.projects();
+      list.innerHTML = items.length ? '' : '<p class="dim">No saved projects yet.</p>';
+      items.forEach((it) => {
+        const d = document.createElement('div');
+        d.className = 'proj-item';
+        d.innerHTML = `<span><b>${it.name || it.id}</b></span><span class="dim">${it.frames}f</span>`;
+        d.onclick = async () => {
+          const full = await api.project(it.id);
+          state.project = importProjectJSON(full.data);
+          resetView(); fitZoom(); render(); renderPanels(); saveLocal();
+          $('projectsModal').classList.remove('open');
+          toast(`Opened ${it.name || it.id}`);
+        };
+        list.appendChild(d);
+      });
+    } catch (e) { list.innerHTML = `<p class="dim">${e.message}</p>`; }
+  };
+  $('projClose').onclick = () => $('projectsModal').classList.remove('open');
+  $('btnImportJson').onclick = () => $('jsonFileInput').click();
+  $('jsonFileInput').onchange = async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const txt = await f.text();
+      state.project = importProjectJSON(JSON.parse(txt));
+      resetView(); fitZoom(); render(); renderPanels(); saveLocal();
+      $('projectsModal').classList.remove('open');
+      toast('Project imported');
+    } catch (err) { toast('Invalid project JSON: ' + err.message, true); }
+    e.target.value = '';
+  };
+
+  // Palette import modal
+  $('palImportClose').onclick = () => $('palModal').classList.remove('open');
+  $('palImportSave').onclick = async () => {
+    const name = $('palImportName').value.trim() || 'Custom Palette';
+    const text = $('palImportText').value.trim();
+    try {
+      const res = text
+        ? await api.importPalette({ name, text })
+        : await api.savePalette({ name, colors: state.project.palette });
+      CONFIG = await api.config();
+      refreshPaletteSelects();
+      $('paletteSelect').value = res.id;
+      updateDelPalButton();
+      $('palModal').classList.remove('open');
+      toast(`Saved palette "${res.name}" (${res.colors.length} colours)`);
+    } catch (e) { toast(e.message, true); }
+  };
+
+  // Settings modal (tabbed: Engine Connection + Models & Defaults)
+  const fillModelOpts = (id, arr, cur) => {
+    const el = $(id);
+    if (!el) return;
+    const list = [...new Set([...(arr || []), cur].filter(Boolean))];
+    el.innerHTML = list.map((x) => `<option value="${x}">${x}</option>`).join('');
+    if (cur != null) el.value = cur;
+  };
+
+  const populateSettingsModels = (m, s) => {
+    const allUnets = [...(m.diffusion_models || []), ...(m.gguf_models || []), ...(m.checkpoints || [])];
+    fillModelOpts('setUnet', allUnets, s.unet);
+    fillModelOpts('setClip', m.text_encoders, s.clip);
+    fillModelOpts('setVae', m.vae, s.vae);
+    fillModelOpts('setLora', ['', ...(m.loras || [])], s.lora);
+    fillModelOpts('setSampler', m.samplers, s.sampler);
+    fillModelOpts('setScheduler', m.schedulers, s.scheduler);
+  };
+
+  const switchSettingsTab = (tabName) => {
+    document.querySelectorAll('#settingsModal .modal-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.stab === tabName);
+    });
+    if ($('stabConnection')) $('stabConnection').classList.toggle('active', tabName === 'connection');
+    if ($('stabModels')) $('stabModels').classList.toggle('active', tabName === 'models');
+  };
+
+  document.querySelectorAll('#settingsModal .modal-tab').forEach((b) => {
+    b.onclick = () => switchSettingsTab(b.dataset.stab);
+  });
+
+  if ($('setMode')) {
+    $('setMode').onchange = () => {
+      if ($('setManagedFields')) $('setManagedFields').hidden = $('setMode').value !== 'managed';
+    };
+  }
+
+  if ($('setTestConn')) {
+    $('setTestConn').onclick = async () => {
+      const st = $('setConnStatus');
+      const mode = $('setMode')?.value || 'external';
+      if (mode === 'mock') {
+        st.className = 'conn-status ok';
+        st.textContent = '9999-in-1 Demo Chip (offline mock) ready';
+        return;
+      }
+      st.className = 'conn-status';
+      st.textContent = 'Probing ComfyUI…';
+      try {
+        const url = $('setComfyUrl')?.value.trim() || '';
+        const h = await api.comfyHealth(url);
+        if (h.running) {
+          st.className = 'conn-status ok';
+          st.textContent = `Connected · ${h.gpu || 'CPU'}${h.vram_total ? ` (${h.vram_free}/${h.vram_total} GB)` : ''}${h.comfy_version ? ` · v${h.comfy_version}` : ''}`;
+        } else {
+          st.className = 'conn-status bad';
+          st.textContent = h.error || 'ComfyUI unreachable';
+        }
+      } catch (e) {
+        st.className = 'conn-status bad';
+        st.textContent = e.message || 'Connection test failed';
+      }
+    };
+  }
+
+  if ($('setRefreshModels')) {
+    $('setRefreshModels').onclick = async () => {
+      try {
+        const url = $('setComfyUrl')?.value.trim() || '';
+        const [s, m] = await Promise.all([api.settings(), api.comfyModels(url)]);
+        populateSettingsModels(m, s);
+        toast(m.ok ? 'Models refreshed from ComfyUI' : 'ComfyUI offline — showing cached/disk models');
+      } catch (e) {
+        toast('Failed to refresh models: ' + e.message, true);
+      }
+    };
+  }
+
+  $('btnSettings').onclick = async () => {
+    const [s, m] = await Promise.all([
+      api.settings(),
+      api.comfyModels().catch(() => api.models()),
+    ]);
+    const c = s.comfy || {};
+    if ($('setMode')) $('setMode').value = c.mode || s.provider || 'external';
+    if ($('setComfyUrl')) $('setComfyUrl').value = c.url || 'http://127.0.0.1:8188';
+    if ($('setComfyDir')) $('setComfyDir').value = c.comfy_dir || '';
+    if ($('setPythonPath')) $('setPythonPath').value = c.python_path || '';
+    if ($('setExtraArgs')) $('setExtraArgs').value = Array.isArray(c.extra_args) ? c.extra_args.join(' ') : (c.extra_args || '--disable-auto-launch');
+    if ($('setAutoStart')) $('setAutoStart').checked = c.auto_start !== false;
+    if ($('setManagedFields')) $('setManagedFields').hidden = ($('setMode')?.value !== 'managed');
+    if ($('setConnStatus')) {
+      $('setConnStatus').className = 'conn-status';
+      $('setConnStatus').textContent = 'Click Test Connection to probe';
+    }
+
+    populateSettingsModels(m, s);
+    $('setLoraStr').value = s.lora_strength;
+    $('setSteps').value = s.steps;
+    $('setCfg').value = s.cfg;
+    $('setShift').value = s.shift;
+    $('setNeg').value = s.negative_prompt || '';
+    $('setVidSteps').value = s.video_steps;
+    $('setVidCfg').value = s.video_cfg;
+    $('setWanShift').value = s.wan_shift;
+    $('setColorSpace').value = s.color_space;
+    $('setKeyTol').value = s.key_tolerance;
+    $('setErode').value = s.erode_px;
+    switchSettingsTab('connection');
+    $('settingsModal').classList.add('open');
+  };
+  $('setClose').onclick = () => $('settingsModal').classList.remove('open');
+  $('setSave').onclick = async () => {
+    const extraRaw = $('setExtraArgs')?.value.trim() || '';
+    const patch = {
+      comfy: {
+        mode: $('setMode')?.value || 'external',
+        url: $('setComfyUrl')?.value.trim() || 'http://127.0.0.1:8188',
+        comfy_dir: $('setComfyDir')?.value.trim() || '',
+        python_path: $('setPythonPath')?.value.trim() || '',
+        extra_args: extraRaw ? extraRaw.split(/\s+/) : [],
+        auto_start: $('setAutoStart') ? $('setAutoStart').checked : true,
+        configured: true,
+      },
+      unet: $('setUnet').value,
+      clip: $('setClip')?.value || undefined,
+      vae: $('setVae')?.value || undefined,
+      lora: $('setLora').value,
+      lora_strength: parseFloat($('setLoraStr').value),
+      steps: parseInt($('setSteps').value, 10),
+      cfg: parseFloat($('setCfg').value),
+      sampler: $('setSampler').value,
+      scheduler: $('setScheduler').value,
+      shift: parseFloat($('setShift').value),
+      negative_prompt: $('setNeg').value,
+      video_steps: parseInt($('setVidSteps').value, 10),
+      video_cfg: parseFloat($('setVidCfg').value),
+      wan_shift: parseFloat($('setWanShift').value),
+      color_space: $('setColorSpace').value,
+      key_tolerance: parseInt($('setKeyTol').value, 10),
+      erode_px: parseInt($('setErode').value, 10),
+    };
+    const saveFn = api.saveSettings || api.updateSettings;
+    const saved = await saveFn(patch);
+    applySettingsToUI(saved);
+    $('settingsModal').classList.remove('open');
+    refreshHealth();
+    toast('Settings saved');
+  };
+  $('setReset').onclick = async () => {
+    const saved = await api.resetSettings();
+    applySettingsToUI(saved);
+    $('settingsModal').classList.remove('open');
+    toast('Settings reset to defaults');
+  };
+
+  // Cartridge Setup Wizard
+  if ($('btnHelp')) $('btnHelp').onclick = () => openWizard();
+  if ($('wizClose')) $('wizClose').onclick = () => $('wizardModal').classList.remove('open');
+
+  document.querySelectorAll('input[name="wizMode"]').forEach((r) => {
+    r.onchange = () => {
+      document.querySelectorAll('.wiz-choice').forEach((c) => {
+        c.classList.toggle('active', c.dataset.wmode === r.value);
+      });
+    };
+  });
+
+  if ($('wizProbeBtn')) {
+    $('wizProbeBtn').onclick = () => probeWizardUrl($('wizUrl')?.value.trim() || 'http://127.0.0.1:8188');
+  }
+  if ($('wizUseMock')) {
+    $('wizUseMock').onclick = async () => {
+      await api.saveSettings({ comfy: { mode: 'mock', configured: true } });
+      $('wizardModal').classList.remove('open');
+      refreshHealth();
+      toast('9999-in-1 Demo Chip enabled');
+    };
+  }
+  if ($('wizNext')) {
+    $('wizNext').onclick = async () => {
+      $('wizStep1').hidden = true;
+      $('wizStep2').hidden = false;
+      $('wizStepLabel').textContent = 'STEP 2/2 · VERIFY CHIPS';
+      await scanWizardModels();
+    };
+  }
+  if ($('wizBack')) {
+    $('wizBack').onclick = () => {
+      $('wizStep2').hidden = true;
+      $('wizStep1').hidden = false;
+      $('wizStepLabel').textContent = 'STEP 1/2 · CONNECT ENGINE';
+    };
+  }
+  if ($('wizRescan')) {
+    $('wizRescan').onclick = () => scanWizardModels();
+  }
+  if ($('wizFinish')) {
+    $('wizFinish').onclick = async () => {
+      const modeVal = document.querySelector('input[name="wizMode"]:checked')?.value || 'external';
+      let comfyPatch;
+      if (modeVal === 'managed') {
+        const flags = ($('wizExtraArgs')?.value.trim() || '').split(/\s+/).filter(Boolean);
+        comfyPatch = {
+          mode: 'managed',
+          url: $('wizManagedUrl')?.value.trim() || 'http://127.0.0.1:8188',
+          comfy_dir: $('wizComfyDir')?.value.trim() || '',
+          python_path: $('wizPythonPath')?.value.trim() || '',
+          extra_args: flags,
+          auto_start: true,
+          configured: true,
+        };
+      } else {
+        comfyPatch = {
+          mode: 'external',
+          url: $('wizUrl')?.value.trim() || 'http://127.0.0.1:8188',
+          configured: true,
+        };
+      }
+      await api.saveSettings({ comfy: comfyPatch });
+      $('wizardModal').classList.remove('open');
+      refreshHealth();
+      toast('Cartridge configured!');
+    };
+  }
+}
+
+async function probeWizardUrl(url) {
+  const banner = $('wizProbeBanner');
+  const text = $('wizProbeText');
+  if (!banner || !text) return;
+  banner.className = 'wiz-banner';
+  text.textContent = `Probing ${url}…`;
+  try {
+    const h = await api.comfyHealth(url);
+    if (h.running) {
+      banner.className = 'wiz-banner ok';
+      text.textContent = `Detected ComfyUI at ${h.url} · ${h.gpu || 'GPU ready'}${h.vram_total ? ` (${h.vram_free}/${h.vram_total} GB VRAM)` : ''}`;
+    } else {
+      banner.className = 'wiz-banner bad';
+      text.textContent = `No ComfyUI found at ${url} — start ComfyUI, point to an existing folder, or use Demo Chip.`;
+    }
+  } catch (e) {
+    banner.className = 'wiz-banner bad';
+    text.textContent = `Probe failed: ${e.message}`;
+  }
+}
+
+async function scanWizardModels() {
+  const list = $('wizChecklist');
+  const hint = $('wizStep2Hint');
+  if (!list) return;
+  const modeVal = document.querySelector('input[name="wizMode"]:checked')?.value || 'external';
+  const url = modeVal === 'managed'
+    ? ($('wizManagedUrl')?.value.trim() || 'http://127.0.0.1:8188')
+    : ($('wizUrl')?.value.trim() || 'http://127.0.0.1:8188');
+  hint.textContent = `Checking ComfyUI API & models at ${url}…`;
+  list.innerHTML = '';
+  try {
+    const m = await api.comfyModels(url);
+    const checks = m.checks || [];
+    hint.textContent = m.ok
+      ? `Connected via ${m.source}. Ready to insert cartridge.`
+      : 'ComfyUI is offline — start it or verify paths, then click Re-scan.';
+    list.innerHTML = checks.map((c) => {
+      const badgeCls = c.ok ? 'ok' : (c.required ? 'bad' : 'opt');
+      const badgeTxt = c.ok ? 'OK' : (c.required ? 'MISSING' : 'OPTIONAL');
+      return `<div class="wiz-check-row">
+        <div class="wiz-check-info">
+          <b>${c.label}</b>
+          <span>${c.detail}${c.folder && !c.ok ? ` · Folder: <code>${c.folder}</code>` : ''}</span>
+        </div>
+        <span class="wiz-badge ${badgeCls}">${badgeTxt}</span>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    hint.textContent = `Failed to query models: ${e.message}`;
+  }
+}
+
+function openWizard() {
+  if (!$('wizardModal')) return;
+  $('wizStep1').hidden = false;
+  $('wizStep2').hidden = true;
+  $('wizStepLabel').textContent = 'STEP 1/2 · CONNECT ENGINE';
+  $('wizardModal').classList.add('open');
+  probeWizardUrl($('wizUrl')?.value.trim() || 'http://127.0.0.1:8188');
+}
+
+// ---------------------------------------------------------------- timeline
+function wireTimeline() {
+  $('btnAddFrame').onclick = () => { pushUndo(); addFrame(false); afterFrameEdit(); };
+  $('btnDupFrame').onclick = () => { pushUndo(); addFrame(true); afterFrameEdit(); };
+  $('btnMoveFrameL').onclick = () => { pushUndo(); moveFrame(-1); afterFrameEdit(); };
+  $('btnMoveFrameR').onclick = () => { pushUndo(); moveFrame(1); afterFrameEdit(); };
+  $('btnDelFrame').onclick = () => { pushUndo(); deleteFrame(); afterFrameEdit(); };
+  $('fpsInput').onchange = (e) => { state.project.fps = Math.max(1, Math.min(30, parseInt(e.target.value, 10) || 10)); scheduleSave(); };
+  $('onionCheck').onchange = (e) => { state.onion = e.target.checked; $('onionToggle').classList.toggle('active', state.onion); render(); };
+  $('onionNextCheck').onchange = (e) => { state.onionNext = e.target.checked; render(); };
+  $('pingPongCheck').onchange = (e) => { state.pingPong = e.target.checked; };
+  $('onionToggle').onclick = () => { state.onion = !state.onion; $('onionCheck').checked = state.onion; $('onionToggle').classList.toggle('active', state.onion); render(); };
+  $('gridToggle').onclick = () => { state.showGrid = !state.showGrid; $('gridToggle').classList.toggle('active', state.showGrid); render(); };
+  $('btnPlay').onclick = togglePlay;
+  $('btnExportGif').onclick = () => exportFormat('gif');
+}
+
+function togglePlay() {
+  if (state.playing) {
+    state.playing = false;
+    clearInterval(playTimer);
+    $('btnPlay').textContent = '▶ play';
+    return;
+  }
+  if (state.project.frames.length < 2) { toast('Add frames to play an animation', true); return; }
+  state.playing = true;
+  playDir = 1;
+  $('btnPlay').textContent = '⏸ stop';
+  playTimer = setInterval(() => {
+    const n = state.project.frames.length;
+    if (state.pingPong) {
+      let nxt = state.project.current + playDir;
+      if (nxt >= n) { playDir = -1; nxt = Math.max(0, n - 2); }
+      else if (nxt < 0) { playDir = 1; nxt = Math.min(n - 1, 1); }
+      state.project.current = nxt;
+    } else {
+      state.project.current = (state.project.current + 1) % n;
+    }
+    render();
+    renderFrames();
+  }, 1000 / Math.max(1, state.project.fps));
+}
+
+// ---------------------------------------------------------------- export
+function wireExport() {
+  $('expClose').onclick = () => $('exportModal').classList.remove('open');
+  $('expPng').onclick = () => {
+    const s = parseInt($('expScale').value, 10);
+    downloadCanvas(frameCanvas(frame(), s), `${state.project.name.replace(/\s+/g, '-')}-${s}x.png`);
+  };
+  $('expSheet').onclick = () => exportFormat('sheet');
+  $('expGif').onclick = () => exportFormat('gif');
+  $('expWebp').onclick = () => exportFormat('webp');
+  $('expApng').onclick = () => exportFormat('apng');
+  $('expAse').onclick = () => exportFormat('ase');
+  $('expZip').onclick = () => exportFormat('zip');
+  $('expJson').onclick = () => {
+    const blob = new Blob([JSON.stringify(exportProjectJSON(), null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    download(url, `${state.project.name.replace(/\s+/g, '-')}.json`);
+  };
+}
+
+async function exportFormat(fmt) {
+  const s = parseInt($('expScale')?.value || '8', 10);
+  const fps = parseInt($('expFps')?.value || state.project.fps, 10);
+  const cols = parseInt($('expCols')?.value || '0', 10);
+  const pad = parseInt($('expPad')?.value || '0', 10);
+  const spacing = parseInt($('expSpace')?.value || '0', 10);
+  const pot = $('expPot')?.checked || false;
+  const pp = $('expPingPong')?.checked || false;
+  const atlasFmt = $('expAtlasFmt')?.value || 'generic';
+  const frames = state.project.frames.map((f) => frameCanvas(f, 1).toDataURL('image/png'));
+  const slug = (state.project.name || 'sprite').replace(/\s+/g, '-');
+  try {
+    const rec = await api.exportAnim({
+      frames_b64: frames, fps, scale: s, format: fmt,
+      columns: cols, padding: pad, spacing, power_of_two: pot,
+      ping_pong: pp, atlas_format: atlasFmt, name: slug,
+      palette: state.project.palette,
+    });
+    const urlMap = {
+      gif: [rec.gif_url, `${slug}.gif`],
+      webp: [rec.webp_url, `${slug}.webp`],
+      apng: [rec.apng_url, `${slug}.apng`],
+      ase: [rec.ase_url, `${slug}.ase`],
+      zip: [rec.zip_url, `${slug}.zip`],
+      sheet: [rec.sheet_url, `${slug}-sheet.png`],
+    };
+    const target = urlMap[fmt];
+    if (target && target[0]) download(target[0], target[1]);
+    toast(`${fmt.toUpperCase()} exported`);
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- keys & toolbar
+function wireKeys() {
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    const k = e.key.toLowerCase();
+    const map = {
+      b: 'pencil', e: 'eraser', g: 'fill', c: 'replace', s: 'shade',
+      l: 'line', r: 'rect', o: 'ellipse', i: 'eyedropper', h: 'pan',
+    };
+    if (map[k]) {
+      state.tool = map[k];
+      document.querySelectorAll('.tool[data-tool]').forEach((t) => t.classList.toggle('active', t.dataset.tool === state.tool));
+      return;
+    }
+    if (e.ctrlKey && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+    if (e.ctrlKey && k === 'y') { e.preventDefault(); redo(); return; }
+    if (k === '[') { state.brush = Math.max(1, state.brush - 1); $('brushSize').textContent = state.brush; }
+    if (k === ']') { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; }
+    if (k === '+' || k === '=') setZoom(state.zoom + 1);
+    if (k === '-') setZoom(state.zoom - 1);
+    if (k === 'arrowright') { state.project.current = Math.min(state.project.frames.length - 1, state.project.current + 1); render(); renderFrames(); }
+    if (k === 'arrowleft') { state.project.current = Math.max(0, state.project.current - 1); render(); renderFrames(); }
+    if (k === 'delete' || k === 'backspace') {
+      pushUndo();
+      layer().data.fill(0);
+      render(); renderPanels(); scheduleSave();
+    }
+  });
+
+  document.querySelectorAll('.tool[data-tool]').forEach((t) => {
+    t.onclick = () => {
+      state.tool = t.dataset.tool;
+      document.querySelectorAll('.tool[data-tool]').forEach((x) => x.classList.toggle('active', x === t));
+    };
+  });
+  $('btnShapeFill').onclick = () => {
+    state.shapeFill = !state.shapeFill;
+    $('btnShapeFill').classList.toggle('active', state.shapeFill);
+  };
+  const symCycle = ['none', 'h', 'v', 'hv'];
+  $('btnSymmetry').onclick = () => {
+    const nxt = symCycle[(symCycle.indexOf(state.symmetry) + 1) % symCycle.length];
+    state.symmetry = nxt;
+    $('btnSymmetry').classList.toggle('active', nxt !== 'none');
+    $('btnSymmetry').title = `Symmetry: ${nxt}`;
+    render();
+  };
+  $('btnFlipH').onclick = () => { flipLayerH(); render(); renderPanels(); scheduleSave(); };
+  $('btnFlipV').onclick = () => { flipLayerV(); render(); renderPanels(); scheduleSave(); };
+  $('btnRotate90').onclick = () => {
+    if (!rotateLayer90()) toast('Rotate 90° requires square canvas', true);
+    else { render(); renderPanels(); scheduleSave(); }
+  };
+
+  $('zoomIn').onclick = () => setZoom(state.zoom + 1);
+  $('zoomOut').onclick = () => setZoom(state.zoom - 1);
+  $('zoomFit').onclick = fitZoom;
+  $('sizeUp').onclick = () => { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; };
+  $('sizeDown').onclick = () => { state.brush = Math.max(1, state.brush - 1); $('brushSize').textContent = state.brush; };
+  $('btnUndo').onclick = () => undo();
+  $('btnRedo').onclick = () => redo();
+}
+
+function undo() { if (undoState()) { render(); renderPanels(); } }
+function redo() { if (redoState()) { render(); renderPanels(); } }
+
+boot();

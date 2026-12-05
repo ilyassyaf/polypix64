@@ -1,0 +1,1151 @@
+use crate::config::{AppConfig, ConnectionMode};
+use anyhow::{anyhow, bail, Context, Result};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::process::{Child, Command};
+use tokio::sync::{Mutex, RwLock};
+use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+pub const DEFAULT_SAMPLERS: &[&str] = &[
+    "res_multistep",
+    "euler",
+    "euler_ancestral",
+    "dpmpp_2m",
+    "dpmpp_sde",
+    "uni_pc",
+    "ddim",
+    "lcm",
+];
+
+pub const DEFAULT_SCHEDULERS: &[&str] = &[
+    "simple",
+    "normal",
+    "karras",
+    "exponential",
+    "sgm_uniform",
+    "beta",
+    "ddim_uniform",
+];
+
+const MODEL_EXTS: &[&str] = &["safetensors", "ckpt", "pt", "gguf"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComfyHealth {
+    pub ok: bool,
+    pub running: bool,
+    pub mode: String,
+    pub url: String,
+    pub configured: bool,
+    pub gpu: Option<String>,
+    pub vram_total: Option<f64>,
+    pub vram_free: Option<f64>,
+    pub comfy_version: Option<String>,
+    pub python_version: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelCheck {
+    pub id: String,
+    pub label: String,
+    pub ok: bool,
+    pub required: bool,
+    pub detail: String,
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComfyModels {
+    pub ok: bool,
+    pub source: String,
+    pub diffusion_models: Vec<String>,
+    pub gguf_models: Vec<String>,
+    pub checkpoints: Vec<String>,
+    pub loras: Vec<String>,
+    pub text_encoders: Vec<String>,
+    pub vae: Vec<String>,
+    pub samplers: Vec<String>,
+    pub schedulers: Vec<String>,
+    pub nodes_present: Vec<String>,
+    pub missing_nodes: Vec<String>,
+    pub checks: Vec<ModelCheck>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueStatus {
+    pub running: usize,
+    pub pending: usize,
+}
+
+#[derive(Clone)]
+pub struct ComfyManager {
+    http: reqwest::Client,
+    pub config: Arc<RwLock<AppConfig>>,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl ComfyManager {
+    pub fn new(config: Arc<RwLock<AppConfig>>) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            http,
+            config,
+            child: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub async fn probe_health(&self, override_url: Option<&str>) -> ComfyHealth {
+        let cfg = self.config.read().await.clone();
+        if cfg.comfy.mode == ConnectionMode::Mock && override_url.is_none() {
+            return ComfyHealth {
+                ok: true,
+                running: true,
+                mode: "mock".to_string(),
+                url: String::new(),
+                configured: cfg.comfy.configured,
+                gpu: Some("9999-in-1 Demo Chip".to_string()),
+                vram_total: Some(64.0),
+                vram_free: Some(64.0),
+                comfy_version: Some("demo-9999".to_string()),
+                python_version: None,
+                error: None,
+            };
+        }
+
+        let url = override_url
+            .unwrap_or(&cfg.comfy.url)
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if url.is_empty() {
+            return ComfyHealth {
+                ok: false,
+                running: false,
+                mode: cfg.comfy.mode.as_str().to_string(),
+                url,
+                configured: cfg.comfy.configured,
+                gpu: None,
+                vram_total: None,
+                vram_free: None,
+                comfy_version: None,
+                python_version: None,
+                error: Some("ComfyUI URL is empty".to_string()),
+            };
+        }
+
+        let stats_url = format!("{url}/system_stats");
+        match self
+            .http
+            .get(&stats_url)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(v) => {
+                    let dev = v
+                        .get("devices")
+                        .and_then(|d| d.as_array())
+                        .and_then(|a| a.first());
+                    let gpu = dev
+                        .and_then(|d| d.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string());
+                    let vram_total = dev
+                        .and_then(|d| d.get("vram_total"))
+                        .and_then(|n| n.as_f64())
+                        .map(|b| (b / 1e9 * 10.0).round() / 10.0);
+                    let vram_free = dev
+                        .and_then(|d| d.get("vram_free"))
+                        .and_then(|n| n.as_f64())
+                        .map(|b| (b / 1e9 * 10.0).round() / 10.0);
+                    let comfy_version = v
+                        .get("system")
+                        .and_then(|s| s.get("comfyui_version"))
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.to_string());
+                    let python_version = v
+                        .get("system")
+                        .and_then(|s| s.get("python_version"))
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.to_string());
+
+                    ComfyHealth {
+                        ok: true,
+                        running: true,
+                        mode: cfg.comfy.mode.as_str().to_string(),
+                        url,
+                        configured: cfg.comfy.configured,
+                        gpu,
+                        vram_total,
+                        vram_free,
+                        comfy_version,
+                        python_version,
+                        error: None,
+                    }
+                }
+                Err(e) => ComfyHealth {
+                    ok: false,
+                    running: false,
+                    mode: cfg.comfy.mode.as_str().to_string(),
+                    url,
+                    configured: cfg.comfy.configured,
+                    gpu: None,
+                    vram_total: None,
+                    vram_free: None,
+                    comfy_version: None,
+                    python_version: None,
+                    error: Some(format!("Invalid /system_stats JSON: {e}")),
+                },
+            },
+            Ok(resp) => ComfyHealth {
+                ok: false,
+                running: false,
+                mode: cfg.comfy.mode.as_str().to_string(),
+                url,
+                configured: cfg.comfy.configured,
+                gpu: None,
+                vram_total: None,
+                vram_free: None,
+                comfy_version: None,
+                python_version: None,
+                error: Some(format!("ComfyUI returned HTTP {}", resp.status())),
+            },
+            Err(e) => ComfyHealth {
+                ok: false,
+                running: false,
+                mode: cfg.comfy.mode.as_str().to_string(),
+                url: url.clone(),
+                configured: cfg.comfy.configured,
+                gpu: None,
+                vram_total: None,
+                vram_free: None,
+                comfy_version: None,
+                python_version: None,
+                error: Some(format!("Unreachable at {url}: {e}")),
+            },
+        }
+    }
+
+    pub async fn probe_models(&self, override_url: Option<&str>) -> ComfyModels {
+        let cfg = self.config.read().await.clone();
+        if cfg.comfy.mode == ConnectionMode::Mock && override_url.is_none() {
+            return ComfyModels {
+                ok: true,
+                source: "mock".to_string(),
+                diffusion_models: vec!["procedural-mock".to_string()],
+                gguf_models: vec![],
+                checkpoints: vec![],
+                loras: vec![],
+                text_encoders: vec![],
+                vae: vec![],
+                samplers: DEFAULT_SAMPLERS.iter().map(|s| (*s).to_string()).collect(),
+                schedulers: DEFAULT_SCHEDULERS.iter().map(|s| (*s).to_string()).collect(),
+                nodes_present: vec![],
+                missing_nodes: vec![],
+                checks: vec![ModelCheck {
+                    id: "comfy_online".into(),
+                    label: "9999-in-1 Demo Chip".into(),
+                    ok: true,
+                    required: true,
+                    detail: "Offline procedural mode active".into(),
+                    folder: String::new(),
+                }],
+            };
+        }
+
+        let url = override_url
+            .unwrap_or(&cfg.comfy.url)
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+
+        if !url.is_empty() {
+            let info_url = format!("{url}/object_info");
+            if let Ok(resp) = self
+                .http
+                .get(&info_url)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(info) = resp.json::<Value>().await {
+                        return parse_object_info(&info, &cfg);
+                    }
+                }
+            }
+        }
+
+        // Offline fallback: if user provided comfy_dir, scan models folder directly.
+        if !cfg.comfy.comfy_dir.trim().is_empty() {
+            let dir = PathBuf::from(&cfg.comfy.comfy_dir);
+            if dir.exists() {
+                return scan_comfy_dir_models(&dir, &cfg);
+            }
+        }
+
+        offline_models(&cfg, &url)
+    }
+
+    pub async fn ensure_running(&self) -> Result<()> {
+        let cfg = self.config.read().await.clone();
+        match cfg.comfy.mode {
+            ConnectionMode::Mock => Ok(()),
+            ConnectionMode::External => {
+                let h = self.probe_health(None).await;
+                if h.running {
+                    Ok(())
+                } else {
+                    bail!(
+                        "ComfyUI is not reachable at {}. Start your ComfyUI server or switch to Managed mode in Settings.",
+                        cfg.comfy.url
+                    );
+                }
+            }
+            ConnectionMode::Managed => {
+                if self.probe_health(None).await.running {
+                    return Ok(());
+                }
+                let mut guard = self.child.lock().await;
+                if self.probe_health(None).await.running {
+                    return Ok(());
+                }
+                if cfg.comfy.comfy_dir.trim().is_empty() || cfg.comfy.python_path.trim().is_empty() {
+                    bail!("Managed mode requires both ComfyUI folder and Python executable path in Settings.");
+                }
+                let comfy_dir = PathBuf::from(&cfg.comfy.comfy_dir);
+                let main_py = comfy_dir.join("main.py");
+                let python_bin = PathBuf::from(&cfg.comfy.python_path);
+                if !main_py.exists() {
+                    bail!("ComfyUI main.py not found at {}", main_py.display());
+                }
+                if !python_bin.exists() {
+                    bail!("Python executable not found at {}", python_bin.display());
+                }
+                if !cfg.comfy.auto_start {
+                    bail!("ComfyUI is asleep and auto_start is disabled.");
+                }
+
+                let data_dir = cfg.data_dir_path();
+                std::fs::create_dir_all(&data_dir)?;
+                let log_file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(data_dir.join("comfy.log"))?;
+                let log_err = log_file.try_clone()?;
+
+                let (host, port) = parse_host_port(&cfg.comfy.url);
+                let mut cmd = Command::new(&python_bin);
+                cmd.arg(&main_py)
+                    .arg("--listen")
+                    .arg(&host)
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .args(&cfg.comfy.extra_args)
+                    .current_dir(&comfy_dir)
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::from(log_err))
+                    .kill_on_drop(true);
+
+                #[cfg(windows)]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+
+                let child = cmd
+                    .spawn()
+                    .with_context(|| format!("Failed to launch {}", python_bin.display()))?;
+                *guard = Some(child);
+                drop(guard);
+
+                let deadline = Instant::now() + Duration::from_secs(cfg.comfy.boot_timeout_secs);
+                while Instant::now() < deadline {
+                    if self.probe_health(None).await.running {
+                        return Ok(());
+                    }
+                    {
+                        let mut g = self.child.lock().await;
+                        if let Some(ch) = g.as_mut() {
+                            if let Ok(Some(status)) = ch.try_wait() {
+                                *g = None;
+                                bail!("Managed ComfyUI exited early with status {status}. Check data/comfy.log.");
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                bail!("Managed ComfyUI did not respond within {}s", cfg.comfy.boot_timeout_secs);
+            }
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        let mut guard = self.child.lock().await;
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+    }
+
+    pub async fn interrupt(&self) -> bool {
+        let cfg = self.config.read().await.clone();
+        if cfg.comfy.mode == ConnectionMode::Mock {
+            return true;
+        }
+        let url = format!("{}/interrupt", cfg.comfy.url.trim_end_matches('/'));
+        self.http
+            .post(url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false)
+    }
+
+    pub async fn queue_status(&self) -> QueueStatus {
+        let cfg = self.config.read().await.clone();
+        if cfg.comfy.mode == ConnectionMode::Mock {
+            return QueueStatus { running: 0, pending: 0 };
+        }
+        let url = format!("{}/queue", cfg.comfy.url.trim_end_matches('/'));
+        if let Ok(resp) = self.http.get(url).timeout(Duration::from_secs(3)).send().await {
+            if let Ok(d) = resp.json::<Value>().await {
+                let running = d
+                    .get("queue_running")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let pending = d
+                    .get("queue_pending")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                return QueueStatus { running, pending };
+            }
+        }
+        QueueStatus { running: 0, pending: 0 }
+    }
+
+    pub async fn upload_image(&self, png_bytes: Vec<u8>, name: Option<&str>) -> Result<String> {
+        let cfg = self.config.read().await.clone();
+        let url = format!("{}/upload/image", cfg.comfy.url.trim_end_matches('/'));
+        let fname = name
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("polypix_init_{}.png", &Uuid::new_v4().simple().to_string()[..10]));
+
+        let part = reqwest::multipart::Part::bytes(png_bytes)
+            .file_name(fname.clone())
+            .mime_str("image/png")?;
+        let form = reqwest::multipart::Form::new()
+            .part("image", part)
+            .text("overwrite", "true")
+            .text("type", "input");
+
+        let resp = self.http.post(url).multipart(form).send().await?;
+        if !resp.status().is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            bail!("ComfyUI upload failed: {txt}");
+        }
+        let body: Value = resp.json().await?;
+        Ok(body
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&fname)
+            .to_string())
+    }
+
+    /// Execute a ComfyUI workflow over WebSocket + `/prompt`, then fetch output PNG bytes via `/history` + `/view`.
+    pub async fn run_workflow_ws(&self, workflow: Value, save_node: &str, timeout_secs: u64) -> Result<Vec<Vec<u8>>> {
+        self.ensure_running().await?;
+        let cfg = self.config.read().await.clone();
+        let base = cfg.comfy.url.trim_end_matches('/').to_string();
+        let cid = Uuid::new_v4().simple().to_string();
+
+        let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+            format!("wss://{rest}")
+        } else if let Some(rest) = base.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            format!("ws://{base}")
+        };
+        let ws_url = format!("{ws_base}/ws?clientId={cid}");
+        let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+            .await
+            .with_context(|| format!("Failed to connect ComfyUI WebSocket at {ws_url}"))?;
+
+        let prompt_resp = self
+            .http
+            .post(format!("{base}/prompt"))
+            .json(&json!({ "prompt": workflow, "client_id": cid }))
+            .send()
+            .await?;
+        if !prompt_resp.status().is_success() {
+            let txt = prompt_resp.text().await.unwrap_or_default();
+            bail!("ComfyUI rejected workflow: {txt}");
+        }
+        let prompt_json: Value = prompt_resp.json().await?;
+        let pid = prompt_json
+            .get("prompt_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow!("ComfyUI response missing prompt_id"))?
+            .to_string();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(10));
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                bail!("ComfyUI workflow timed out after {timeout_secs}s");
+            }
+            match tokio::time::timeout(rem, ws.next()).await {
+                Ok(Some(Ok(Message::Text(txt)))) => {
+                    if let Ok(ev) = serde_json::from_str::<Value>(&txt) {
+                        let ev_type = ev.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        let data = ev.get("data");
+                        let ev_pid = data.and_then(|d| d.get("prompt_id")).and_then(|p| p.as_str());
+                        if ev_pid == Some(pid.as_str()) {
+                            if ev_type == "execution_error" {
+                                bail!("ComfyUI execution_error: {}", ev);
+                            }
+                            if ev_type == "execution_success"
+                                || (ev_type == "executing"
+                                    && data
+                                        .and_then(|d| d.get("node"))
+                                        .map(|n| n.is_null())
+                                        .unwrap_or(false))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+                Ok(Some(Err(e))) => bail!("ComfyUI WebSocket error: {e}"),
+                Err(_) => bail!("ComfyUI workflow timed out"),
+                _ => {}
+            }
+        }
+
+        let mut item_opt: Option<Value> = None;
+        for _ in 0..12 {
+            let hist: Value = self
+                .http
+                .get(format!("{base}/history/{pid}"))
+                .send()
+                .await?
+                .json()
+                .await?;
+            if let Some(entry) = hist.get(&pid) {
+                let status = entry.get("status");
+                if status.and_then(|s| s.get("status_str")).and_then(|s| s.as_str()) == Some("error")
+                {
+                    bail!("ComfyUI execution error: {}", status.unwrap_or(&Value::Null));
+                }
+                if entry.get("outputs").is_some() {
+                    item_opt = Some(entry.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let item = item_opt.ok_or_else(|| anyhow!("Missing history entry for prompt {pid}"))?;
+        let mut images = item
+            .get("outputs")
+            .and_then(|o| o.get(save_node))
+            .and_then(|n| n.get("images"))
+            .and_then(|a| a.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        images.sort_by(|a, b| {
+            let fa = a.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+            let fb = b.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+            fa.cmp(fb)
+        });
+
+        let mut out = Vec::with_capacity(images.len());
+        for info in images {
+            let filename = info.get("filename").and_then(|x| x.as_str()).unwrap_or("");
+            let subfolder = info.get("subfolder").and_then(|x| x.as_str()).unwrap_or("");
+            let img_type = info.get("type").and_then(|x| x.as_str()).unwrap_or("output");
+            let view_resp = self
+                .http
+                .get(format!("{base}/view"))
+                .query(&[
+                    ("filename", filename),
+                    ("subfolder", subfolder),
+                    ("type", img_type),
+                ])
+                .send()
+                .await?;
+            if !view_resp.status().is_success() {
+                bail!("ComfyUI /view failed with HTTP {}", view_resp.status());
+            }
+            out.push(view_resp.bytes().await?.to_vec());
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkflowParams {
+    pub prompt: String,
+    pub width: u32,
+    pub height: u32,
+    pub seed: u64,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub batch: u32,
+    pub init_image: Option<String>,
+    pub mask_image: Option<String>,
+    pub denoise: f64,
+    pub unet: Option<String>,
+    pub clip: Option<String>,
+    pub vae: Option<String>,
+    pub lora: Option<String>,
+    pub lora_strength: Option<f64>,
+    pub sampler: Option<String>,
+    pub scheduler: Option<String>,
+    pub shift: Option<f64>,
+    pub negative_prompt: Option<String>,
+}
+
+pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
+    let s = &cfg.pipeline;
+    let unet_name = p.unet.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.unet);
+    let clip_name = p.clip.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.clip);
+    let vae_name = p.vae.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.vae);
+    let lora_name = p.lora.as_deref().unwrap_or(&s.lora);
+    let lora_str = p.lora_strength.unwrap_or(s.lora_strength);
+    let use_steps = p.steps.unwrap_or(s.steps);
+    let use_cfg = p.cfg.unwrap_or(s.cfg);
+    let use_sampler = p.sampler.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.sampler);
+    let use_scheduler = p
+        .scheduler
+        .as_deref()
+        .filter(|x| !x.is_empty())
+        .unwrap_or(&s.scheduler);
+    let use_shift = p.shift.unwrap_or(s.shift);
+    let neg = p
+        .negative_prompt
+        .as_deref()
+        .unwrap_or(&s.negative_prompt)
+        .trim();
+
+    let node_5 = if neg.is_empty() {
+        json!({
+            "class_type": "ConditioningZeroOut",
+            "inputs": { "conditioning": ["4", 0] }
+        })
+    } else {
+        json!({
+            "class_type": "CLIPTextEncode",
+            "inputs": { "text": neg, "clip": ["2", 0] }
+        })
+    };
+
+    let mut wf = json!({
+        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": unet_name, "weight_dtype": "default" } },
+        "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": clip_name, "type": "lumina2", "device": "default" } },
+        "3": { "class_type": "VAELoader", "inputs": { "vae_name": vae_name } },
+        "4": { "class_type": "CLIPTextEncode", "inputs": { "text": p.prompt, "clip": ["2", 0] } },
+        "5": node_5,
+        "6": { "class_type": "EmptySD3LatentImage", "inputs": { "width": p.width, "height": p.height, "batch_size": p.batch.clamp(1, 4) } },
+        "7": { "class_type": "ModelSamplingAuraFlow", "inputs": { "shift": use_shift, "model": ["1", 0] } },
+        "8": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": p.seed,
+                "steps": use_steps,
+                "cfg": use_cfg,
+                "sampler_name": use_sampler,
+                "scheduler": use_scheduler,
+                "denoise": p.denoise,
+                "model": ["7", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["6", 0]
+            }
+        },
+        "9": { "class_type": "VAEDecode", "inputs": { "samples": ["8", 0], "vae": ["3", 0] } },
+        "10": { "class_type": "SaveImage", "inputs": { "images": ["9", 0], "filename_prefix": "polypix64" } }
+    });
+
+    if let Some(init_img) = p.init_image.as_deref().filter(|x| !x.is_empty()) {
+        wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
+        wf["21"] = json!({ "class_type": "VAEEncode", "inputs": { "pixels": ["20", 0], "vae": ["3", 0] } });
+        wf["8"]["inputs"]["latent_image"] = json!(["21", 0]);
+        if let Some(mask_img) = p.mask_image.as_deref().filter(|x| !x.is_empty()) {
+            wf["22"] = json!({ "class_type": "LoadImageMask", "inputs": { "image": mask_img, "channel": "red" } });
+            wf["23"] = json!({ "class_type": "SetLatentNoiseMask", "inputs": { "samples": ["21", 0], "mask": ["22", 0] } });
+            wf["8"]["inputs"]["latent_image"] = json!(["23", 0]);
+        }
+    }
+
+    if lora_str != 0.0 && !lora_name.trim().is_empty() {
+        wf["11"] = json!({
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": { "lora_name": lora_name, "strength_model": lora_str, "model": ["1", 0] }
+        });
+        wf["7"]["inputs"]["model"] = json!(["11", 0]);
+    }
+
+    wf
+}
+
+pub fn build_wan_workflow(
+    cfg: &AppConfig,
+    prompt: &str,
+    width: u32,
+    height: u32,
+    length: u32,
+    seed: u64,
+    init_image: Option<&str>,
+) -> Value {
+    let s = &cfg.pipeline;
+    let mut wf = json!({
+        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": s.wan_unet, "weight_dtype": "default" } },
+        "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": s.wan_clip, "type": "wan", "device": "default" } },
+        "3": { "class_type": "VAELoader", "inputs": { "vae_name": s.wan_vae } },
+        "4": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
+        "5": { "class_type": "CLIPTextEncode", "inputs": { "text": s.video_negative_prompt, "clip": ["2", 0] } },
+        "6": { "class_type": "ModelSamplingSD3", "inputs": { "shift": s.wan_shift, "model": ["1", 0] } },
+        "7": { "class_type": "Wan22ImageToVideoLatent", "inputs": { "vae": ["3", 0], "width": width, "height": height, "length": length, "batch_size": 1 } },
+        "8": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": seed,
+                "steps": s.video_steps,
+                "cfg": s.video_cfg,
+                "sampler_name": s.video_sampler,
+                "scheduler": s.video_scheduler,
+                "denoise": 1.0,
+                "model": ["6", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["7", 0]
+            }
+        },
+        "9": { "class_type": "VAEDecode", "inputs": { "samples": ["8", 0], "vae": ["3", 0] } },
+        "10": { "class_type": "SaveImage", "inputs": { "images": ["9", 0], "filename_prefix": "polypix64vid" } }
+    });
+    if let Some(init_img) = init_image.filter(|x| !x.is_empty()) {
+        wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
+        wf["7"]["inputs"]["start_image"] = json!(["20", 0]);
+    }
+    wf
+}
+
+fn extract_node_choices(info: &Value, node: &str, field: &str) -> Vec<String> {
+    info.get(node)
+        .and_then(|n| n.get("input"))
+        .and_then(|i| i.get("required"))
+        .and_then(|r| r.get(field))
+        .and_then(|f| f.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|list| list.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn parse_object_info(info: &Value, cfg: &AppConfig) -> ComfyModels {
+    let diffusion_models = extract_node_choices(info, "UNETLoader", "unet_name");
+    let gguf_models = extract_node_choices(info, "UnetLoaderGGUF", "unet_name");
+    let checkpoints = extract_node_choices(info, "CheckpointLoaderSimple", "ckpt_name");
+    let text_encoders = extract_node_choices(info, "CLIPLoader", "clip_name");
+    let vae = extract_node_choices(info, "VAELoader", "vae_name");
+
+    let mut lora_set = BTreeSet::new();
+    for l in extract_node_choices(info, "LoraLoaderModelOnly", "lora_name") {
+        lora_set.insert(l);
+    }
+    for l in extract_node_choices(info, "LoraLoader", "lora_name") {
+        lora_set.insert(l);
+    }
+    let loras: Vec<String> = lora_set.into_iter().collect();
+
+    let mut samplers = extract_node_choices(info, "KSampler", "sampler_name");
+    if samplers.is_empty() {
+        samplers = DEFAULT_SAMPLERS.iter().map(|s| (*s).to_string()).collect();
+    }
+    let mut schedulers = extract_node_choices(info, "KSampler", "scheduler");
+    if schedulers.is_empty() {
+        schedulers = DEFAULT_SCHEDULERS.iter().map(|s| (*s).to_string()).collect();
+    }
+
+    let required_nodes = [
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "ModelSamplingAuraFlow",
+        "KSampler",
+        "VAEDecode",
+        "SaveImage",
+    ];
+    let mut nodes_present = Vec::new();
+    let mut missing_nodes = Vec::new();
+    for node in required_nodes {
+        if info.get(node).is_some() {
+            nodes_present.push(node.to_string());
+        } else {
+            missing_nodes.push(node.to_string());
+        }
+    }
+
+    let checks = build_model_checks(
+        true,
+        &nodes_present,
+        &missing_nodes,
+        &diffusion_models,
+        &gguf_models,
+        &checkpoints,
+        &text_encoders,
+        &vae,
+        &loras,
+        cfg,
+    );
+
+    ComfyModels {
+        ok: true,
+        source: "comfy_api".to_string(),
+        diffusion_models,
+        gguf_models,
+        checkpoints,
+        loras,
+        text_encoders,
+        vae,
+        samplers,
+        schedulers,
+        nodes_present,
+        missing_nodes,
+        checks,
+    }
+}
+
+fn scan_dir_models(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                if MODEL_EXTS.contains(&ext.to_ascii_lowercase().as_str()) {
+                    if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn scan_comfy_dir_models(comfy_dir: &Path, cfg: &AppConfig) -> ComfyModels {
+    let models = comfy_dir.join("models");
+    let diffusion_models = scan_dir_models(&models.join("diffusion_models"));
+    let unet_gguf = scan_dir_models(&models.join("unet"));
+    let checkpoints = scan_dir_models(&models.join("checkpoints"));
+    let loras = scan_dir_models(&models.join("loras"));
+    let text_encoders = scan_dir_models(&models.join("text_encoders"));
+    let vae = scan_dir_models(&models.join("vae"));
+    let checks = build_model_checks(
+        false,
+        &[],
+        &[],
+        &diffusion_models,
+        &unet_gguf,
+        &checkpoints,
+        &text_encoders,
+        &vae,
+        &loras,
+        cfg,
+    );
+    ComfyModels {
+        ok: false,
+        source: "disk_scan".to_string(),
+        diffusion_models,
+        gguf_models: unet_gguf,
+        checkpoints,
+        loras,
+        text_encoders,
+        vae,
+        samplers: DEFAULT_SAMPLERS.iter().map(|s| (*s).to_string()).collect(),
+        schedulers: DEFAULT_SCHEDULERS.iter().map(|s| (*s).to_string()).collect(),
+        nodes_present: vec![],
+        missing_nodes: vec![],
+        checks,
+    }
+}
+
+fn offline_models(cfg: &AppConfig, url: &str) -> ComfyModels {
+    let checks = vec![
+        ModelCheck {
+            id: "comfy_online".into(),
+            label: "ComfyUI API".into(),
+            ok: false,
+            required: true,
+            detail: format!("Offline — could not reach {url}"),
+            folder: String::new(),
+        },
+        ModelCheck {
+            id: "unet".into(),
+            label: format!("UNet ({})", cfg.pipeline.unet),
+            ok: false,
+            required: true,
+            detail: "Waiting for ComfyUI connection".into(),
+            folder: "models/diffusion_models/".into(),
+        },
+        ModelCheck {
+            id: "clip".into(),
+            label: format!("Text Encoder ({})", cfg.pipeline.clip),
+            ok: false,
+            required: true,
+            detail: "Waiting for ComfyUI connection".into(),
+            folder: "models/text_encoders/".into(),
+        },
+        ModelCheck {
+            id: "vae".into(),
+            label: format!("VAE ({})", cfg.pipeline.vae),
+            ok: false,
+            required: true,
+            detail: "Waiting for ComfyUI connection".into(),
+            folder: "models/vae/".into(),
+        },
+    ];
+    ComfyModels {
+        ok: false,
+        source: "offline".to_string(),
+        diffusion_models: vec![],
+        gguf_models: vec![],
+        checkpoints: vec![],
+        loras: vec![],
+        text_encoders: vec![],
+        vae: vec![],
+        samplers: DEFAULT_SAMPLERS.iter().map(|s| (*s).to_string()).collect(),
+        schedulers: DEFAULT_SCHEDULERS.iter().map(|s| (*s).to_string()).collect(),
+        nodes_present: vec![],
+        missing_nodes: vec![],
+        checks,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_model_checks(
+    online: bool,
+    nodes_present: &[String],
+    missing_nodes: &[String],
+    diffusion_models: &[String],
+    gguf_models: &[String],
+    checkpoints: &[String],
+    text_encoders: &[String],
+    vae: &[String],
+    loras: &[String],
+    cfg: &AppConfig,
+) -> Vec<ModelCheck> {
+    let has_name = |list: &[String], target: &str| -> bool {
+        let set: HashSet<&str> = list.iter().map(|s| s.as_str()).collect();
+        set.contains(target) || (!list.is_empty() && target.is_empty())
+    };
+    let unet_ok = has_name(diffusion_models, &cfg.pipeline.unet)
+        || has_name(gguf_models, &cfg.pipeline.unet)
+        || !diffusion_models.is_empty()
+        || !gguf_models.is_empty()
+        || !checkpoints.is_empty();
+    let unet_exact = has_name(diffusion_models, &cfg.pipeline.unet) || has_name(gguf_models, &cfg.pipeline.unet);
+    let clip_ok = has_name(text_encoders, &cfg.pipeline.clip) || !text_encoders.is_empty();
+    let clip_exact = has_name(text_encoders, &cfg.pipeline.clip);
+    let vae_ok = has_name(vae, &cfg.pipeline.vae) || !vae.is_empty();
+    let vae_exact = has_name(vae, &cfg.pipeline.vae);
+    let lora_ok = cfg.pipeline.lora.trim().is_empty() || has_name(loras, &cfg.pipeline.lora);
+
+    let mut checks = vec![ModelCheck {
+        id: "comfy_online".into(),
+        label: "ComfyUI API".into(),
+        ok: online,
+        required: true,
+        detail: if online {
+            "Connected and responding".into()
+        } else {
+            "ComfyUI server offline (showing disk scan)".into()
+        },
+        folder: String::new(),
+    }];
+
+    if online {
+        checks.push(ModelCheck {
+            id: "nodes".into(),
+            label: "Core ComfyUI Nodes".into(),
+            ok: missing_nodes.is_empty(),
+            required: true,
+            detail: if missing_nodes.is_empty() {
+                format!("{} required nodes ready", nodes_present.len())
+            } else {
+                format!("Missing nodes: {}", missing_nodes.join(", "))
+            },
+            folder: "custom_nodes / ComfyUI core".into(),
+        });
+    }
+
+    checks.push(ModelCheck {
+        id: "unet".into(),
+        label: format!("UNet / Diffusion ({})", cfg.pipeline.unet),
+        ok: unet_ok,
+        required: true,
+        detail: if unet_exact {
+            "Exact default model found".into()
+        } else if unet_ok {
+            format!(
+                "Found {} model(s) — pick your preferred one in Settings",
+                diffusion_models.len() + gguf_models.len() + checkpoints.len()
+            )
+        } else {
+            format!("Place {} in models/diffusion_models/", cfg.pipeline.unet)
+        },
+        folder: "models/diffusion_models/".into(),
+    });
+
+    checks.push(ModelCheck {
+        id: "clip".into(),
+        label: format!("Text Encoder ({})", cfg.pipeline.clip),
+        ok: clip_ok,
+        required: true,
+        detail: if clip_exact {
+            "Exact text encoder found".into()
+        } else if clip_ok {
+            format!("Found {} encoder(s)", text_encoders.len())
+        } else {
+            format!("Place {} in models/text_encoders/", cfg.pipeline.clip)
+        },
+        folder: "models/text_encoders/".into(),
+    });
+
+    checks.push(ModelCheck {
+        id: "vae".into(),
+        label: format!("VAE ({})", cfg.pipeline.vae),
+        ok: vae_ok,
+        required: true,
+        detail: if vae_exact {
+            "Exact VAE found".into()
+        } else if vae_ok {
+            format!("Found {} VAE(s)", vae.len())
+        } else {
+            format!("Place {} in models/vae/", cfg.pipeline.vae)
+        },
+        folder: "models/vae/".into(),
+    });
+
+    checks.push(ModelCheck {
+        id: "lora".into(),
+        label: format!("Pixel-Art LoRA ({})", cfg.pipeline.lora),
+        ok: lora_ok,
+        required: false,
+        detail: if lora_ok {
+            "Pixel-art LoRA ready".into()
+        } else {
+            format!("Optional: place {} in models/loras/", cfg.pipeline.lora)
+        },
+        folder: "models/loras/".into(),
+    });
+
+    checks
+}
+
+fn parse_host_port(url: &str) -> (String, u16) {
+    let stripped = url
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("127.0.0.1:8188");
+    if let Some((h, p)) = stripped.rsplit_once(':') {
+        if let Ok(port) = p.parse::<u16>() {
+            return (h.to_string(), port);
+        }
+    }
+    (stripped.to_string(), 8188)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workflow_builder_includes_lora_and_mask() {
+        let cfg = AppConfig::default();
+        let wf = build_image_workflow(
+            &cfg,
+            &WorkflowParams {
+                prompt: "16bit wizard".into(),
+                width: 1024,
+                height: 1024,
+                seed: 42,
+                steps: None,
+                cfg: None,
+                batch: 1,
+                init_image: Some("init.png".into()),
+                mask_image: Some("mask.png".into()),
+                denoise: 0.55,
+                unet: None,
+                clip: None,
+                vae: None,
+                lora: None,
+                lora_strength: None,
+                sampler: None,
+                scheduler: None,
+                shift: None,
+                negative_prompt: None,
+            },
+        );
+        assert_eq!(wf["11"]["class_type"], "LoraLoaderModelOnly");
+        assert_eq!(wf["7"]["inputs"]["model"], json!(["11", 0]));
+        assert_eq!(wf["22"]["class_type"], "LoadImageMask");
+        assert_eq!(wf["8"]["inputs"]["latent_image"], json!(["23", 0]));
+    }
+
+    #[test]
+    fn object_info_parser_extracts_models_and_checks() {
+        let cfg = AppConfig::default();
+        let info = json!({
+            "UNETLoader": { "input": { "required": { "unet_name": [["z_image_turbo_fp8_e4m3fn.safetensors"]] } } },
+            "UnetLoaderGGUF": { "input": { "required": { "unet_name": [["z_image_turbo-Q4_K_M.gguf"]] } } },
+            "CheckpointLoaderSimple": { "input": { "required": { "ckpt_name": [["sdxl_pixel.safetensors"]] } } },
+            "CLIPLoader": { "input": { "required": { "clip_name": [["qwen_3_4b_fp8_mixed.safetensors"]] } } },
+            "VAELoader": { "input": { "required": { "vae_name": [["ae.safetensors"]] } } },
+            "LoraLoaderModelOnly": { "input": { "required": { "lora_name": [["pixel_art_style_z_image_turbo.safetensors"]] } } },
+            "KSampler": { "input": { "required": {
+                "sampler_name": [["res_multistep", "euler"]],
+                "scheduler": [["simple", "normal"]]
+            } } },
+            "ModelSamplingAuraFlow": {},
+            "VAEDecode": {},
+            "SaveImage": {}
+        });
+        let parsed = parse_object_info(&info, &cfg);
+        assert!(parsed.ok);
+        assert_eq!(parsed.diffusion_models, vec!["z_image_turbo_fp8_e4m3fn.safetensors"]);
+        assert_eq!(parsed.gguf_models, vec!["z_image_turbo-Q4_K_M.gguf"]);
+        assert_eq!(parsed.checkpoints, vec!["sdxl_pixel.safetensors"]);
+        assert!(parsed.missing_nodes.is_empty());
+        assert!(parsed.checks.iter().all(|c| c.ok));
+    }
+}

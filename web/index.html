@@ -1,0 +1,808 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PolyPix64 — 9999-in-1 Local Pixel Cartridge</title>
+<link rel="icon" href="/web/favicon.svg" type="image/svg+xml" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" />
+<link rel="stylesheet" href="/web/css/app.css" />
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="2" y="1" width="12" height="13" fill="#2c2938"/>
+      <rect x="3" y="2" width="10" height="11" fill="#46415c"/>
+      <rect x="3" y="1" width="2" height="1" fill="#635c80"/>
+      <rect x="6" y="1" width="4" height="1" fill="#635c80"/>
+      <rect x="11" y="1" width="2" height="1" fill="#635c80"/>
+      <rect x="4" y="4" width="8" height="6" fill="#171422"/>
+      <rect x="4" y="4" width="2" height="2" fill="#e62e3d"/>
+      <rect x="6" y="4" width="2" height="2" fill="#ffd026"/>
+      <rect x="8" y="4" width="2" height="2" fill="#38d958"/>
+      <rect x="10" y="4" width="2" height="2" fill="#2980ff"/>
+      <rect x="5" y="7" width="2" height="2" fill="#ffd026"/>
+      <rect x="8" y="7" width="3" height="2" fill="#f0edf8"/>
+      <rect x="3" y="14" width="2" height="1" fill="#ffd026"/>
+      <rect x="6" y="14" width="1" height="1" fill="#ffd026"/>
+      <rect x="8" y="14" width="2" height="1" fill="#ffd026"/>
+      <rect x="11" y="14" width="2" height="1" fill="#ffd026"/>
+    </svg>
+    <span class="name"><span class="b-poly">Poly</span><span class="b-pix">Pix</span><span class="b-64">64</span></span>
+    <span class="tag">9999-IN-1</span>
+  </div>
+
+  <div class="project">
+    <input id="projectName" value="untitled_rom" spellcheck="false" />
+    <button class="dim-btn" id="btnCanvas" title="New or resize canvas"><span id="docSize">64 × 64</span> ▾</button>
+  </div>
+
+  <div class="engine" id="enginePill" title="Cartridge chip status">
+    <i class="dot"></i><span id="engineText">checking…</span>
+  </div>
+
+  <div class="actions">
+    <select id="themeSelect" class="mini-sel theme-sel" title="Cartridge shell theme">
+      <option value="polypix64">PolyPix 64</option>
+      <option value="light">Fami Light</option>
+      <option value="brick9999">9999-in-1 Brick</option>
+      <option value="aseprite">Aseprite Slate</option>
+      <option value="gameboy">Pocket Boy</option>
+    </select>
+    <button class="btn ghost" id="btnOpen" title="Open saved project">Open</button>
+    <button class="btn ghost" id="btnGallery" title="Gallery (G)">Gallery</button>
+    <button class="btn ghost" id="btnImport" title="Import image">Import</button>
+    <button class="btn ghost" id="btnSave" title="Save project">Save</button>
+    <button class="btn" id="btnExport" title="Export">Export</button>
+    <button class="btn ghost panel-toggle" id="btnToggleRight" title="Toggle Palette &amp; Layers">Layers</button>
+    <button class="btn ghost" id="btnHelp" title="Cartridge Setup Wizard">Help</button>
+    <button class="btn ghost" id="btnSettings" title="Engine &amp; pipeline settings">⚙</button>
+    <input type="file" id="fileInput" accept="image/*" hidden />
+  </div>
+</header>
+
+<main class="studio">
+  <!-- ------------------------------------------------ left: generate -->
+  <aside class="panel left">
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="generate">Generate</button>
+      <button class="tab" data-tab="animate">Animate</button>
+      <button class="tab" data-tab="edit">Edit</button>
+      <button class="tab" data-tab="tiles">Tiles</button>
+      <button class="tab" data-tab="pixelate">Pixelate</button>
+    </div>
+
+    <section class="tabpane active" data-pane="generate">
+      <label class="field">
+        <span class="label">Prompt</span>
+        <textarea id="genPrompt" rows="3" spellcheck="false"
+          placeholder="a blue wizard holding a wooden staff"></textarea>
+      </label>
+      <div class="chips" id="styleChips"></div>
+      <div class="row2">
+        <label class="field"><span class="label">Era / Style</span>
+          <select id="genEra"></select>
+        </label>
+        <label class="field"><span class="label">View</span>
+          <select id="genView"></select>
+        </label>
+      </div>
+      <div class="row3">
+        <label class="field"><span class="label">Width</span>
+          <select id="genSize">
+            <option>16</option><option>24</option><option>32</option><option>48</option>
+            <option selected>64</option><option>96</option><option>128</option><option>192</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Height</span>
+          <select id="genHeight">
+            <option value="0" selected>Square</option>
+            <option>16</option><option>24</option><option>32</option><option>48</option>
+            <option>64</option><option>96</option><option>128</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Variants</span>
+          <select id="genCount"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field">
+          <span class="label">Colours <b id="colorsVal">24</b></span>
+          <input type="range" id="genColors" min="2" max="64" value="24" />
+        </label>
+        <label class="field">
+          <span class="label">Palette</span>
+          <select id="genPalette"></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Outline</span>
+          <select id="genOutlineMode">
+            <option value="auto" selected>Auto</option>
+            <option value="dark">Dark (#14121f)</option>
+            <option value="selective">Selective (tinted)</option>
+            <option value="custom">Custom colour</option>
+            <option value="inline">Inline (inner)</option>
+            <option value="none">None</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Dither</span>
+          <select id="genDitherMethod">
+            <option value="none" selected>None</option>
+            <option value="bayer2">Bayer 2×2</option>
+            <option value="bayer4">Bayer 4×4</option>
+            <option value="bayer8">Bayer 8×8</option>
+            <option value="floyd">Floyd-Steinberg</option>
+            <option value="atkinson">Atkinson</option>
+          </select>
+        </label>
+      </div>
+      <div class="toggles">
+        <label class="check"><input type="checkbox" id="genAdvanced" /> more options</label>
+        <label class="check" title="Perceptual Oklab vs RGB colour matching">
+          <select id="genColorSpace" class="mini-sel">
+            <option value="oklab" selected>Oklab</option>
+            <option value="rgb">RGB</option>
+          </select>
+        </label>
+        <input type="color" id="genOutlineColor" value="#14121f" title="Custom outline colour" />
+      </div>
+
+      <div class="advanced" id="advancedBox">
+        <div class="row2">
+          <label class="field"><span class="label">Shading</span><select id="genShading"></select></label>
+          <label class="field"><span class="label">Lighting</span><select id="genLighting"></select></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Facing</span><select id="genFacing"></select></label>
+          <label class="field"><span class="label">Backdrop</span>
+            <select id="genBackdrop"><option value="transparent">Transparent</option><option value="scene">Scene</option></select>
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Symmetry</span>
+            <select id="genSymmetry"><option value="none">None</option><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option><option value="both">Both</option></select>
+          </label>
+          <label class="field"><span class="label">Snap</span>
+            <select id="genSnapMode"><option value="auto">Auto grid</option><option value="dominant">Dominant</option><option value="center">Center</option><option value="box">Box</option><option value="nearest">Nearest</option></select>
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Anchor</span>
+            <select id="genAnchor"><option value="bottom_center">Bottom</option><option value="center">Center</option><option value="top_center">Top</option></select>
+          </label>
+          <label class="field"><span class="label">Dither str <b id="genDitherVal">1.0</b></span>
+            <input type="range" id="genDitherStrength" min="0.1" max="1.5" step="0.1" value="1.0" />
+          </label>
+        </div>
+        <div class="row3">
+          <label class="field"><span class="label">Key mode</span>
+            <select id="genKeyMode"><option value="smart" selected>Smart</option><option value="flood">Flood</option><option value="global">Global</option></select>
+          </label>
+          <label class="field"><span class="label">Key tol <b id="genKeyTolVal">52</b></span>
+            <input type="range" id="genKeyTol" min="10" max="120" value="52" />
+          </label>
+          <label class="field"><span class="label">Erode px</span>
+            <select id="genErode"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+          </label>
+        </div>
+        <div class="toggles">
+          <label class="check"><input type="checkbox" id="genOutlineCorners" /> 8-way outline</label>
+          <label class="check"><input type="checkbox" id="genMajority" checked /> majority</label>
+          <label class="check"><input type="checkbox" id="genDespeckle" checked /> despeckle</label>
+        </div>
+        <label class="field"><span class="label">Extra direction</span>
+          <input id="genExtra" placeholder="silver trim, menacing pose" /></label>
+        <div class="row2">
+          <label class="field"><span class="label">Neg preset</span><select id="genNegPreset"></select></label>
+          <label class="field"><span class="label">Seed</span><input id="genSeed" placeholder="random" inputmode="numeric" /></label>
+        </div>
+        <label class="field"><span class="label">Negative prompt</span>
+          <input id="genNegative" placeholder="blurry, 3d render…" /></label>
+        <div class="row3">
+          <label class="field"><span class="label">Steps</span><input id="genSteps" placeholder="default" inputmode="numeric" /></label>
+          <label class="field"><span class="label">CFG</span><input id="genCfg" placeholder="default" inputmode="decimal" /></label>
+          <label class="field"><span class="label">LoRA</span><input id="genLoraStr" placeholder="default" inputmode="decimal" /></label>
+        </div>
+        <button class="btn ghost tiny" id="btnPreviewPrompt" type="button">Preview compiled prompt</button>
+        <p class="hint" id="promptPreviewText" hidden></p>
+      </div>
+
+      <div class="btn-row">
+        <button class="btn primary big" id="btnGenerate">
+          <span class="spinner"></span><span class="lbl">Press Start: Generate</span>
+        </button>
+        <button class="btn ghost big cancel-btn" id="btnCancelGen" hidden>Cancel</button>
+      </div>
+      <div class="variants" id="variantStrip" hidden></div>
+      <p class="hint" id="genHint">Z-Image-Turbo · local · first run loads weights (~20s)</p>
+    </section>
+
+    <section class="tabpane" data-pane="animate">
+      <label class="field">
+        <span class="label">What is it?</span>
+        <textarea id="animPrompt" rows="2" spellcheck="false"
+          placeholder="a knight in silver armour with a round shield"></textarea>
+      </label>
+      <div class="chips" id="motionPresets"></div>
+      <label class="field">
+        <span class="label">Motion</span>
+        <input id="animMotion" value="walking to the right, smooth loop" />
+      </label>
+      <div class="row2">
+        <label class="field"><span class="label">Frames</span>
+          <select id="animFrames"><option>4</option><option selected>6</option><option>8</option><option>10</option><option>12</option></select>
+        </label>
+        <label class="field"><span class="label">FPS</span>
+          <select id="animFps"><option>6</option><option>8</option><option selected>10</option><option>12</option><option>16</option></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Size</span>
+          <select id="animSize"><option>32</option><option>48</option><option selected>64</option><option>96</option><option>128</option></select>
+        </label>
+        <label class="field"><span class="label">Colours</span>
+          <select id="animColors"><option>8</option><option>16</option><option selected>24</option><option>32</option><option>48</option></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Style</span><select id="animStyle"></select></label>
+        <label class="field"><span class="label">View</span><select id="animView"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Era</span><select id="animEra"></select></label>
+        <label class="field"><span class="label">Palette</span><select id="animPalette"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Seed</span><input id="animSeed" placeholder="random" inputmode="numeric" /></label>
+        <label class="check" style="padding-top:18px"><input type="checkbox" id="animOutline" /> 1px outline</label>
+      </div>
+      <label class="check"><input type="checkbox" id="animVideo" /> video model — Wan 2.2 (minutes, real motion)</label>
+      <div class="video-opts" id="videoOpts" hidden>
+        <label class="check"><input type="checkbox" id="animFromCanvas" /> start from the sprite on the canvas</label>
+        <label class="check"><input type="checkbox" id="animLoop" checked /> seamless loop (matches start &amp; end)</label>
+        <label class="field"><span class="label">Motion gain <b id="animGainVal">1.8</b>×</span>
+          <input type="range" id="animGain" min="1" max="2.5" step="0.1" value="1.8" />
+        </label>
+        <div class="row2">
+          <label class="field"><span class="label">Video res</span>
+            <select id="animVideoSize"><option>384</option><option selected>480</option><option>576</option><option>640</option></select>
+          </label>
+          <label class="field"><span class="label">Steps</span><input id="animVideoSteps" placeholder="20" inputmode="numeric" /></label>
+        </div>
+      </div>
+      <button class="btn primary big" id="btnAnimate">
+        <span class="spinner"></span><span class="lbl">Animate Cart</span>
+      </button>
+      <p class="hint" id="animHint">Sprite sheet: one image in, N aligned frames out — same palette on every frame.</p>
+    </section>
+
+    <section class="tabpane" data-pane="edit">
+      <label class="field">
+        <span class="label">Instruction — edits the sprite on the canvas</span>
+        <textarea id="editPrompt" rows="3" spellcheck="false"
+          placeholder="give him a red cloak and a battle axe instead of the staff"></textarea>
+      </label>
+      <div class="row2">
+        <label class="field"><span class="label">Change <b id="strengthVal">0.65</b></span>
+          <input type="range" id="editStrength" min="0.25" max="0.90" step="0.05" value="0.65" />
+        </label>
+        <label class="field"><span class="label">Colours</span>
+          <select id="editColors"><option>8</option><option>16</option><option selected>24</option><option>32</option></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Palette</span><select id="editPalette"></select></label>
+        <label class="field"><span class="label">Seed</span><input id="editSeed" placeholder="random" inputmode="numeric" /></label>
+      </div>
+      <div class="toggles">
+        <label class="check"><input type="checkbox" id="editKeepPalette" checked /> keep sprite palette</label>
+        <label class="check"><input type="checkbox" id="editOutline" /> outline</label>
+      </div>
+      <div class="row3" style="margin-top:6px">
+        <button class="btn ghost tiny" id="btnMask" type="button">Paint mask</button>
+        <button class="btn ghost tiny" id="btnMaskRect" type="button">Brush</button>
+        <button class="btn ghost tiny" id="btnMaskClear" type="button">Clear</button>
+      </div>
+      <p class="hint" id="maskHint">Mask off — the whole sprite may change. Right-click erases mask pixels.</p>
+      <button class="btn primary big" id="btnEdit"><span class="spinner"></span><span class="lbl">Patch ROM Sprite</span></button>
+      <button class="btn ghost tiny" id="btnCompareBefore" type="button" hidden>Hold / Toggle Before</button>
+      <p class="hint">Low change = tweak pose. High change = redesign. Ctrl+Z reverts.</p>
+    </section>
+
+    <section class="tabpane" data-pane="tiles">
+      <label class="field">
+        <span class="label">Material — a seamless, repeatable tile</span>
+        <textarea id="tilePrompt" rows="2" spellcheck="false"
+          placeholder="mossy grey stone cobblestone floor"></textarea>
+      </label>
+      <div class="row2">
+        <label class="field"><span class="label">Tile size</span>
+          <select id="tileSize"><option>16</option><option>24</option><option selected>32</option><option>48</option><option>64</option><option>96</option></select>
+        </label>
+        <label class="field"><span class="label">Colours <b id="tileColorsVal">16</b></span>
+          <input type="range" id="tileColors" min="4" max="48" value="16" />
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Palette</span><select id="tilePalette"></select></label>
+        <label class="field"><span class="label">Era</span><select id="tileEra"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Wrap</span>
+          <select id="tileMode">
+            <option value="mirror">Mirrored — crisp</option>
+            <option value="blend">Edge blend</option>
+            <option value="offset_blend">Offset blend</option>
+            <option value="none">Raw (unwrapped)</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Preview</span>
+          <select id="tileLayout"><option value="grid">3×3 Grid</option><option value="brick">3×3 Brick</option></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Band <b id="tileBandVal">0.22</b></span>
+          <input type="range" id="tileBand" min="0.08" max="0.45" step="0.02" value="0.22" />
+        </label>
+        <label class="field"><span class="label">Seed</span><input id="tileSeed" placeholder="random" inputmode="numeric" /></label>
+      </div>
+      <label class="check"><input type="checkbox" id="tileDither" /> dither</label>
+      <button class="btn primary big" id="btnTile"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
+      <p class="hint" id="tileHint">Mirrored wrap stays crisp; edge/offset blend keeps organic patterns seamless.</p>
+      <img id="tilePreviewImg" class="tile-preview" alt="3×3 tiled preview" hidden />
+    </section>
+
+    <section class="tabpane" data-pane="pixelate">
+      <label class="field">
+        <span class="label">Image</span>
+        <input type="file" id="pixelFile" accept="image/*" />
+      </label>
+      <div class="row2">
+        <label class="field"><span class="label">Width (px)</span>
+          <select id="pixelWidth"><option>16</option><option>24</option><option>32</option><option>48</option><option selected>64</option><option>96</option><option>128</option><option>192</option></select>
+        </label>
+        <label class="field"><span class="label">Colours <b id="pixelColorsVal">24</b></span>
+          <input type="range" id="pixelColors" min="2" max="64" value="24" />
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Palette</span><select id="pixelPalette"></select></label>
+        <label class="field"><span class="label">Snap</span>
+          <select id="pixelSnap"><option value="box" selected>Box</option><option value="auto">Auto grid</option><option value="nearest">Nearest</option></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Dither</span>
+          <select id="pixelDitherMethod">
+            <option value="none" selected>None</option>
+            <option value="bayer2">Bayer 2×2</option>
+            <option value="bayer4">Bayer 4×4</option>
+            <option value="bayer8">Bayer 8×8</option>
+            <option value="floyd">Floyd-Steinberg</option>
+            <option value="atkinson">Atkinson</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Outline</span>
+          <select id="pixelOutlineMode">
+            <option value="none" selected>None</option>
+            <option value="dark">Dark</option>
+            <option value="selective">Selective</option>
+            <option value="inline">Inline</option>
+          </select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="check"><input type="checkbox" id="pixelBg" /> remove bg</label>
+        <label class="field"><span class="label">Symmetry</span>
+          <select id="pixelSymmetry"><option value="none">None</option><option value="horizontal">H</option><option value="vertical">V</option></select>
+        </label>
+      </div>
+      <button class="btn primary big" id="btnPixelate"><span class="spinner"></span><span class="lbl">Downgrade to 64-Bit</span></button>
+      <p class="hint">Turn any illustration or photo into grid-true pixel art.</p>
+    </section>
+
+    <div class="history">
+      <div class="mini-head"><span>Recent</span><button class="link" id="btnRefresh">refresh</button></div>
+      <div class="historygrid" id="history"></div>
+    </div>
+  </aside>
+
+  <!-- ------------------------------------------------ centre: canvas -->
+  <section class="center">
+    <div class="tools" id="tools">
+      <button class="tool active" data-tool="pencil" title="Pencil (B)">✎</button>
+      <button class="tool" data-tool="eraser" title="Eraser (E)">⌫</button>
+      <button class="tool" data-tool="fill" title="Fill (G)">◍</button>
+      <button class="tool" data-tool="replace" title="Color Replace (C)">⇄</button>
+      <button class="tool" data-tool="shade" title="Shade Lighten / Alt+Darken (S)">◐</button>
+      <button class="tool" data-tool="line" title="Line (L)">╱</button>
+      <button class="tool" data-tool="rect" title="Rectangle (R)">▭</button>
+      <button class="tool" data-tool="ellipse" title="Ellipse (O)">◯</button>
+      <button class="tool" data-tool="eyedropper" title="Eyedropper (I)">⌖</button>
+      <button class="tool" data-tool="pan" title="Pan (H / Space)">✥</button>
+      <div class="toolsep"></div>
+      <button class="tool small" id="btnShapeFill" title="Filled shapes toggle">■</button>
+      <button class="tool small" id="btnSymmetry" title="Symmetry: off">⋈</button>
+      <button class="tool small" id="btnFlipH" title="Flip Horizontal">⇆</button>
+      <button class="tool small" id="btnFlipV" title="Flip Vertical">⇅</button>
+      <button class="tool small" id="btnRotate90" title="Rotate 90°">⟳</button>
+      <div class="toolsep"></div>
+      <button class="tool" id="btnUndo" title="Undo (Ctrl+Z)">↶</button>
+      <button class="tool" id="btnRedo" title="Redo (Ctrl+Shift+Z)">↷</button>
+      <div class="toolsep"></div>
+      <div class="brush-row">
+        <button class="tool small" id="sizeDown" title="Brush −">−</button>
+        <span class="brushsize" id="brushSize">1</span>
+        <button class="tool small" id="sizeUp" title="Brush +">+</button>
+      </div>
+    </div>
+
+    <div class="viewport" id="viewport">
+      <div class="canvas-wrap" id="canvasWrap">
+        <canvas id="gridCanvas"></canvas>
+        <canvas id="mainCanvas"></canvas>
+        <canvas id="overlayCanvas"></canvas>
+      </div>
+      <div class="zoom">
+        <button class="tool small" id="zoomOut">−</button>
+        <span id="zoomLabel">8×</span>
+        <button class="tool small" id="zoomIn">+</button>
+        <button class="tool small" id="zoomFit" title="Fit">⤢</button>
+        <button class="tool small active" id="gridToggle" title="Pixel grid">#</button>
+        <button class="tool small" id="onionToggle" title="Onion skin">◎</button>
+      </div>
+      <div class="cursorinfo"><span id="cursorPos">—</span></div>
+      <div class="empty" id="emptyState">
+        <div class="empty-art">▚▞</div>
+        <p><b>INSERT CARTRIDGE TO BEGIN.</b><br />Press Start on the left to flash a sprite, or import a ROM image.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ------------------------------------------------ right: palette + layers -->
+  <aside class="panel right" id="rightPanel">
+    <button class="link right-close" id="btnCloseRight" title="Close panel">✕</button>
+    <div class="mini-head"><span>Palette</span>
+      <span class="mini-actions">
+        <input type="color" id="colorPick" value="#a78bfa" title="Colour" />
+        <button class="link" id="btnAddColor" title="Add current colour">+</button>
+        <button class="link" id="btnExtractPal" title="Extract colours from frame">⊡</button>
+        <button class="link" id="btnImportPal" title="Import / Save custom palette">↓</button>
+        <button class="link" id="btnDelPal" title="Delete custom palette" hidden>✕</button>
+      </span>
+    </div>
+    <select id="paletteSelect" class="full"></select>
+    <div class="swatches" id="swatches"></div>
+    <div class="row2" style="margin-bottom:6px">
+      <button class="btn ghost tiny" id="btnApplyPalette" title="Re-quantise onto this palette">apply</button>
+      <label class="check"><input type="checkbox" id="applyAllFrames" /> all frames</label>
+    </div>
+
+    <div class="mini-head"><span>Layers</span>
+      <span class="mini-actions">
+        <button class="link" id="btnAddLayer" title="New layer">+</button>
+        <button class="link" id="btnDupLayer" title="Duplicate">⧉</button>
+        <button class="link" id="btnLayerUp" title="Move up">↑</button>
+        <button class="link" id="btnLayerDown" title="Move down">↓</button>
+        <button class="link" id="btnMergeLayer" title="Merge down">⤓</button>
+        <button class="link" id="btnDelLayer" title="Delete">−</button>
+      </span>
+    </div>
+    <label class="field" style="margin-bottom:6px">
+      <span class="label">Opacity <b id="layerOpVal">100%</b></span>
+      <input type="range" id="layerOpacity" min="0" max="100" value="100" />
+    </label>
+    <div class="layers" id="layers"></div>
+  </aside>
+</main>
+
+<!-- ------------------------------------------------ timeline -->
+<footer class="timeline">
+  <div class="tl-head">
+    <span class="tl-title">Frames</span>
+    <button class="btn ghost tiny" id="btnAddFrame">+ frame</button>
+    <button class="btn ghost tiny" id="btnDupFrame">duplicate</button>
+    <button class="btn ghost tiny" id="btnMoveFrameL" title="Move frame left">◀</button>
+    <button class="btn ghost tiny" id="btnMoveFrameR" title="Move frame right">▶</button>
+    <button class="btn ghost tiny" id="btnDelFrame">delete</button>
+    <span class="spacer"></span>
+    <label class="check"><input type="checkbox" id="onionCheck" /> onion</label>
+    <label class="check"><input type="checkbox" id="onionNextCheck" /> next</label>
+    <label class="check"><input type="checkbox" id="pingPongCheck" /> ping-pong</label>
+    <label class="fps">FPS <input type="number" id="fpsInput" value="10" min="1" max="30" /></label>
+    <button class="btn ghost tiny" id="btnPlay">▶ play</button>
+    <button class="btn ghost tiny" id="btnExportGif">GIF</button>
+  </div>
+  <div class="frames" id="frames"></div>
+</footer>
+
+<!-- ------------------------------------------------ gallery drawer -->
+<div class="drawer" id="galleryDrawer">
+  <div class="drawer-head">
+    <h2>Gallery</h2>
+    <input id="gallerySearch" placeholder="Search prompts…" style="width:180px;padding:4px 8px;font-size:12px" />
+    <button class="btn ghost tiny" id="btnCloseGallery">close</button>
+  </div>
+  <div class="gallery-filters" id="galleryFilters">
+    <button class="chip active" data-kind="">All</button>
+    <button class="chip" data-kind="sprite">Sprites</button>
+    <button class="chip" data-kind="animation">Animations</button>
+    <button class="chip" data-kind="tile">Tiles</button>
+    <button class="chip" data-kind="edit">Edits</button>
+    <button class="chip" data-kind="pixelate">Pixelate</button>
+  </div>
+  <div class="gallery-grid" id="galleryGrid"></div>
+</div>
+
+<!-- ------------------------------------------------ export modal -->
+<div class="modal" id="exportModal">
+  <div class="modal-card">
+    <h2>Export</h2>
+    <div class="row2">
+      <label class="field"><span class="label">Scale</span>
+        <select id="expScale"><option>1</option><option>2</option><option>4</option><option selected>8</option><option>16</option></select>
+      </label>
+      <label class="field"><span class="label">FPS</span>
+        <input type="number" id="expFps" value="10" min="1" max="30" />
+      </label>
+    </div>
+    <div class="row3">
+      <label class="field"><span class="label">Cols (0=strip)</span><input type="number" id="expCols" value="0" min="0" max="32" /></label>
+      <label class="field"><span class="label">Padding</span><input type="number" id="expPad" value="0" min="0" max="16" /></label>
+      <label class="field"><span class="label">Spacing</span><input type="number" id="expSpace" value="0" min="0" max="16" /></label>
+    </div>
+    <div class="row2">
+      <label class="field"><span class="label">Atlas format</span>
+        <select id="expAtlasFmt"><option value="generic">Generic JSON</option><option value="phaser">Phaser / TP</option><option value="godot">Godot</option></select>
+      </label>
+      <div class="toggles" style="padding-top:16px">
+        <label class="check"><input type="checkbox" id="expPot" /> POT</label>
+        <label class="check"><input type="checkbox" id="expPingPong" /> ping-pong</label>
+      </div>
+    </div>
+    <div class="export-actions">
+      <button class="btn" id="expPng">Current frame PNG</button>
+      <button class="btn" id="expSheet">Sprite sheet PNG</button>
+      <button class="btn" id="expGif">Animated GIF</button>
+      <button class="btn" id="expWebp">Animated WebP</button>
+      <button class="btn" id="expApng">Animated APNG</button>
+      <button class="btn" id="expAse">Aseprite (.ase)</button>
+      <button class="btn" id="expZip">Game Bundle (.zip)</button>
+      <button class="btn" id="expJson">Project JSON</button>
+    </div>
+    <p class="hint" id="expHint">Files land in data/assets/ and download to your machine.</p>
+    <button class="btn ghost" id="expClose">close</button>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ cartridge setup wizard -->
+<div class="modal" id="wizardModal">
+  <div class="modal-card wide wiz-card">
+    <div class="wiz-head">
+      <div>
+        <h2>CARTRIDGE SETUP WIZARD</h2>
+        <span class="wiz-step-lbl" id="wizStepLabel">STEP 1/2 · CONNECT ENGINE</span>
+      </div>
+      <span class="tag">POLYPIX64</span>
+    </div>
+    <div class="wiz-stripe" aria-hidden="true"></div>
+
+    <div id="wizStep1">
+      <div class="wiz-banner" id="wizProbeBanner">
+        <i class="dot" id="wizProbeDot"></i>
+        <span id="wizProbeText">Probing local ComfyUI at http://127.0.0.1:8188…</span>
+      </div>
+
+      <div class="wiz-choices">
+        <label class="wiz-choice active" data-wmode="external">
+          <div class="wiz-choice-head">
+            <input type="radio" name="wizMode" value="external" checked />
+            <b>Connect to Running ComfyUI URL</b>
+          </div>
+          <p class="hint">Use an external ComfyUI instance you start yourself (local or LAN).</p>
+          <div class="row-inline">
+            <input id="wizUrl" value="http://127.0.0.1:8188" placeholder="http://127.0.0.1:8188" />
+            <button class="btn ghost tiny" id="wizProbeBtn" type="button">Probe URL</button>
+          </div>
+        </label>
+
+        <label class="wiz-choice" data-wmode="managed">
+          <div class="wiz-choice-head">
+            <input type="radio" name="wizMode" value="managed" />
+            <b>Point to Existing ComfyUI Folder</b>
+          </div>
+          <p class="hint">PolyPix64 launches your ComfyUI folder on demand and shuts it down cleanly on exit.</p>
+          <div class="row2">
+            <label class="field"><span class="label">ComfyUI Folder</span><input id="wizComfyDir" placeholder="E:\ComfyUI" /></label>
+            <label class="field"><span class="label">Python Executable</span><input id="wizPythonPath" placeholder="E:\ComfyUI\venv\Scripts\python.exe" /></label>
+          </div>
+          <div class="row2">
+            <label class="field"><span class="label">ComfyUI URL</span><input id="wizManagedUrl" value="http://127.0.0.1:8188" /></label>
+            <label class="field"><span class="label">Launch Flags</span><input id="wizExtraArgs" value="--disable-auto-launch" placeholder="--lowvram --disable-auto-launch" /></label>
+          </div>
+        </label>
+
+        <label class="wiz-choice" data-wmode="guided">
+          <div class="wiz-choice-head">
+            <input type="radio" name="wizMode" value="guided" />
+            <b>Guided Setup / Download Models</b>
+          </div>
+          <p class="hint">Need ComfyUI or weights? Install ComfyUI anywhere, then place these files inside its <code>models/</code> folder:</p>
+          <ul class="wiz-manual">
+            <li><code>models/diffusion_models/</code> → <b>z_image_turbo_fp8_e4m3fn.safetensors</b> (or GGUF)</li>
+            <li><code>models/text_encoders/</code> → <b>qwen_3_4b_fp8_mixed.safetensors</b></li>
+            <li><code>models/vae/</code> → <b>ae.safetensors</b></li>
+            <li><code>models/loras/</code> → <b>pixel_art_style_z_image_turbo.safetensors</b> (optional)</li>
+          </ul>
+          <button class="btn ghost tiny" id="wizUseMock" type="button">Use 9999-in-1 Demo Chip (Offline Mock)</button>
+        </label>
+      </div>
+
+      <div class="row2">
+        <button class="btn ghost" id="wizClose" type="button">Skip for now</button>
+        <button class="btn primary" id="wizNext" type="button">Next: Check Models ▶</button>
+      </div>
+    </div>
+
+    <div id="wizStep2" hidden>
+      <p class="hint" id="wizStep2Hint">Querying ComfyUI nodes and installed models…</p>
+      <div class="wiz-checklist" id="wizChecklist"></div>
+      <div class="row3">
+        <button class="btn ghost" id="wizBack" type="button">◀ Back</button>
+        <button class="btn ghost" id="wizRescan" type="button">Re-scan</button>
+        <button class="btn primary" id="wizFinish" type="button">Save &amp; Insert Cartridge</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ settings modal -->
+<div class="modal" id="settingsModal">
+  <div class="modal-card wide">
+    <h2>Cartridge &amp; Pipeline Settings</h2>
+    <div class="modal-tabs">
+      <button class="modal-tab active" data-stab="connection" type="button">Engine Connection</button>
+      <button class="modal-tab" data-stab="models" type="button">Models &amp; Defaults</button>
+    </div>
+
+    <div class="stab-pane active" id="stabConnection">
+      <div class="row2">
+        <label class="field"><span class="label">Connection Mode</span>
+          <select id="setMode">
+            <option value="external">External ComfyUI URL</option>
+            <option value="managed">Managed Local ComfyUI</option>
+            <option value="mock">9999-in-1 Demo Chip (Mock)</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">ComfyUI URL</span>
+          <input id="setComfyUrl" placeholder="http://127.0.0.1:8188" />
+        </label>
+      </div>
+      <div id="setManagedFields" hidden>
+        <div class="row2">
+          <label class="field"><span class="label">ComfyUI Folder</span>
+            <input id="setComfyDir" placeholder="E:\ComfyUI" />
+          </label>
+          <label class="field"><span class="label">Python Executable</span>
+            <input id="setPythonPath" placeholder="E:\ComfyUI\venv\Scripts\python.exe" />
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Launch Flags</span>
+            <input id="setExtraArgs" placeholder="--disable-auto-launch --lowvram" />
+          </label>
+          <label class="check" style="margin-top:18px"><input type="checkbox" id="setAutoStart" /> Auto-start on generation</label>
+        </div>
+      </div>
+      <div class="row-inline">
+        <button class="btn" id="setTestConn" type="button">Test Connection</button>
+        <span class="conn-status" id="setConnStatus">Not tested yet</span>
+      </div>
+    </div>
+
+    <div class="stab-pane" id="stabModels">
+      <div class="row-inline" style="justify-content:space-between;margin-bottom:4px">
+        <span class="hint">Selectors populated from your connected ComfyUI instance.</span>
+        <button class="btn ghost tiny" id="setRefreshModels" type="button">Refresh from ComfyUI</button>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Image UNet / GGUF</span><select id="setUnet"></select></label>
+        <label class="field"><span class="label">LoRA</span><select id="setLora"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Text Encoder (CLIP)</span><select id="setClip"></select></label>
+        <label class="field"><span class="label">VAE</span><select id="setVae"></select></label>
+      </div>
+      <div class="row3">
+        <label class="field"><span class="label">LoRA str</span><input type="number" id="setLoraStr" step="0.05" min="-2" max="2" /></label>
+        <label class="field"><span class="label">Steps</span><input type="number" id="setSteps" min="1" max="60" /></label>
+        <label class="field"><span class="label">CFG</span><input type="number" id="setCfg" step="0.1" min="0.5" max="20" /></label>
+      </div>
+      <div class="row3">
+        <label class="field"><span class="label">Sampler</span><select id="setSampler"></select></label>
+        <label class="field"><span class="label">Scheduler</span><select id="setScheduler"></select></label>
+        <label class="field"><span class="label">Shift</span><input type="number" id="setShift" step="0.5" min="0.5" max="15" /></label>
+      </div>
+      <label class="field"><span class="label">Default Negative Prompt</span>
+        <input id="setNeg" placeholder="leave blank for Turbo zero-out" />
+      </label>
+      <div class="row3">
+        <label class="field"><span class="label">Video Steps</span><input type="number" id="setVidSteps" min="1" max="60" /></label>
+        <label class="field"><span class="label">Video CFG</span><input type="number" id="setVidCfg" step="0.5" min="0.5" max="20" /></label>
+        <label class="field"><span class="label">Wan Shift</span><input type="number" id="setWanShift" step="0.5" min="0.5" max="15" /></label>
+      </div>
+      <div class="row3">
+        <label class="field"><span class="label">Color space</span>
+          <select id="setColorSpace"><option value="oklab">Oklab</option><option value="rgb">RGB</option></select>
+        </label>
+        <label class="field"><span class="label">Key tolerance</span><input type="number" id="setKeyTol" min="0" max="180" /></label>
+        <label class="field"><span class="label">Erode px</span><input type="number" id="setErode" min="0" max="4" /></label>
+      </div>
+    </div>
+
+    <div class="row2">
+      <button class="btn primary" id="setSave">Save Settings</button>
+      <button class="btn ghost" id="setReset">Reset Defaults</button>
+    </div>
+    <button class="btn ghost" id="setClose">close</button>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ canvas modal -->
+<div class="modal" id="canvasModal">
+  <div class="modal-card">
+    <h2>Canvas Size</h2>
+    <div class="row2">
+      <label class="field"><span class="label">Width</span><input type="number" id="cvWidth" value="64" min="8" max="256" /></label>
+      <label class="field"><span class="label">Height</span><input type="number" id="cvHeight" value="64" min="8" max="256" /></label>
+    </div>
+    <div class="chips" id="cvPresets">
+      <button class="chip" data-w="16" data-h="16">16×16</button>
+      <button class="chip" data-w="32" data-h="32">32×32</button>
+      <button class="chip" data-w="48" data-h="48">48×48</button>
+      <button class="chip" data-w="64" data-h="64">64×64</button>
+      <button class="chip" data-w="32" data-h="64">32×64</button>
+      <button class="chip" data-w="64" data-h="32">64×32</button>
+      <button class="chip" data-w="128" data-h="72">128×72</button>
+    </div>
+    <div class="row3">
+      <button class="btn" id="cvResizeCrop">Resize (crop)</button>
+      <button class="btn" id="cvResizeScale">Resize (scale)</button>
+      <button class="btn primary" id="cvNewBlank">New blank</button>
+    </div>
+    <button class="btn ghost" id="cvClose">close</button>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ projects modal -->
+<div class="modal" id="projectsModal">
+  <div class="modal-card">
+    <h2>Saved Projects</h2>
+    <div class="projects-list" id="projectsList"></div>
+    <button class="btn" id="btnImportJson">Import .json file</button>
+    <input type="file" id="jsonFileInput" accept=".json,application/json" hidden />
+    <button class="btn ghost" id="projClose">close</button>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ palette import modal -->
+<div class="modal" id="palModal">
+  <div class="modal-card">
+    <h2>Save / Import Palette</h2>
+    <label class="field"><span class="label">Palette name</span><input id="palImportName" placeholder="My Palette" /></label>
+    <label class="field"><span class="label">Paste .gpl, .hex, or #rrggbb colours (leave blank to save current swatches)</span>
+      <textarea id="palImportText" rows="4" placeholder="#140c1c&#10;#442434&#10;..."></textarea>
+    </label>
+    <button class="btn primary" id="palImportSave">Save palette</button>
+    <button class="btn ghost" id="palImportClose">close</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<script type="module" src="/web/js/app.js"></script>
+</body>
+</html>

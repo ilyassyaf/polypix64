@@ -1,0 +1,71 @@
+// Thin API client. Every call surfaces the server's error text: generation
+// failures are usually actionable (model missing, engine not booted).
+const BASE = '';
+
+async function req(path, opts = {}) {
+  const res = await fetch(BASE + path, {
+    headers: opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
+  if (!res.ok) {
+    let msg = data && (data.detail || data.message);
+    if (Array.isArray(msg)) msg = msg.map((d) => `${(d.loc || []).slice(1).join('.')}: ${d.msg}`).join('; ');
+    if (msg && typeof msg === 'object') msg = JSON.stringify(msg);
+    throw new Error(msg || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export const api = {
+  health: () => req('/api/health'),
+  config: () => req('/api/config'),
+  settings: () => req('/api/settings'),
+  saveSettings: (body) => req('/api/settings', { method: 'POST', body: JSON.stringify(body) }),
+  updateSettings: (body) => req('/api/settings', { method: 'PATCH', body: JSON.stringify(body) }),
+  resetSettings: () => req('/api/settings/reset', { method: 'POST' }),
+  models: () => req('/api/models'),
+  comfyHealth: (url = '') => req('/api/comfy/health' + (url ? `?url=${encodeURIComponent(url)}` : '')),
+  comfyModels: (url = '') => req('/api/comfy/models' + (url ? `?url=${encodeURIComponent(url)}` : '')),
+  startEngine: () => req('/api/engine/start', { method: 'POST' }),
+  interrupt: () => req('/api/engine/interrupt', { method: 'POST' }),
+  promptPreview: (body) => req('/api/prompt/preview', { method: 'POST', body: JSON.stringify(body) }),
+  generate: (body) => req('/api/generate', { method: 'POST', body: JSON.stringify(body) }),
+  edit: (body) => req('/api/edit', { method: 'POST', body: JSON.stringify(body) }),
+  tileset: (body) => req('/api/tileset', { method: 'POST', body: JSON.stringify(body) }),
+  animate: (body) => req('/api/animate', { method: 'POST', body: JSON.stringify(body) }),
+  animateVideo: (body) => req('/api/animate-video', { method: 'POST', body: JSON.stringify(body) }),
+  pixelate: (body) => req('/api/pixelate', { method: 'POST', body: JSON.stringify(body) }),
+  repalette: (body) => req('/api/repalette', { method: 'POST', body: JSON.stringify(body) }),
+  savePalette: (body) => req('/api/palettes', { method: 'POST', body: JSON.stringify(body) }),
+  deletePalette: (id) => req(`/api/palettes/${id}`, { method: 'DELETE' }),
+  importPalette: (body) => req('/api/palettes/import', { method: 'POST', body: JSON.stringify(body) }),
+  assets: (limit = 60, kind = '') => req(`/api/assets?limit=${limit}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}`),
+  asset: (id) => req(`/api/assets/${id}`),
+  deleteAsset: (id) => req(`/api/assets/${id}`, { method: 'DELETE' }),
+  saveProject: (body) => req('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+  projects: () => req('/api/projects'),
+  project: (id) => req(`/api/projects/${id}`),
+  exportAnim: (body) => req('/api/export', { method: 'POST', body: JSON.stringify(body) }),
+};
+
+export function fileToDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+
+export function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('image failed to load'));
+    img.src = src;
+  });
+}

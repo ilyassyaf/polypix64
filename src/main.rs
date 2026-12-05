@@ -1,0 +1,598 @@
+mod comfy;
+mod config;
+mod exporters;
+mod mcp;
+mod meta;
+mod mock;
+mod palettes;
+mod pipeline;
+mod prompt;
+mod server;
+mod studio;
+
+use crate::comfy::ComfyManager;
+use crate::config::{resolve_config_path, AppConfig, ConnectionMode};
+use crate::mcp::{run_stdio, McpContext};
+use crate::server::{build_router, AppState};
+use crate::studio::{
+    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq,
+};
+use clap::{Args, Parser, Subcommand};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::RwLock;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "polypix64",
+    version = "0.64.0",
+    about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Start the PolyPix64 web studio and API server (default)
+    Serve(ServeArgs),
+    /// Generate a single pixel-art sprite
+    Generate(GenerateArgs),
+    /// Animate a sprite sheet + GIF
+    Animate(AnimateArgs),
+    /// Edit an existing sprite from an instruction
+    Edit(EditArgs),
+    /// Generate a seamless game tile
+    Tileset(TileArgs),
+    /// Convert an image into grid-aligned pixel art
+    Pixelate(PixelateArgs),
+    /// Re-quantize a sprite onto a target palette
+    Repalette(RepaletteArgs),
+    /// Export frame PNGs into gif/webp/apng/ase/zip/sheet
+    Export(ExportArgs),
+    /// List available palettes
+    Palettes,
+    /// List available sprite styles
+    Styles,
+    /// List discovered ComfyUI models and samplers
+    Models,
+    /// View or update persistent settings
+    Settings(SettingsArgs),
+    /// List recent generated assets
+    Gallery(GalleryArgs),
+    /// Check ComfyUI connection health
+    Health,
+    /// Start the stdio MCP JSON-RPC server (17 tools + polypix64://guide)
+    Mcp(McpArgs),
+}
+
+#[derive(Args, Debug, Default, Clone)]
+struct ServeArgs {
+    #[arg(long)]
+    host: Option<String>,
+    #[arg(long)]
+    port: Option<u16>,
+    #[arg(long)]
+    web_dir: Option<PathBuf>,
+    #[arg(long)]
+    no_browser: bool,
+    #[arg(long)]
+    mock: bool,
+}
+
+#[derive(Args, Debug)]
+struct GenerateArgs {
+    prompt: String,
+    #[arg(long, default_value = "character")]
+    style: String,
+    #[arg(long, default_value = "side")]
+    view: String,
+    #[arg(long, default_value_t = 64)]
+    size: u32,
+    #[arg(long)]
+    height: Option<u32>,
+    #[arg(long, default_value_t = 24)]
+    colors: usize,
+    #[arg(long, default_value = "auto")]
+    palette: String,
+    #[arg(long)]
+    seed: Option<u64>,
+    #[arg(long, default_value = "16bit")]
+    era: String,
+    #[arg(long, default_value_t = 1)]
+    count: u32,
+    #[arg(long)]
+    mock: bool,
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct AnimateArgs {
+    prompt: String,
+    #[arg(long, default_value = "walking")]
+    motion: String,
+    #[arg(long, default_value_t = 6)]
+    frames: u32,
+    #[arg(long, default_value_t = 10)]
+    fps: u32,
+    #[arg(long, default_value_t = 64)]
+    size: u32,
+    #[arg(long, default_value_t = 24)]
+    colors: usize,
+    #[arg(long, default_value = "auto")]
+    palette: String,
+    #[arg(long)]
+    seed: Option<u64>,
+    #[arg(long)]
+    mock: bool,
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct EditArgs {
+    image: PathBuf,
+    instruction: String,
+    #[arg(long, default_value_t = 0.55)]
+    strength: f32,
+    #[arg(long)]
+    size: Option<u32>,
+    #[arg(long, default_value_t = 24)]
+    colors: usize,
+    #[arg(long, default_value = "auto")]
+    palette: String,
+    #[arg(long)]
+    seed: Option<u64>,
+    #[arg(long)]
+    mock: bool,
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct TileArgs {
+    prompt: String,
+    #[arg(long, default_value_t = 32)]
+    size: u32,
+    #[arg(long, default_value_t = 16)]
+    colors: usize,
+    #[arg(long, default_value = "auto")]
+    palette: String,
+    #[arg(long, default_value = "mirror")]
+    mode: String,
+    #[arg(long, default_value_t = 0.22)]
+    band: f32,
+    #[arg(long)]
+    seed: Option<u64>,
+    #[arg(long)]
+    mock: bool,
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct PixelateArgs {
+    image: PathBuf,
+    #[arg(long, default_value_t = 64)]
+    width: u32,
+    #[arg(long)]
+    height: Option<u32>,
+    #[arg(long, default_value_t = 24)]
+    colors: usize,
+    #[arg(long, default_value = "auto")]
+    palette: String,
+    #[arg(long)]
+    dither: bool,
+    #[arg(long)]
+    outline: bool,
+    #[arg(long)]
+    remove_bg: bool,
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct RepaletteArgs {
+    image: PathBuf,
+    #[arg(long, default_value = "pico8")]
+    palette: String,
+    #[arg(long, default_value_t = 24)]
+    colors: usize,
+    #[arg(short = 'o', long = "out")]
+    out: PathBuf,
+}
+
+#[derive(Args, Debug)]
+struct ExportArgs {
+    frames: Vec<PathBuf>,
+    #[arg(long, default_value = "gif")]
+    format: String,
+    #[arg(long, default_value_t = 10)]
+    fps: u32,
+    #[arg(long, default_value_t = 1)]
+    scale: u32,
+    #[arg(long, default_value_t = 0)]
+    columns: u32,
+    #[arg(long, default_value_t = 0)]
+    padding: u32,
+    #[arg(long, default_value_t = 0)]
+    spacing: u32,
+    #[arg(long, default_value = "sprite")]
+    name: String,
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct SettingsArgs {
+    #[arg(long = "set", value_name = "KEY=VAL")]
+    set_kv: Vec<String>,
+    #[arg(long)]
+    reset: bool,
+}
+
+#[derive(Args, Debug)]
+struct GalleryArgs {
+    #[arg(long, default_value_t = 10)]
+    limit: usize,
+}
+
+#[derive(Args, Debug)]
+struct McpArgs {
+    #[arg(long)]
+    mock: bool,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // Route logs to stderr so stdout remains clean for CLI JSON and MCP stdio.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let cfg_path = resolve_config_path();
+    let cfg = AppConfig::load_or_default(&cfg_path);
+
+    match cli.command.unwrap_or_else(|| Commands::Serve(ServeArgs::default())) {
+        Commands::Serve(args) => run_serve(cfg_path, cfg, args).await,
+        Commands::Mcp(args) => {
+            let mut c = cfg;
+            if args.mock {
+                c.comfy.mode = ConnectionMode::Mock;
+            }
+            let shared = Arc::new(RwLock::new(c));
+            let comfy = ComfyManager::new(shared.clone());
+            let studio = StudioService::new(shared.clone(), comfy.clone());
+            run_stdio(McpContext {
+                config: shared,
+                config_path: cfg_path,
+                comfy,
+                studio,
+            })
+            .await
+        }
+        Commands::Palettes => {
+            for p in palettes::list_palettes(&cfg.data_dir_path()) {
+                println!("{:<16} {:<20} {:>2} colours  [{}]", p.id, p.name, p.colors.len(), p.category);
+            }
+            Ok(())
+        }
+        Commands::Styles => {
+            for s in prompt::STYLES {
+                println!("{:<12} {:<20} {}", s.id, s.name, s.blurb);
+            }
+            Ok(())
+        }
+        Commands::Models => {
+            let shared = Arc::new(RwLock::new(cfg));
+            let comfy = ComfyManager::new(shared);
+            println!("{}", serde_json::to_string_pretty(&comfy.probe_models(None).await)?);
+            Ok(())
+        }
+        Commands::Health => {
+            let shared = Arc::new(RwLock::new(cfg));
+            let comfy = ComfyManager::new(shared);
+            println!("{}", serde_json::to_string_pretty(&comfy.probe_health(None).await)?);
+            Ok(())
+        }
+        Commands::Settings(args) => {
+            let mut c = cfg;
+            if args.reset {
+                c.reset_pipeline_defaults(&cfg_path)?;
+            } else if !args.set_kv.is_empty() {
+                let mut map = Map::new();
+                for kv in args.set_kv {
+                    let (k, v) = kv
+                        .split_once('=')
+                        .ok_or_else(|| anyhow::anyhow!("expected KEY=VAL, got {kv}"))?;
+                    let val = if let Ok(i) = v.parse::<i64>() {
+                        json!(i)
+                    } else if let Ok(f) = v.parse::<f64>() {
+                        json!(f)
+                    } else if v == "true" || v == "false" {
+                        json!(v == "true")
+                    } else {
+                        json!(v)
+                    };
+                    map.insert(k.to_string(), val);
+                }
+                c.apply_patch(&Value::Object(map), &cfg_path)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&c.to_api_settings_json(&cfg_path))?);
+            Ok(())
+        }
+        Commands::Gallery(args) => {
+            let shared = Arc::new(RwLock::new(cfg.clone()));
+            let comfy = ComfyManager::new(shared.clone());
+            let studio = StudioService::new(shared, comfy);
+            for it in studio.list_assets(args.limit, None).await {
+                println!(
+                    "{}  {:<10} {}x{}  {}",
+                    it["id"].as_str().unwrap_or(""),
+                    it["kind"].as_str().unwrap_or(""),
+                    it["width"],
+                    it["height"],
+                    cfg.assets_dir_path().join(it["id"].as_str().unwrap_or("")).display()
+                );
+            }
+            Ok(())
+        }
+        Commands::Generate(args) => {
+            let (studio, assets_dir) = make_studio(cfg, args.mock);
+            let rec = studio
+                .generate_sprite(GenerateReq {
+                    prompt: args.prompt,
+                    style: args.style,
+                    view: args.view,
+                    size: args.size,
+                    height: args.height,
+                    colors: args.colors,
+                    palette: Some(args.palette),
+                    seed: args.seed,
+                    era: args.era,
+                    count: args.count,
+                    ..Default::default()
+                })
+                .await?;
+            finish_file_op(&rec, &assets_dir, "sprite.png", args.out.as_deref())
+        }
+        Commands::Animate(args) => {
+            let (studio, assets_dir) = make_studio(cfg, args.mock);
+            let rec = studio
+                .animate(AnimateReq {
+                    prompt: args.prompt,
+                    motion: args.motion,
+                    frames: args.frames,
+                    fps: args.fps,
+                    size: args.size,
+                    colors: args.colors,
+                    palette: Some(args.palette),
+                    seed: args.seed,
+                    ..Default::default()
+                })
+                .await?;
+            let is_png = args
+                .out
+                .as_ref()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("png"))
+                .unwrap_or(false);
+            finish_file_op(
+                &rec,
+                &assets_dir,
+                if is_png { "sheet.png" } else { "anim.gif" },
+                args.out.as_deref(),
+            )
+        }
+        Commands::Edit(args) => {
+            let (studio, assets_dir) = make_studio(cfg, args.mock);
+            let image_bytes = std::fs::read(&args.image)?;
+            let rec = studio
+                .edit_sprite(EditReq {
+                    image_bytes,
+                    instruction: args.instruction,
+                    strength: args.strength,
+                    size: args.size,
+                    colors: args.colors,
+                    palette: Some(args.palette),
+                    seed: args.seed,
+                    keep_palette: true,
+                    mask_bytes: None,
+                    outline: false,
+                    outline_mode: None,
+                    outline_color: None,
+                    color_space: None,
+                    dither_method: None,
+                    key_tolerance: None,
+                    era: "16bit".into(),
+                    negative_prompt: None,
+                    steps: None,
+                    cfg: None,
+                    lora_strength: None,
+                })
+                .await?;
+            finish_file_op(&rec, &assets_dir, "sprite.png", args.out.as_deref())
+        }
+        Commands::Tileset(args) => {
+            let (studio, assets_dir) = make_studio(cfg, args.mock);
+            let rec = studio
+                .tileset(TileReq {
+                    prompt: args.prompt,
+                    size: args.size,
+                    colors: args.colors,
+                    palette: Some(args.palette),
+                    mode: args.mode,
+                    band: args.band,
+                    seed: args.seed,
+                    ..Default::default()
+                })
+                .await?;
+            finish_file_op(&rec, &assets_dir, "tile.png", args.out.as_deref())
+        }
+        Commands::Pixelate(args) => {
+            let (studio, assets_dir) = make_studio(cfg, false);
+            let image_bytes = std::fs::read(&args.image)?;
+            let rec = studio
+                .pixelate(PixelateReq {
+                    image_bytes,
+                    width: args.width,
+                    height: args.height,
+                    colors: args.colors,
+                    palette: Some(args.palette),
+                    dither: args.dither,
+                    outline: args.outline,
+                    remove_bg: args.remove_bg,
+                    background: None,
+                    color_space: None,
+                    dither_method: None,
+                    dither_strength: 1.0,
+                    outline_mode: None,
+                    outline_color: None,
+                    outline_corners: false,
+                    key_tolerance: None,
+                    erode_px: None,
+                    key_mode: "smart".into(),
+                    snap_mode: "box".into(),
+                    despeckle_strength: 1,
+                    symmetry: "none".into(),
+                })
+                .await?;
+            finish_file_op(&rec, &assets_dir, "sprite.png", args.out.as_deref())
+        }
+        Commands::Repalette(args) => {
+            let (studio, _) = make_studio(cfg, false);
+            let bytes = std::fs::read(&args.image)?;
+            let (png, _) = studio
+                .repalette(&bytes, Some(&args.palette), args.colors, None, None, 1.0)
+                .await?;
+            if let Some(parent) = args.out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(&args.out, png)?;
+            println!("Saved {}", args.out.display());
+            Ok(())
+        }
+        Commands::Export(args) => {
+            let (studio, assets_dir) = make_studio(cfg, false);
+            let mut frames = Vec::with_capacity(args.frames.len());
+            for f in &args.frames {
+                frames.push(std::fs::read(f)?);
+            }
+            let fmt = args.format.clone();
+            let name = args.name.clone();
+            let rec = studio
+                .export_animation(ExportReq {
+                    frames,
+                    fps: args.fps,
+                    scale: args.scale,
+                    format: fmt.clone(),
+                    columns: args.columns,
+                    padding: args.padding,
+                    spacing: args.spacing,
+                    power_of_two: false,
+                    ping_pong: false,
+                    atlas_format: "generic".into(),
+                    name: name.clone(),
+                    palette: None,
+                })
+                .await?;
+            let target_file = match fmt.as_str() {
+                "ase" => format!("{name}.ase"),
+                "zip" => "bundle.zip".into(),
+                "webp" => "anim.webp".into(),
+                "apng" => "anim.apng".into(),
+                "sheet" => "sheet.png".into(),
+                _ => "anim.gif".into(),
+            };
+            finish_file_op(&rec, &assets_dir, &target_file, args.out.as_deref())
+        }
+    }
+}
+
+fn make_studio(mut cfg: AppConfig, mock: bool) -> (StudioService, PathBuf) {
+    if mock {
+        cfg.comfy.mode = ConnectionMode::Mock;
+    }
+    let assets_dir = cfg.assets_dir_path();
+    let shared = Arc::new(RwLock::new(cfg));
+    let comfy = ComfyManager::new(shared.clone());
+    (StudioService::new(shared, comfy), assets_dir)
+}
+
+fn finish_file_op(rec: &Value, assets_dir: &Path, default_file: &str, out: Option<&Path>) -> anyhow::Result<()> {
+    let aid = rec["id"].as_str().unwrap_or("");
+    let src = assets_dir.join(aid).join(default_file);
+    if let Some(dest) = out {
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::copy(&src, dest)?;
+        println!("Saved {}", dest.display());
+    } else {
+        println!("{}", serde_json::to_string_pretty(rec)?);
+    }
+    Ok(())
+}
+
+async fn run_serve(cfg_path: PathBuf, mut cfg: AppConfig, args: ServeArgs) -> anyhow::Result<()> {
+    if let Some(h) = args.host {
+        cfg.host = h;
+    }
+    if let Some(p) = args.port {
+        cfg.port = p;
+    }
+    if args.mock {
+        cfg.comfy.mode = ConnectionMode::Mock;
+    }
+
+    let host = cfg.host.clone();
+    let port = cfg.port;
+    let mode_label = cfg.comfy.mode.as_str().to_string();
+
+    let shared_cfg = Arc::new(RwLock::new(cfg));
+    let comfy = ComfyManager::new(shared_cfg.clone());
+    let studio = StudioService::new(shared_cfg.clone(), comfy.clone());
+    let state = AppState {
+        config: shared_cfg,
+        config_path: cfg_path.clone(),
+        comfy: comfy.clone(),
+        studio,
+        web_dir: args.web_dir,
+    };
+
+    let router = build_router(state);
+    let addr = format!("{host}:{port}");
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let url = format!("http://{addr}/");
+    println!("PolyPix64 9999-in-1 · {url}  (mode: {mode_label}, config: {})", cfg_path.display());
+
+    if !args.no_browser {
+        let open_url = url.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            let _ = open::that(open_url);
+        });
+    }
+
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            comfy.shutdown().await;
+        })
+        .await?;
+
+    Ok(())
+}

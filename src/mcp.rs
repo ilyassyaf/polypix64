@@ -1,0 +1,690 @@
+use crate::comfy::ComfyManager;
+use crate::config::AppConfig;
+use crate::palettes;
+use crate::prompt;
+use crate::studio::{
+    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, VideoReq,
+};
+use anyhow::Result;
+use base64::Engine;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::RwLock;
+
+#[derive(Clone)]
+pub struct McpContext {
+    pub config: Arc<RwLock<AppConfig>>,
+    pub config_path: PathBuf,
+    pub comfy: ComfyManager,
+    pub studio: StudioService,
+}
+
+const GUIDE_TEXT: &str = "\
+# PolyPix64 Sprite Prompting & Configuration\n\
+- Say what it is, then what it holds: \"a knight in silver armour holding a round shield\".\n\
+- Pick an era (16bit, 8bit, 32bit, gb, 1bit, indie, hd2d, chibi, dark_fantasy, scifi) and shading (cel, dithered, hue_shifted) to steer style.\n\
+- Use color_space='oklab' for perceptual palette matching; selective outlines for soft reads.\n\
+- Use count=2..4 to generate variants in one batch.\n\
+- Export with export_asset(..., format='ase'|'zip'|'webp'|'apng'|'sheet').\n";
+
+pub async fn run_stdio(ctx: McpContext) -> Result<()> {
+    let stdin = tokio::io::stdin();
+    let mut stdout = tokio::io::stdout();
+    let mut reader = BufReader::new(stdin).lines();
+
+    while let Some(line) = reader.next_line().await? {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
+            let err = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": "Parse error" }
+            });
+            stdout.write_all(err.to_string().as_bytes()).await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+            continue;
+        };
+        if let Some(resp) = handle_rpc(req, &ctx).await {
+            stdout.write_all(resp.to_string().as_bytes()).await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    // Notifications carry no `id` (or method starts with `notifications/`)
+    if id.is_none() || method.starts_with("notifications/") {
+        return None;
+    }
+    let id = id.unwrap();
+
+    let result = match method {
+        "initialize" => {
+            let pv = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2024-11-05");
+            Ok(json!({
+                "protocolVersion": pv,
+                "capabilities": {
+                    "tools": {},
+                    "resources": {}
+                },
+                "serverInfo": {
+                    "name": "polypix64",
+                    "version": "0.64.0"
+                },
+                "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({ "tools": tool_schemas() })),
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match call_tool(name, args, ctx).await {
+                Ok(content) => Ok(json!({ "content": content, "isError": false })),
+                Err(e) => Ok(json!({
+                    "content": [{ "type": "text", "text": e.to_string() }],
+                    "isError": true
+                })),
+            }
+        }
+        "resources/list" => Ok(json!({
+            "resources": [{
+                "uri": "polypix64://guide",
+                "name": "PolyPix64 Sprite Guide",
+                "description": "Prompting and configuration rules that produce usable game sprites.",
+                "mimeType": "text/markdown"
+            }]
+        })),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            if uri == "polypix64://guide" {
+                Ok(json!({
+                    "contents": [{
+                        "uri": "polypix64://guide",
+                        "mimeType": "text/markdown",
+                        "text": GUIDE_TEXT
+                    }]
+                }))
+            } else {
+                Err((-32602, format!("Unknown resource: {uri}")))
+            }
+        }
+        _ => Err((-32601, format!("Method not found: {method}"))),
+    };
+
+    Some(match result {
+        Ok(res) => json!({ "jsonrpc": "2.0", "id": id, "result": res }),
+        Err((code, msg)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": msg }
+        }),
+    })
+}
+
+fn img_block(bytes: &[u8]) -> Value {
+    json!({
+        "type": "image",
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "mimeType": "image/png"
+    })
+}
+
+fn text_block(text: impl Into<String>) -> Value {
+    json!({ "type": "text", "text": text.into() })
+}
+
+fn abs_path(assets_dir: &std::path::Path, rel: &str) -> String {
+    let trimmed = rel.trim_start_matches("/files/");
+    assets_dir.join(trimmed).display().to_string()
+}
+
+fn s_opt(args: &Value, k: &str) -> Option<String> {
+    args.get(k).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
+
+fn u_opt(args: &Value, k: &str) -> Option<u32> {
+    args.get(k).and_then(|v| v.as_u64()).map(|n| n as u32)
+}
+
+fn f_opt(args: &Value, k: &str) -> Option<f64> {
+    args.get(k).and_then(|v| v.as_f64())
+}
+
+fn b_opt(args: &Value, k: &str) -> Option<bool> {
+    args.get(k).and_then(|v| v.as_bool())
+}
+
+async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<Vec<Value>> {
+    let assets_dir = ctx.config.read().await.assets_dir_path();
+    let data_dir = ctx.config.read().await.data_dir_path();
+
+    match name {
+        "generate_sprite" => {
+            let prompt = s_opt(&args, "prompt").ok_or_else(|| anyhow::anyhow!("missing prompt"))?;
+            let req = GenerateReq {
+                prompt,
+                style: s_opt(&args, "style").unwrap_or_else(|| "character".into()),
+                view: s_opt(&args, "view").unwrap_or_else(|| "side".into()),
+                size: u_opt(&args, "size").unwrap_or(64),
+                height: u_opt(&args, "height"),
+                colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                outline: b_opt(&args, "outline"),
+                dither: b_opt(&args, "dither").unwrap_or(false),
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                shading: s_opt(&args, "shading").unwrap_or_else(|| "auto".into()),
+                lighting: s_opt(&args, "lighting").unwrap_or_else(|| "auto".into()),
+                facing: s_opt(&args, "facing").unwrap_or_else(|| "auto".into()),
+                color_space: s_opt(&args, "color_space"),
+                dither_method: s_opt(&args, "dither_method"),
+                outline_mode: s_opt(&args, "outline_mode"),
+                outline_color: s_opt(&args, "outline_color"),
+                symmetry: s_opt(&args, "symmetry").unwrap_or_else(|| "none".into()),
+                anchor: s_opt(&args, "anchor").unwrap_or_else(|| "bottom_center".into()),
+                count: u_opt(&args, "count").unwrap_or(1),
+                negative_prompt: s_opt(&args, "negative_prompt"),
+                ..Default::default()
+            };
+            let rec = ctx.studio.generate_sprite(req).await?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
+            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            let summary = json!({
+                "id": rec["id"],
+                "width": rec["width"],
+                "height": rec["height"],
+                "palette": rec["palette"],
+                "file": abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")),
+                "elapsed": rec["elapsed"],
+            });
+            Ok(vec![
+                img_block(&preview),
+                img_block(&sprite),
+                text_block(format!("Sprite generated.\n{}", serde_json::to_string_pretty(&summary)?)),
+            ])
+        }
+        "make_tileset" => {
+            let prompt = s_opt(&args, "prompt").ok_or_else(|| anyhow::anyhow!("missing prompt"))?;
+            let req = TileReq {
+                prompt,
+                size: u_opt(&args, "size").unwrap_or(32),
+                colors: u_opt(&args, "colors").unwrap_or(16) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                mode: s_opt(&args, "mode").unwrap_or_else(|| "mirror".into()),
+                band: f_opt(&args, "band").unwrap_or(0.22) as f32,
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                ..Default::default()
+            };
+            let rec = ctx.studio.tileset(req).await?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
+            let tile = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&preview),
+                img_block(&tile),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "animate_sprite" => {
+            let prompt = s_opt(&args, "prompt").ok_or_else(|| anyhow::anyhow!("missing prompt"))?;
+            let req = AnimateReq {
+                prompt,
+                motion: s_opt(&args, "motion").unwrap_or_else(|| "walking".into()),
+                frames: u_opt(&args, "frames").unwrap_or(6),
+                fps: u_opt(&args, "fps").unwrap_or(10),
+                style: s_opt(&args, "style").unwrap_or_else(|| "character".into()),
+                view: s_opt(&args, "view").unwrap_or_else(|| "side".into()),
+                size: u_opt(&args, "size").unwrap_or(64),
+                colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                ..Default::default()
+            };
+            let rec = ctx.studio.animate(req).await?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&sheet),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "animate_with_video" => {
+            let prompt = s_opt(&args, "prompt").ok_or_else(|| anyhow::anyhow!("missing prompt"))?;
+            let init_bytes = match s_opt(&args, "image_path") {
+                Some(p) if !p.trim().is_empty() => Some(std::fs::read(p)?),
+                _ => None,
+            };
+            let req = VideoReq {
+                prompt,
+                motion: s_opt(&args, "motion").unwrap_or_else(|| "walking to the right".into()),
+                frames: u_opt(&args, "frames").unwrap_or(12),
+                fps: u_opt(&args, "fps").unwrap_or(10),
+                size: u_opt(&args, "size").unwrap_or(64),
+                colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                video_size: u_opt(&args, "video_size").unwrap_or(480),
+                steps: u_opt(&args, "steps"),
+                init_bytes,
+                loop_anim: b_opt(&args, "loop").unwrap_or(true),
+                motion_gain: f_opt(&args, "motion_gain").unwrap_or(1.8) as f32,
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                color_space: s_opt(&args, "color_space"),
+                dither_method: s_opt(&args, "dither_method"),
+                outline: b_opt(&args, "outline").unwrap_or(false),
+                outline_mode: s_opt(&args, "outline_mode"),
+                outline_color: s_opt(&args, "outline_color"),
+                video_cfg: f_opt(&args, "video_cfg"),
+                negative_prompt: s_opt(&args, "negative_prompt"),
+            };
+            let rec = ctx.studio.animate_video(req).await?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&sheet),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "edit_sprite" => {
+            let path = s_opt(&args, "image_path").ok_or_else(|| anyhow::anyhow!("missing image_path"))?;
+            let instruction = s_opt(&args, "instruction").ok_or_else(|| anyhow::anyhow!("missing instruction"))?;
+            let image_bytes = std::fs::read(path)?;
+            let mask_bytes = match s_opt(&args, "mask_path") {
+                Some(p) if !p.trim().is_empty() => Some(std::fs::read(p)?),
+                _ => None,
+            };
+            let rec = ctx
+                .studio
+                .edit_sprite(EditReq {
+                    image_bytes,
+                    instruction,
+                    strength: f_opt(&args, "strength").unwrap_or(0.55) as f32,
+                    size: u_opt(&args, "size"),
+                    colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                    palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                    seed: args.get("seed").and_then(|v| v.as_u64()),
+                    keep_palette: b_opt(&args, "keep_palette").unwrap_or(true),
+                    mask_bytes,
+                    outline: b_opt(&args, "outline").unwrap_or(false),
+                    outline_mode: s_opt(&args, "outline_mode"),
+                    outline_color: s_opt(&args, "outline_color"),
+                    color_space: s_opt(&args, "color_space"),
+                    dither_method: s_opt(&args, "dither_method"),
+                    key_tolerance: u_opt(&args, "key_tolerance"),
+                    era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                    negative_prompt: s_opt(&args, "negative_prompt"),
+                    steps: u_opt(&args, "steps"),
+                    cfg: f_opt(&args, "cfg"),
+                    lora_strength: f_opt(&args, "lora_strength"),
+                })
+                .await?;
+            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&sprite),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "pixelate_image" => {
+            let path = s_opt(&args, "image_path").ok_or_else(|| anyhow::anyhow!("missing image_path"))?;
+            let image_bytes = std::fs::read(path)?;
+            let rec = ctx
+                .studio
+                .pixelate(PixelateReq {
+                    image_bytes,
+                    width: u_opt(&args, "width").unwrap_or(64),
+                    height: u_opt(&args, "height"),
+                    colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                    palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                    dither: b_opt(&args, "dither").unwrap_or(false),
+                    outline: b_opt(&args, "outline").unwrap_or(false),
+                    remove_bg: b_opt(&args, "remove_bg").unwrap_or(false),
+                    background: None,
+                    color_space: s_opt(&args, "color_space"),
+                    dither_method: s_opt(&args, "dither_method"),
+                    dither_strength: 1.0,
+                    outline_mode: s_opt(&args, "outline_mode"),
+                    outline_color: s_opt(&args, "outline_color"),
+                    outline_corners: false,
+                    key_tolerance: None,
+                    erode_px: None,
+                    key_mode: "smart".into(),
+                    snap_mode: s_opt(&args, "snap_mode").unwrap_or_else(|| "box".into()),
+                    despeckle_strength: 1,
+                    symmetry: "none".into(),
+                })
+                .await?;
+            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&sprite),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "recolour" => {
+            let path = s_opt(&args, "image_path").ok_or_else(|| anyhow::anyhow!("missing image_path"))?;
+            let bytes = std::fs::read(path)?;
+            let (png, pal) = ctx
+                .studio
+                .repalette(
+                    &bytes,
+                    s_opt(&args, "palette").as_deref().or(Some("pico8")),
+                    u_opt(&args, "colors").unwrap_or(24) as usize,
+                    s_opt(&args, "color_space").as_deref(),
+                    s_opt(&args, "dither_method").as_deref(),
+                    1.0,
+                )
+                .await?;
+            Ok(vec![
+                img_block(&png),
+                text_block(serde_json::to_string_pretty(&json!({ "palette": pal }))?),
+            ])
+        }
+        "export_asset" => {
+            let paths: Vec<String> = args
+                .get("frame_paths")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            if paths.is_empty() {
+                anyhow::bail!("missing frame_paths");
+            }
+            let mut frames = Vec::with_capacity(paths.len());
+            for p in paths {
+                frames.push(std::fs::read(p)?);
+            }
+            let rec = ctx
+                .studio
+                .export_animation(ExportReq {
+                    frames,
+                    fps: u_opt(&args, "fps").unwrap_or(10),
+                    scale: u_opt(&args, "scale").unwrap_or(1),
+                    format: s_opt(&args, "format").unwrap_or_else(|| "all".into()),
+                    columns: u_opt(&args, "columns").unwrap_or(0),
+                    padding: u_opt(&args, "padding").unwrap_or(0),
+                    spacing: u_opt(&args, "spacing").unwrap_or(0),
+                    power_of_two: b_opt(&args, "power_of_two").unwrap_or(false),
+                    ping_pong: b_opt(&args, "ping_pong").unwrap_or(false),
+                    atlas_format: s_opt(&args, "atlas_format").unwrap_or_else(|| "generic".into()),
+                    name: s_opt(&args, "name").unwrap_or_else(|| "sprite".into()),
+                    palette: None,
+                })
+                .await?;
+            Ok(vec![text_block(serde_json::to_string_pretty(&rec)?)])
+        }
+        "save_palette" => {
+            let pname = s_opt(&args, "name").ok_or_else(|| anyhow::anyhow!("missing name"))?;
+            let colors: Vec<String> = args
+                .get("colors")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            let saved = palettes::save_custom_palette(&data_dir, &pname, &colors, None)?;
+            Ok(vec![text_block(serde_json::to_string_pretty(&saved)?)])
+        }
+        "list_palettes" => {
+            let list = palettes::list_palettes(&data_dir);
+            Ok(vec![text_block(serde_json::to_string_pretty(&list)?)])
+        }
+        "list_styles" => Ok(vec![text_block(serde_json::to_string_pretty(&prompt::styles_json())?)]),
+        "list_presets" => {
+            let presets = json!({
+                "eras": prompt::eras_json(),
+                "views": prompt::views_json(),
+                "shadings": prompt::shadings_json(),
+                "lightings": prompt::lightings_json(),
+                "facings": prompt::facings_json(),
+                "motion_presets": prompt::motion_presets_json(),
+                "negative_presets": prompt::negative_presets_json(),
+            });
+            Ok(vec![text_block(serde_json::to_string_pretty(&presets)?)])
+        }
+        "list_models" => {
+            let models = ctx.comfy.probe_models(None).await;
+            Ok(vec![text_block(serde_json::to_string_pretty(&models)?)])
+        }
+        "get_settings" => {
+            let cfg = ctx.config.read().await;
+            Ok(vec![text_block(serde_json::to_string_pretty(
+                &cfg.to_api_settings_json(&ctx.config_path),
+            )?)])
+        }
+        "update_settings" => {
+            let patch = args.get("patch").cloned().unwrap_or(args);
+            let mut cfg = ctx.config.write().await;
+            cfg.apply_patch(&patch, &ctx.config_path)?;
+            Ok(vec![text_block(serde_json::to_string_pretty(
+                &cfg.to_api_settings_json(&ctx.config_path),
+            )?)])
+        }
+        "recent_work" => {
+            let limit = u_opt(&args, "limit").unwrap_or(12) as usize;
+            let items = ctx.studio.list_assets(limit, None).await;
+            Ok(vec![text_block(serde_json::to_string_pretty(&items)?)])
+        }
+        "engine_status" => {
+            let h = ctx.comfy.probe_health(None).await;
+            let cfg = ctx.config.read().await;
+            let payload = json!({
+                "provider": cfg.comfy.mode.as_str(),
+                "engine": h,
+            });
+            Ok(vec![text_block(serde_json::to_string_pretty(&payload)?)])
+        }
+        _ => anyhow::bail!("unknown tool: {name}"),
+    }
+}
+
+fn tool_schemas() -> Value {
+    let tools = [
+        ("generate_sprite", "Generate a game-ready pixel-art sprite on a real pixel grid.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "style": { "type": "string" },
+                "view": { "type": "string" },
+                "size": { "type": "integer" },
+                "height": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "era": { "type": "string" },
+                "count": { "type": "integer" },
+                "seed": { "type": "integer" }
+            },
+            "required": ["prompt"]
+        })),
+        ("make_tileset", "Generate a seamless pixel-art terrain tile.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "size": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "mode": { "type": "string" },
+                "band": { "type": "number" }
+            },
+            "required": ["prompt"]
+        })),
+        ("animate_with_video", "Animate a sprite or scene using Wan 2.2 TI2V-5B video model.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "motion": { "type": "string" },
+                "frames": { "type": "integer" },
+                "fps": { "type": "integer" },
+                "size": { "type": "integer" },
+                "image_path": { "type": "string" }
+            },
+            "required": ["prompt"]
+        })),
+        ("animate_sprite", "Generate an animated sprite sheet + GIF + per-frame PNGs.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "motion": { "type": "string" },
+                "frames": { "type": "integer" },
+                "fps": { "type": "integer" },
+                "size": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" }
+            },
+            "required": ["prompt"]
+        })),
+        ("edit_sprite", "Repaint an existing sprite from an instruction (optional mask).", json!({
+            "type": "object",
+            "properties": {
+                "image_path": { "type": "string" },
+                "instruction": { "type": "string" },
+                "strength": { "type": "number" },
+                "mask_path": { "type": "string" }
+            },
+            "required": ["image_path", "instruction"]
+        })),
+        ("pixelate_image", "Convert an image file into grid-aligned pixel art.", json!({
+            "type": "object",
+            "properties": {
+                "image_path": { "type": "string" },
+                "width": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "remove_bg": { "type": "boolean" }
+            },
+            "required": ["image_path"]
+        })),
+        ("recolour", "Re-quantize an image onto a target palette.", json!({
+            "type": "object",
+            "properties": {
+                "image_path": { "type": "string" },
+                "palette": { "type": "string" },
+                "colors": { "type": "integer" }
+            },
+            "required": ["image_path"]
+        })),
+        ("export_asset", "Export frames to .ase, .webp, .apng, .zip, sheet, and atlas JSON.", json!({
+            "type": "object",
+            "properties": {
+                "frame_paths": { "type": "array", "items": { "type": "string" } },
+                "format": { "type": "string" },
+                "fps": { "type": "integer" },
+                "scale": { "type": "integer" },
+                "name": { "type": "string" }
+            },
+            "required": ["frame_paths"]
+        })),
+        ("save_palette", "Save a custom #rrggbb palette.", json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "colors": { "type": "array", "items": { "type": "string" } }
+            },
+            "required": ["name", "colors"]
+        })),
+        ("list_palettes", "List all built-in and custom palettes.", json!({ "type": "object", "properties": {} })),
+        ("list_styles", "List sprite style presets.", json!({ "type": "object", "properties": {} })),
+        ("list_presets", "List eras, views, shadings, lightings, motion, and negative presets.", json!({ "type": "object", "properties": {} })),
+        ("list_models", "List discovered ComfyUI checkpoints, UNets, LoRAs, samplers, and schedulers.", json!({ "type": "object", "properties": {} })),
+        ("get_settings", "Get current PolyPix64 configuration and pipeline defaults.", json!({ "type": "object", "properties": {} })),
+        ("update_settings", "Update PolyPix64 configuration and pipeline defaults.", json!({
+            "type": "object",
+            "properties": { "patch": { "type": "object" } }
+        })),
+        ("recent_work", "List recent generated/edited/exported assets.", json!({
+            "type": "object",
+            "properties": { "limit": { "type": "integer" } }
+        })),
+        ("engine_status", "Check ComfyUI connection, GPU, and VRAM status.", json!({ "type": "object", "properties": {} })),
+    ];
+
+    Value::Array(
+        tools
+            .into_iter()
+            .map(|(name, desc, schema)| json!({ "name": name, "description": desc, "inputSchema": schema }))
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConnectionMode;
+    use tempfile::tempdir;
+
+    fn test_ctx() -> (McpContext, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("polypix64.json");
+        let mut cfg = AppConfig::default();
+        cfg.comfy.mode = ConnectionMode::Mock;
+        cfg.data_dir = Some(dir.path().join("data").display().to_string());
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared.clone(), comfy.clone());
+        (
+            McpContext {
+                config: shared,
+                config_path: cfg_path,
+                comfy,
+                studio,
+            },
+            dir,
+        )
+    }
+
+    #[tokio::test]
+    async fn mcp_initialize_list_17_tools_call_and_resource() {
+        let (ctx, _dir) = test_ctx();
+
+        let init = handle_rpc(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "polypix64");
+
+        let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 17);
+
+        let gen = handle_rpc(
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        let content = gen["result"]["content"].as_array().unwrap();
+        assert!(content.iter().any(|c| c["type"] == "image"));
+        assert!(content.iter().any(|c| c["type"] == "text"));
+
+        for (id, tool) in [(4, "list_palettes"), (5, "list_presets"), (6, "engine_status"), (7, "get_settings")] {
+            let r = handle_rpc(
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":{}}}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(r["result"]["isError"], false);
+        }
+
+        let res = handle_rpc(
+            json!({"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"polypix64://guide"}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert!(res["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PolyPix64"));
+    }
+}

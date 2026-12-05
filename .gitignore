@@ -1,0 +1,13 @@
+.venv/
+vendor/
+data/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+*.log
+target/
+dist/
+polypix64.json
+.tools/
+.agents/

@@ -1,6 +1,6 @@
 # PolyPix64
 
-> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 19-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI backend.
+> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 20-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI backend.
 
 [![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
@@ -159,6 +159,11 @@ Cargo.toml      Rust crate manifest
 ### `v1.0.0` — Shipped (Cross-Platform CI & Packaging)
 - [x] **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.
 - [x] **Single-File Project Format (`.pp64`) & Batch CLI**: Portable project archives with embedded palette/layers/history and batch folder pixelation (`polypix64 pixelate ./raw/*.png --out-dir ./out`).
+
+### `v1.1.0` — Biome Tileset Sheets & Flat Terrain Auto-Tiling
+- [x] **Flat Ground Blend vs. Raised Ledge Auto-Tiling**: `FlatBlend` pixel-cluster terrain transitions without dark wall bevels, plus pre-quantization seamless blending & fixed `offset_blend`.
+- [x] **Multi-Tile Biome Sheet Generator**: Single-workflow cohesive ground variants, 2-texture path auto-tile transitions, and scatter props with shared palette, batch progress/cancel (`POST /api/engine/cancel`), `polypix64 tileset --biome`, `make_biome_tileset` (20th MCP tool), `biome.json`, **Tiled `.tsx`**, and **Godot 4 `TileSet` `.tres`**.
+- [x] **Interactive Multi-Brush Paint Grid**: Paint live ground, auto-tiled paths, and scatter props directly in the Studio `Tiles` tab.
 
 ---
 

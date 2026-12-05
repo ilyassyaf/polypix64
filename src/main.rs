@@ -19,7 +19,7 @@ use crate::config::{resolve_config_path, AppConfig, ConnectionMode};
 use crate::mcp::{run_stdio, McpContext};
 use crate::server::{build_router, AppState};
 use crate::studio::{
-    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq,
+    AnimateReq, BiomeReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq,
 };
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Map, Value};
@@ -170,6 +170,22 @@ struct TileArgs {
     mode: String,
     #[arg(long, default_value_t = 0.22)]
     band: f32,
+    #[arg(long)]
+    biome: bool,
+    #[arg(long, default_value = "")]
+    path_prompt: String,
+    #[arg(long, default_value = "")]
+    props_prompt: String,
+    #[arg(long, default_value = "16")]
+    layout: String,
+    #[arg(long, default_value = "flat_blend")]
+    edge_style: String,
+    #[arg(long, default_value_t = 2)]
+    variants: u32,
+    #[arg(long, default_value_t = 3)]
+    props: u32,
+    #[arg(long)]
+    power_of_two: bool,
     #[arg(long)]
     seed: Option<u64>,
     #[arg(long)]
@@ -446,19 +462,42 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Tileset(args) => {
             let (studio, assets_dir) = make_studio(cfg, args.mock);
-            let rec = studio
-                .tileset(TileReq {
-                    prompt: args.prompt,
-                    size: args.size,
-                    colors: args.colors,
-                    palette: Some(args.palette),
-                    mode: args.mode,
-                    band: args.band,
-                    seed: args.seed,
-                    ..Default::default()
-                })
-                .await?;
-            finish_file_op(&rec, &assets_dir, "tile.png", args.out.as_deref())
+            if args.biome {
+                let rec = studio
+                    .biome_tileset(BiomeReq {
+                        prompt: args.prompt,
+                        path_prompt: args.path_prompt,
+                        props_prompt: args.props_prompt,
+                        size: args.size,
+                        colors: args.colors,
+                        palette: Some(args.palette),
+                        mode: args.mode,
+                        band: args.band,
+                        layout: args.layout,
+                        edge_style: args.edge_style,
+                        variants: args.variants,
+                        props: args.props,
+                        power_of_two: args.power_of_two,
+                        seed: args.seed,
+                        ..Default::default()
+                    })
+                    .await?;
+                finish_file_op(&rec, &assets_dir, "tileset.png", args.out.as_deref())
+            } else {
+                let rec = studio
+                    .tileset(TileReq {
+                        prompt: args.prompt,
+                        size: args.size,
+                        colors: args.colors,
+                        palette: Some(args.palette),
+                        mode: args.mode,
+                        band: args.band,
+                        seed: args.seed,
+                        ..Default::default()
+                    })
+                    .await?;
+                finish_file_op(&rec, &assets_dir, "tile.png", args.out.as_deref())
+            }
         }
         Commands::Pixelate(args) => {
             let (studio, assets_dir) = make_studio(cfg, false);

@@ -93,6 +93,9 @@ pub struct JobProgress {
     pub step: u32,
     pub max_steps: u32,
     pub percent: u32,
+    pub batch_index: u32,
+    pub batch_total: u32,
+    pub batch_label: String,
 }
 
 #[derive(Clone)]
@@ -101,6 +104,7 @@ pub struct ComfyManager {
     pub config: Arc<RwLock<AppConfig>>,
     child: Arc<Mutex<Option<Child>>>,
     progress: Arc<RwLock<JobProgress>>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ComfyManager {
@@ -114,7 +118,42 @@ impl ComfyManager {
             config,
             child: Arc::new(Mutex::new(None)),
             progress: Arc::new(RwLock::new(JobProgress::default())),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    pub fn reset_cancel(&self) {
+        self.cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub async fn set_batch_stage(&self, index: u32, total: u32, label: &str) {
+        let mut cur = self.current_progress().await;
+        cur.active = true;
+        cur.batch_index = index;
+        cur.batch_total = total;
+        cur.batch_label = label.to_string();
+        cur.stage = format!("[{index}/{total}] {label}");
+        self.set_progress(cur).await;
+    }
+
+    pub async fn cancel_current(&self) -> Result<()> {
+        self.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.set_progress(JobProgress::default()).await;
+        let cfg = self.config.read().await.clone();
+        if cfg.comfy.mode != ConnectionMode::Mock {
+            let url = format!("{}/interrupt", cfg.comfy.url.trim_end_matches('/'));
+            let _ = self
+                .http
+                .post(url)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await;
+        }
+        Ok(())
     }
 
     pub async fn current_progress(&self) -> JobProgress {
@@ -537,16 +576,15 @@ impl ComfyManager {
                 .ok_or_else(|| anyhow!("ComfyUI response missing prompt_id"))?
                 .to_string();
 
-            self.set_progress(JobProgress {
-                active: true,
-                prompt_id: Some(pid.clone()),
-                stage: "Queued".into(),
-                node: None,
-                step: 0,
-                max_steps: 0,
-                percent: 0,
-            })
-            .await;
+            let mut init_prog = self.current_progress().await;
+            init_prog.active = true;
+            init_prog.prompt_id = Some(pid.clone());
+            init_prog.stage = "Queued".into();
+            init_prog.node = None;
+            init_prog.step = 0;
+            init_prog.max_steps = 0;
+            init_prog.percent = 0;
+            self.set_progress(init_prog).await;
 
             let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(10));
             loop {

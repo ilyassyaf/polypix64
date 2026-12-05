@@ -383,6 +383,7 @@
         <select id="tileModeKind">
           <option value="single" selected>Single Seamless Tile</option>
           <option value="autotile">Auto-Tile Set (16 / 47 RPG Terrain)</option>
+          <option value="biome">Biome Sheet (Multi-Tile Atlas)</option>
         </select>
       </label>
       <div id="autoTileOpts" class="row2" hidden>
@@ -398,22 +399,50 @@
             <option value="raised_ledge">Raised Ledge / Wall</option>
           </select>
         </label>
-        <label class="field"><span class="label">Outside Bg</span>
+        <label class="field" id="autoTileBgField"><span class="label">Outside Bg</span>
           <select id="autoTileBg">
             <option value="transparent" selected>Transparent</option>
             <option value="ground">Ground Tint</option>
           </select>
         </label>
-        <label class="check" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="autoTileFromCanvas" /> From canvas</label>
+        <label class="check" id="autoTileFromCanvasLabel" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="autoTileFromCanvas" /> From canvas</label>
       </div>
-      <button class="btn primary big" id="btnTile"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
+      <div id="biomeOpts" class="row2" hidden>
+        <label class="field" style="grid-column:1/-1"><span class="label">Path / Transition</span>
+          <input id="biomePathPrompt" placeholder="dirt trail with small pebbles (optional)" />
+        </label>
+        <label class="field" style="grid-column:1/-1"><span class="label">Scatter Props</span>
+          <input id="biomePropsPrompt" placeholder="wildflowers, grass tufts, stones (optional)" />
+        </label>
+        <label class="field"><span class="label">Variants (0–4)</span>
+          <input type="number" id="biomeVariants" min="0" max="4" value="2" />
+        </label>
+        <label class="field"><span class="label">Props (0–6)</span>
+          <input type="number" id="biomeProps" min="0" max="6" value="3" />
+        </label>
+        <label class="check" style="grid-column:1/-1"><input type="checkbox" id="biomePot" /> Power-of-two atlas dimensions</label>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn primary big" id="btnTile" style="flex:1"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
+        <button type="button" class="btn ghost" id="btnTileCancel" hidden>Cancel</button>
+      </div>
       <p class="hint" id="tileHint">Flat Ground Blend keeps terrain smooth; Raised Ledge adds cliff/wall depth.</p>
+      <div id="biomeExportLinks" class="row3" style="margin-top:6px" hidden>
+        <a class="btn ghost tiny" id="dlBiomeJson" download="biome.json">biome.json</a>
+        <a class="btn ghost tiny" id="dlBiomeTsx" download="biome.tsx">Tiled .tsx</a>
+        <a class="btn ghost tiny" id="dlBiomeTres" download="biome_tileset.tres">Godot .tres</a>
+      </div>
       <div id="tilePreviewTabs" class="tile-preview-tabs" hidden>
         <button type="button" class="chip active" id="btnTileTabPreview">Preview</button>
         <button type="button" class="chip" id="btnTileTabPaint">Paint Grid</button>
       </div>
       <img id="tilePreviewImg" class="tile-preview" alt="3×3 tiled preview" hidden />
       <div id="tilePaintCanvasBox" hidden>
+        <div id="tilePaintBrushes" class="tile-preview-tabs" hidden>
+          <button type="button" class="chip active" data-brush="path">Path (Auto)</button>
+          <button type="button" class="chip" data-brush="ground">Ground</button>
+          <button type="button" class="chip" data-brush="prop">Prop</button>
+        </div>
         <canvas id="tilePaintCanvas" class="tile-paint-canvas" width="288" height="224"></canvas>
         <div class="row2" style="margin-top:6px">
           <button type="button" class="btn ghost tiny" id="btnTilePaintClear">Clear</button>

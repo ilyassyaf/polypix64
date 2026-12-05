@@ -86,6 +86,241 @@ pub fn pack_sheet(
     Ok((sheet, rects))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BiomeTileEntry {
+    pub index: usize,
+    pub col: u32,
+    pub row: u32,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub name: String,
+    pub role: String,
+    pub mask: Option<u8>,
+}
+
+pub fn pack_biome_sheet(
+    tiles: &[(String, String, Option<u8>, RgbaImage)],
+    tile_size: u32,
+    columns: u32,
+    power_of_two: bool,
+) -> Result<(RgbaImage, Vec<BiomeTileEntry>, u32, u32)> {
+    if tiles.is_empty() {
+        bail!("no biome tiles to pack");
+    }
+    let n = tiles.len() as u32;
+    let cols = if columns == 0 {
+        (n as f32).sqrt().ceil().max(1.0) as u32
+    } else {
+        columns.min(n).max(1)
+    };
+    let rows = (n + cols - 1) / cols;
+    let mut sw = cols * tile_size;
+    let mut sh = rows * tile_size;
+    if power_of_two {
+        sw = next_pot(sw);
+        sh = next_pot(sh);
+    }
+    let mut sheet = RgbaImage::new(sw.max(1), sh.max(1));
+    let mut entries = Vec::with_capacity(tiles.len());
+    for (i, (name, role, mask, img)) in tiles.iter().enumerate() {
+        let col = (i as u32) % cols;
+        let row = (i as u32) / cols;
+        let x = col * tile_size;
+        let y = row * tile_size;
+        imageops::overlay(&mut sheet, img, x as i64, y as i64);
+        entries.push(BiomeTileEntry {
+            index: i,
+            col,
+            row,
+            x,
+            y,
+            w: img.width(),
+            h: img.height(),
+            name: name.clone(),
+            role: role.clone(),
+            mask: *mask,
+        });
+    }
+    Ok((sheet, entries, cols, rows))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn make_biome_atlas_json(
+    name: &str,
+    sheet_filename: &str,
+    sheet_size: (u32, u32),
+    tile_size: u32,
+    cols: u32,
+    rows: u32,
+    autotile_layout: &str,
+    edge_style: &str,
+    palette: &[String],
+    tiles: &[BiomeTileEntry],
+) -> Value {
+    let (sw, sh) = sheet_size;
+    let mut phaser_frames = serde_json::Map::new();
+    let mut unity_sprites = Vec::with_capacity(tiles.len());
+    for t in tiles {
+        phaser_frames.insert(
+            t.name.clone(),
+            json!({
+                "frame": { "x": t.x, "y": t.y, "w": t.w, "h": t.h },
+                "spriteSourceSize": { "x": 0, "y": 0, "w": t.w, "h": t.h },
+                "sourceSize": { "w": t.w, "h": t.h },
+                "role": t.role,
+                "mask": t.mask,
+            }),
+        );
+        unity_sprites.push(json!({
+            "name": t.name,
+            "role": t.role,
+            "mask": t.mask,
+            "rect": { "x": t.x, "y": sh.saturating_sub(t.y + t.h), "width": t.w, "height": t.h },
+            "pivot": { "x": 0.5, "y": 0.5 },
+        }));
+    }
+    json!({
+        "format": "polypix64-biome",
+        "name": name,
+        "image": sheet_filename,
+        "tile_size": tile_size,
+        "cols": cols,
+        "rows": rows,
+        "size": { "w": sw, "h": sh },
+        "autotile_layout": autotile_layout,
+        "edge_style": edge_style,
+        "palette": palette,
+        "tiles": tiles,
+        "phaser_frames": phaser_frames,
+        "unity_slices": unity_sprites,
+    })
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn mask_to_wangid(mask: u8, layout: &str) -> [u8; 8] {
+    // Tiled wangid order: [Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left, TopLeft]
+    if layout == "47" {
+        let n = ((mask & 1) != 0) as u8;
+        let ne = ((mask & 2) != 0) as u8;
+        let e = ((mask & 4) != 0) as u8;
+        let se = ((mask & 8) != 0) as u8;
+        let s = ((mask & 16) != 0) as u8;
+        let sw = ((mask & 32) != 0) as u8;
+        let w = ((mask & 64) != 0) as u8;
+        let nw = ((mask & 128) != 0) as u8;
+        [n, ne, e, se, s, sw, w, nw]
+    } else {
+        let n = ((mask & 1) != 0) as u8;
+        let e = ((mask & 2) != 0) as u8;
+        let s = ((mask & 4) != 0) as u8;
+        let w = ((mask & 8) != 0) as u8;
+        [n, (n & e), e, (e & s), s, (s & w), w, (w & n)]
+    }
+}
+
+pub fn make_tiled_tsx(
+    name: &str,
+    sheet_filename: &str,
+    sheet_size: (u32, u32),
+    tile_size: u32,
+    cols: u32,
+    autotile_layout: &str,
+    tiles: &[BiomeTileEntry],
+) -> String {
+    let (sw, sh) = sheet_size;
+    let esc_name = xml_escape(if name.trim().is_empty() { "biome" } else { name.trim() });
+    let esc_img = xml_escape(sheet_filename);
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tileset version=\"1.10\" tiledversion=\"1.10.2\" name=\"{esc_name}\" tilewidth=\"{tile_size}\" tileheight=\"{tile_size}\" tilecount=\"{}\" columns=\"{cols}\">\n <image source=\"{esc_img}\" width=\"{sw}\" height=\"{sh}\"/>\n",
+        tiles.len()
+    );
+    for t in tiles {
+        let tname = xml_escape(&t.name);
+        let trole = xml_escape(&t.role);
+        out.push_str(&format!(
+            " <tile id=\"{}\" type=\"{trole}\">\n  <properties>\n   <property name=\"name\" value=\"{tname}\"/>\n   <property name=\"role\" value=\"{trole}\"/>\n  </properties>\n </tile>\n",
+            t.index
+        ));
+    }
+    out.push_str(" <wangsets>\n  <wangset name=\"Biome Terrain\" type=\"mixed\" tile=\"-1\">\n   <wangcolor name=\"Path\" color=\"#ff7700\" tile=\"-1\" probability=\"1\"/>\n");
+    for t in tiles {
+        if let Some(m) = t.mask {
+            let w = mask_to_wangid(m, autotile_layout);
+            out.push_str(&format!(
+                "   <wangtile tileid=\"{}\" wangid=\"{},{},{},{},{},{},{},{}\"/>\n",
+                t.index, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]
+            ));
+        }
+    }
+    out.push_str("  </wangset>\n </wangsets>\n</tileset>\n");
+    out
+}
+
+pub fn make_godot_tileset_tres(
+    name: &str,
+    sheet_filename: &str,
+    tile_size: u32,
+    autotile_layout: &str,
+    tiles: &[BiomeTileEntry],
+) -> String {
+    let clean_name = if name.trim().is_empty() { "biome" } else { name.trim() }.replace('"', "");
+    let mut out = format!(
+        "[gd_resource type=\"TileSet\" load_steps=3 format=3]\n\n[ext_resource type=\"Texture2D\" path=\"res://{sheet_filename}\" id=\"1_atlas\"]\n\n[sub_resource type=\"TileSetAtlasSource\" id=\"TileSetAtlasSource_1\"]\nresource_name = \"{clean_name}\"\ntexture = ExtResource(\"1_atlas\")\ntexture_region_size = Vector2i({tile_size}, {tile_size})\n"
+    );
+    for t in tiles {
+        out.push_str(&format!("{}:{}/0 = 0\n", t.col, t.row));
+        if let Some(m) = t.mask {
+            out.push_str(&format!(
+                "{}:{}/0/terrain_set = 0\n{}:{}/0/terrain = 0\n",
+                t.col, t.row, t.col, t.row
+            ));
+            let is47 = autotile_layout == "47";
+            let bits: &[(&str, bool)] = if is47 {
+                &[
+                    ("top_side", (m & 1) != 0),
+                    ("top_right_corner", (m & 2) != 0),
+                    ("right_side", (m & 4) != 0),
+                    ("bottom_right_corner", (m & 8) != 0),
+                    ("bottom_side", (m & 16) != 0),
+                    ("bottom_left_corner", (m & 32) != 0),
+                    ("left_side", (m & 64) != 0),
+                    ("top_left_corner", (m & 128) != 0),
+                ]
+            } else {
+                &[
+                    ("top_side", (m & 1) != 0),
+                    ("right_side", (m & 2) != 0),
+                    ("bottom_side", (m & 4) != 0),
+                    ("left_side", (m & 8) != 0),
+                ]
+            };
+            for (bit_name, on) in bits {
+                if *on {
+                    out.push_str(&format!(
+                        "{}:{}/0/terrains_peering_bit/{bit_name} = 0\n",
+                        t.col, t.row
+                    ));
+                }
+            }
+        }
+    }
+    out.push_str("\n[resource]\n");
+    out.push_str(&format!("tile_size = Vector2i({tile_size}, {tile_size})\n"));
+    out.push_str("terrain_set_0/mode = 0\n");
+    out.push_str("terrain_set_0/terrain_0/name = \"Path\"\n");
+    out.push_str("terrain_set_0/terrain_0/color = Color(0.85, 0.55, 0.25, 1)\n");
+    out.push_str("sources/0 = SubResource(\"TileSetAtlasSource_1\")\n");
+    out
+}
+
 pub fn atlas_json(
     name: &str,
     sheet_size: (u32, u32),
@@ -636,5 +871,48 @@ mod tests {
 
         let ase = make_aseprite(&frames, 10, None, "Layer 1", Some(&durs), &tags).unwrap();
         assert!(ase.windows(2).any(|w| w == 0x2018u16.to_le_bytes()));
+    }
+
+    #[test]
+    fn biome_pack_json_tiled_tsx_and_godot_tileset() {
+        let tile_g = RgbaImage::from_pixel(32, 32, Rgba([70, 160, 70, 255]));
+        let tile_p = RgbaImage::from_pixel(32, 32, Rgba([140, 100, 60, 255]));
+        let tile_prop = RgbaImage::from_pixel(32, 32, Rgba([220, 200, 60, 255]));
+        let input = vec![
+            ("ground_base".into(), "ground_base".into(), None, tile_g.clone()),
+            ("ground_var_1".into(), "ground_variant".into(), None, tile_g),
+            ("path_mask_5".into(), "autotile_transition".into(), Some(5u8), tile_p),
+            ("prop_1".into(), "scatter_prop".into(), None, tile_prop),
+        ];
+        let (sheet, entries, cols, rows) = pack_biome_sheet(&input, 32, 2, false).unwrap();
+        assert_eq!(sheet.dimensions(), (64, 64));
+        assert_eq!((cols, rows), (2, 2));
+        assert_eq!(entries.len(), 4);
+
+        let pal = vec!["#46a046".into(), "#8c643c".into()];
+        let atlas = make_biome_atlas_json(
+            "meadow",
+            "tileset.png",
+            sheet.dimensions(),
+            32,
+            cols,
+            rows,
+            "16",
+            "flat_blend",
+            &pal,
+            &entries,
+        );
+        assert_eq!(atlas["format"], "polypix64-biome");
+        assert_eq!(atlas["tiles"].as_array().unwrap().len(), 4);
+        assert_eq!(atlas["unity_slices"].as_array().unwrap().len(), 4);
+
+        let tsx = make_tiled_tsx("meadow", "tileset.png", sheet.dimensions(), 32, cols, "16", &entries);
+        assert!(tsx.contains("<wangsets>"));
+        assert!(tsx.contains("wangtile tileid=\"2\""));
+
+        let tres = make_godot_tileset_tres("meadow", "tileset.png", 32, "16", &entries);
+        assert!(tres.contains("[gd_resource type=\"TileSet\""));
+        assert!(tres.contains("terrains_peering_bit/top_side = 0"));
+        assert!(tres.contains("terrains_peering_bit/bottom_side = 0"));
     }
 }

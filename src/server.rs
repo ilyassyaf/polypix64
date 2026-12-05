@@ -5,8 +5,8 @@ use crate::meta::config_metadata_json;
 use crate::palettes;
 use crate::prompt;
 use crate::studio::{
-    AnimateReq, AutotileReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq,
-    TurnaroundReq, VideoReq,
+    AnimateReq, AutotileReq, BiomeReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService,
+    TileReq, TurnaroundReq, VideoReq,
 };
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
@@ -455,6 +455,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/engine/interrupt", post(api_engine_interrupt))
         .route("/api/engine/queue", get(api_engine_queue))
         .route("/api/engine/progress", get(api_engine_progress))
+        .route("/api/engine/cancel", post(api_cancel_engine))
         .route("/api/prompt/preview", post(api_prompt_preview))
         .route("/api/palettes", post(api_create_palette))
         .route("/api/palettes/{pid}", delete(api_delete_palette))
@@ -468,6 +469,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/downloads/start", post(api_start_download))
         .route("/api/downloads/cancel", post(api_cancel_download))
         .route("/api/tileset", post(api_tileset))
+        .route("/api/tiles/biome", post(api_biome_tileset))
         .route("/api/autotile", post(api_autotile))
         .route("/api/edit", post(api_edit))
         .route("/api/pixelate", post(api_pixelate))
@@ -704,6 +706,11 @@ async fn api_engine_progress(State(st): State<AppState>) -> Json<Value> {
     Json(serde_json::to_value(st.comfy.current_progress().await).unwrap_or_else(|_| json!({"active": false})))
 }
 
+async fn api_cancel_engine(State(st): State<AppState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.comfy.cancel_current().await.map_err(err500)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn api_prompt_preview(State(st): State<AppState>, Json(body): Json<PromptPreviewIn>) -> Json<Value> {
     if body.raw_prompt {
         let raw = if !body.custom_prompt.trim().is_empty() {
@@ -844,6 +851,19 @@ async fn api_tileset(
     Json(body): Json<TileReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     st.studio.tileset(body).await.map(Json).map_err(err500)
+}
+
+async fn api_biome_tileset(
+    State(st): State<AppState>,
+    Json(body): Json<BiomeReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty() && body.custom_prompt.trim().is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": "prompt is required" })),
+        ));
+    }
+    st.studio.biome_tileset(body).await.map(Json).map_err(err500)
 }
 
 #[derive(Deserialize)]

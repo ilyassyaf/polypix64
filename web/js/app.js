@@ -719,14 +719,23 @@ function wireLeft() {
     const syncTileModeUi = () => {
       const mode = $('tileModeKind').value;
       const isAuto = mode === 'autotile';
-      if ($('autoTileOpts')) $('autoTileOpts').hidden = !isAuto;
-      const lbl = isAuto ? 'Bake Auto-Tile Set' : 'Bake Stage Tile';
+      const isBiome = mode === 'biome';
+      if ($('autoTileOpts')) $('autoTileOpts').hidden = !(isAuto || isBiome);
+      if ($('biomeOpts')) $('biomeOpts').hidden = !isBiome;
+      if ($('autoTileBgField')) $('autoTileBgField').hidden = isBiome;
+      if ($('autoTileFromCanvasLabel')) $('autoTileFromCanvasLabel').hidden = isBiome;
+      const lbl = isBiome ? 'Bake Biome Sheet' : (isAuto ? 'Bake Auto-Tile Set' : 'Bake Stage Tile');
       $('btnTile').dataset.label = lbl;
       const span = $('btnTile').querySelector('.lbl');
       if (span) span.textContent = lbl;
     };
     $('tileModeKind').onchange = syncTileModeUi;
     syncTileModeUi();
+  }
+  if ($('btnTileCancel')) {
+    $('btnTileCancel').onclick = async () => {
+      try { await api.cancelEngine(); toast('Cancelling batch…'); } catch {}
+    };
   }
   initTilePaintGrid();
   $('tileColors').oninput = () => { $('tileColorsVal').textContent = $('tileColors').value; };
@@ -754,7 +763,8 @@ async function withBusy(btn, label, fn, cancelBtn = null) {
     if (l) {
       if (progState && progState.active && progState.stage) {
         const pct = progState.percent ? ` (${progState.percent}%)` : '';
-        l.textContent = `${progState.stage}${pct} · ${secs}s`;
+        const batch = progState.batch_total > 1 ? `[${progState.batch_index}/${progState.batch_total} ${progState.batch_label}] ` : '';
+        l.textContent = `${batch}${progState.stage}${pct} · ${secs}s`;
       } else {
         l.textContent = `${label} ${secs}s`;
       }
@@ -913,57 +923,90 @@ async function editSprite() {
 async function tileset() {
   const modeKind = $('tileModeKind')?.value || 'single';
   const autoMode = modeKind === 'autotile';
+  const biomeMode = modeKind === 'biome';
   const fromCanvas = autoMode && $('autoTileFromCanvas')?.checked;
   const subject = $('tilePrompt').value.trim();
   if (!subject && !fromCanvas) { toast('Describe the material first', true); return; }
-  await withBusy($('btnTile'), autoMode ? 'Auto-Tiling' : 'Tiling', async () => {
-    let rec;
-    if (autoMode) {
-      let image_b64 = null;
-      if (fromCanvas) {
-        const cur = frame();
-        if (!cur) { toast('No active canvas frame to autotile', true); return; }
-        image_b64 = frameCanvas(cur, 1).toDataURL('image/png');
+  if ($('biomeExportLinks')) $('biomeExportLinks').hidden = true;
+  if ($('btnTileCancel')) $('btnTileCancel').hidden = !biomeMode;
+  try {
+    await withBusy($('btnTile'), biomeMode ? 'Baking Biome' : (autoMode ? 'Auto-Tiling' : 'Tiling'), async () => {
+      let rec;
+      if (biomeMode) {
+        rec = await api.biomeTileset({
+          prompt: subject,
+          path_prompt: $('biomePathPrompt')?.value.trim() || '',
+          props_prompt: $('biomePropsPrompt')?.value.trim() || '',
+          size: parseInt($('tileSize').value, 10) || 32,
+          colors: parseInt($('tileColors').value, 10) || 16,
+          palette: $('tilePalette').value,
+          era: $('tileEra').value,
+          mode: $('tileMode').value,
+          band: parseFloat($('tileBand').value),
+          layout: $('autoTileLayout')?.value || '16',
+          edge_style: $('autoTileEdgeStyle')?.value || 'flat_blend',
+          variants: parseInt($('biomeVariants')?.value || '2', 10),
+          props: parseInt($('biomeProps')?.value || '3', 10),
+          power_of_two: $('biomePot')?.checked || false,
+          dither: $('tileDither').checked,
+          seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
+        });
+        if ($('biomeExportLinks')) {
+          if ($('dlBiomeJson') && rec.biome_json_url) $('dlBiomeJson').href = rec.biome_json_url;
+          if ($('dlBiomeTsx') && rec.tiled_tsx_url) $('dlBiomeTsx').href = rec.tiled_tsx_url;
+          if ($('dlBiomeTres') && rec.godot_tileset_url) $('dlBiomeTres').href = rec.godot_tileset_url;
+          $('biomeExportLinks').hidden = false;
+        }
+        toast(`Biome ${rec.tile_count} tiles (${rec.layout}) · ${rec.width}×${rec.height}`);
+      } else if (autoMode) {
+        let image_b64 = null;
+        if (fromCanvas) {
+          const cur = frame();
+          if (!cur) { toast('No active canvas frame to autotile', true); return; }
+          image_b64 = frameCanvas(cur, 1).toDataURL('image/png');
+        }
+        rec = await api.autotile({
+          prompt: subject,
+          size: parseInt($('tileSize').value, 10) || 32,
+          colors: parseInt($('tileColors').value, 10) || 16,
+          palette: $('tilePalette').value,
+          era: $('tileEra').value,
+          mode: $('tileMode').value,
+          band: parseFloat($('tileBand').value),
+          layout: $('autoTileLayout')?.value || '16',
+          edge_style: $('autoTileEdgeStyle')?.value || 'flat_blend',
+          bg: $('autoTileBg')?.value || 'transparent',
+          dither: $('tileDither').checked,
+          seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
+          image_b64,
+        });
+        toast(`Auto-Tile ${rec.layout} (${rec.edge_style}) · ${rec.tile_count} tiles · ${rec.width}×${rec.height}`);
+      } else {
+        rec = await api.tileset({
+          prompt: subject,
+          size: parseInt($('tileSize').value, 10) || 32,
+          colors: parseInt($('tileColors').value, 10) || 16,
+          palette: $('tilePalette').value,
+          era: $('tileEra').value,
+          mode: $('tileMode').value,
+          band: parseFloat($('tileBand').value),
+          preview_layout: $('tileLayout').value,
+          dither: $('tileDither').checked,
+          seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
+        });
+        toast(`Tile ${rec.width}×${rec.height} · ${rec.mode} · seam ${rec.seam.score}`);
       }
-      rec = await api.autotile({
-        prompt: subject,
-        size: parseInt($('tileSize').value, 10) || 32,
-        colors: parseInt($('tileColors').value, 10) || 16,
-        palette: $('tilePalette').value,
-        era: $('tileEra').value,
-        mode: $('tileMode').value,
-        band: parseFloat($('tileBand').value),
-        layout: $('autoTileLayout')?.value || '16',
-        edge_style: $('autoTileEdgeStyle')?.value || 'flat_blend',
-        bg: $('autoTileBg')?.value || 'transparent',
-        dither: $('tileDither').checked,
-        seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
-        image_b64,
-      });
-      toast(`Auto-Tile ${rec.layout} (${rec.edge_style}) · ${rec.tile_count} tiles · ${rec.width}×${rec.height}`);
-    } else {
-      rec = await api.tileset({
-        prompt: subject,
-        size: parseInt($('tileSize').value, 10) || 32,
-        colors: parseInt($('tileColors').value, 10) || 16,
-        palette: $('tilePalette').value,
-        era: $('tileEra').value,
-        mode: $('tileMode').value,
-        band: parseFloat($('tileBand').value),
-        preview_layout: $('tileLayout').value,
-        dither: $('tileDither').checked,
-        seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
-      });
-      toast(`Tile ${rec.width}×${rec.height} · ${rec.mode} · seam ${rec.seam.score}`);
-    }
-    const img = $('tilePreviewImg');
-    img.src = rec.preview_url + '?v=' + Date.now();
-    if ($('tilePreviewTabs')) $('tilePreviewTabs').hidden = false;
-    setTilePreviewTab('preview');
-    await setupTilePaintGrid(rec);
-    await useSprite(rec);
-    loadHistory();
-  });
+      const img = $('tilePreviewImg');
+      img.src = rec.preview_url + '?v=' + Date.now();
+      if ($('tilePreviewTabs')) $('tilePreviewTabs').hidden = false;
+      setTilePreviewTab('preview');
+      await setupTilePaintGrid(rec);
+      await useSprite(rec);
+      loadHistory();
+    });
+  } finally {
+    if ($('btnTileCancel')) $('btnTileCancel').hidden = true;
+  }
 }
 
 const DEFAULT_PAINT_GRID = [
@@ -978,9 +1021,12 @@ const DEFAULT_PAINT_GRID = [
 
 const tilePaint = {
   grid: DEFAULT_PAINT_GRID.map((r) => [...r]),
+  propsLayer: Array.from({ length: 7 }, () => Array(9).fill(null)),
   img: null,
   meta: null,
+  biome: null,
   tileSize: 32,
+  brush: 'path',
   painting: false,
   paintVal: 1,
 };
@@ -1004,6 +1050,26 @@ function normalizeBlobMaskJS(m) {
   return out;
 }
 
+function computeCellMask(at, gx, gy, is47) {
+  let mask = 0;
+  if (is47) {
+    if (at(gx, gy - 1)) mask |= 1;
+    if (at(gx + 1, gy - 1)) mask |= 2;
+    if (at(gx + 1, gy)) mask |= 4;
+    if (at(gx + 1, gy + 1)) mask |= 8;
+    if (at(gx, gy + 1)) mask |= 16;
+    if (at(gx - 1, gy + 1)) mask |= 32;
+    if (at(gx - 1, gy)) mask |= 64;
+    if (at(gx - 1, gy - 1)) mask |= 128;
+    return normalizeBlobMaskJS(mask);
+  }
+  if (at(gx, gy - 1)) mask |= 1;
+  if (at(gx + 1, gy)) mask |= 2;
+  if (at(gx, gy + 1)) mask |= 4;
+  if (at(gx - 1, gy)) mask |= 8;
+  return mask;
+}
+
 function renderTilePaintGrid() {
   const cv = $('tilePaintCanvas');
   if (!cv) return;
@@ -1024,28 +1090,39 @@ function renderTilePaintGrid() {
   }
   if (!tilePaint.img) return;
   const at = (gx, gy) => (gx >= 0 && gy >= 0 && gx < cols && gy < rows && tilePaint.grid[gy][gx] === 1);
+
+  if (tilePaint.biome && Array.isArray(tilePaint.biome.tiles)) {
+    const tiles = tilePaint.biome.tiles;
+    const grounds = tiles.filter((t) => t.role === 'ground_base' || t.role === 'ground_variant');
+    const autos = tiles.filter((t) => t.role === 'autotile_transition');
+    const props = tiles.filter((t) => t.role === 'scatter_prop');
+    const is47 = tilePaint.biome.autotile_layout === '47';
+    for (let gy = 0; gy < rows; gy++) {
+      for (let gx = 0; gx < cols; gx++) {
+        if (at(gx, gy)) {
+          const mask = computeCellMask(at, gx, gy, is47);
+          const slot = autos.find((t) => t.mask === mask);
+          if (slot) ctx.drawImage(tilePaint.img, slot.x, slot.y, ts, ts, gx * ts, gy * ts, ts, ts);
+        } else if (grounds.length) {
+          const gidx = (gy * cols + gx) % 4 === 1 ? ((gy * cols + gx) % grounds.length) : 0;
+          const gt = grounds[gidx];
+          ctx.drawImage(tilePaint.img, gt.x, gt.y, ts, ts, gx * ts, gy * ts, ts, ts);
+        }
+        const pIdx = tilePaint.propsLayer[gy][gx];
+        if (pIdx !== null && props.length) {
+          const pt = props[pIdx % props.length];
+          ctx.drawImage(tilePaint.img, pt.x, pt.y, ts, ts, gx * ts, gy * ts, ts, ts);
+        }
+      }
+    }
+    return;
+  }
+
   for (let gy = 0; gy < rows; gy++) {
     for (let gx = 0; gx < cols; gx++) {
       if (!at(gx, gy)) continue;
       if (tilePaint.meta && Array.isArray(tilePaint.meta.mask_map)) {
-        const is47 = tilePaint.meta.layout === '47';
-        let mask = 0;
-        if (is47) {
-          if (at(gx, gy - 1)) mask |= 1;
-          if (at(gx + 1, gy - 1)) mask |= 2;
-          if (at(gx + 1, gy)) mask |= 4;
-          if (at(gx + 1, gy + 1)) mask |= 8;
-          if (at(gx, gy + 1)) mask |= 16;
-          if (at(gx - 1, gy + 1)) mask |= 32;
-          if (at(gx - 1, gy)) mask |= 64;
-          if (at(gx - 1, gy - 1)) mask |= 128;
-          mask = normalizeBlobMaskJS(mask);
-        } else {
-          if (at(gx, gy - 1)) mask |= 1;
-          if (at(gx + 1, gy)) mask |= 2;
-          if (at(gx, gy + 1)) mask |= 4;
-          if (at(gx - 1, gy)) mask |= 8;
-        }
+        const mask = computeCellMask(at, gx, gy, tilePaint.meta.layout === '47');
         const slot = tilePaint.meta.mask_map.find((s) => s.mask === mask);
         if (slot) {
           ctx.drawImage(tilePaint.img, slot.col * ts, slot.row * ts, ts, ts, gx * ts, gy * ts, ts, ts);
@@ -1059,13 +1136,20 @@ function renderTilePaintGrid() {
 
 async function setupTilePaintGrid(rec) {
   tilePaint.meta = null;
+  tilePaint.biome = null;
   tilePaint.tileSize = rec.tile_size || rec.size || 32;
-  if (rec.autotile_json_url) {
+  if (rec.biome_json_url) {
+    try {
+      const resp = await fetch(rec.biome_json_url + '?v=' + Date.now());
+      if (resp.ok) tilePaint.biome = await resp.json();
+    } catch { /* ignore */ }
+  } else if (rec.autotile_json_url) {
     try {
       const resp = await fetch(rec.autotile_json_url + '?v=' + Date.now());
       if (resp.ok) tilePaint.meta = await resp.json();
     } catch { /* ignore */ }
   }
+  if ($('tilePaintBrushes')) $('tilePaintBrushes').hidden = !tilePaint.biome;
   const src = rec.tileset_url || rec.url;
   if (src) {
     const img = new Image();
@@ -1080,15 +1164,25 @@ async function setupTilePaintGrid(rec) {
 function initTilePaintGrid() {
   if ($('btnTileTabPreview')) $('btnTileTabPreview').onclick = () => setTilePreviewTab('preview');
   if ($('btnTileTabPaint')) $('btnTileTabPaint').onclick = () => setTilePreviewTab('paint');
+  if ($('tilePaintBrushes')) {
+    $('tilePaintBrushes').querySelectorAll('[data-brush]').forEach((b) => {
+      b.onclick = () => {
+        tilePaint.brush = b.dataset.brush;
+        $('tilePaintBrushes').querySelectorAll('[data-brush]').forEach((x) => x.classList.toggle('active', x === b));
+      };
+    });
+  }
   if ($('btnTilePaintClear')) {
     $('btnTilePaintClear').onclick = () => {
       tilePaint.grid = tilePaint.grid.map((r) => r.map(() => 0));
+      tilePaint.propsLayer = Array.from({ length: 7 }, () => Array(9).fill(null));
       renderTilePaintGrid();
     };
   }
   if ($('btnTilePaintReset')) {
     $('btnTilePaintReset').onclick = () => {
       tilePaint.grid = DEFAULT_PAINT_GRID.map((r) => [...r]);
+      tilePaint.propsLayer = Array.from({ length: 7 }, () => Array(9).fill(null));
       renderTilePaintGrid();
     };
   }
@@ -1099,8 +1193,28 @@ function initTilePaintGrid() {
     const gx = Math.floor(((e.clientX - rect.left) / rect.width) * 9);
     const gy = Math.floor(((e.clientY - rect.top) / rect.height) * 7);
     if (gx < 0 || gy < 0 || gx >= 9 || gy >= 7) return;
-    if (tilePaint.grid[gy][gx] !== tilePaint.paintVal) {
-      tilePaint.grid[gy][gx] = tilePaint.paintVal;
+    if (tilePaint.paintVal === 0) {
+      if (tilePaint.grid[gy][gx] !== 0 || tilePaint.propsLayer[gy][gx] !== null) {
+        tilePaint.grid[gy][gx] = 0;
+        tilePaint.propsLayer[gy][gx] = null;
+        renderTilePaintGrid();
+      }
+      return;
+    }
+    if (tilePaint.biome && tilePaint.brush === 'prop') {
+      const idx = (gy * 9 + gx) % 6;
+      if (tilePaint.propsLayer[gy][gx] !== idx) {
+        tilePaint.propsLayer[gy][gx] = idx;
+        renderTilePaintGrid();
+      }
+    } else if (tilePaint.biome && tilePaint.brush === 'ground') {
+      if (tilePaint.grid[gy][gx] !== 0 || tilePaint.propsLayer[gy][gx] !== null) {
+        tilePaint.grid[gy][gx] = 0;
+        tilePaint.propsLayer[gy][gx] = null;
+        renderTilePaintGrid();
+      }
+    } else if (tilePaint.grid[gy][gx] !== 1) {
+      tilePaint.grid[gy][gx] = 1;
       renderTilePaintGrid();
     }
   };

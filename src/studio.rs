@@ -261,6 +261,66 @@ impl Default for AutotileReq {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BiomeReq {
+    pub prompt: String,
+    pub path_prompt: String,
+    pub props_prompt: String,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub era: String,
+    pub mode: String,
+    pub band: f32,
+    pub layout: String,
+    pub edge_style: String,
+    pub variants: u32,
+    pub props: u32,
+    pub power_of_two: bool,
+    pub dither: bool,
+    pub dither_method: Option<String>,
+    pub color_space: Option<String>,
+    pub seed: Option<u64>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+}
+
+impl Default for BiomeReq {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            path_prompt: String::new(),
+            props_prompt: String::new(),
+            size: 32,
+            colors: 16,
+            palette: Some("auto".into()),
+            era: "16bit".into(),
+            mode: "offset_blend".into(),
+            band: 0.25,
+            layout: "16".into(),
+            edge_style: "flat_blend".into(),
+            variants: 2,
+            props: 3,
+            power_of_two: false,
+            dither: false,
+            dither_method: None,
+            color_space: None,
+            seed: None,
+            raw_prompt: false,
+            custom_prompt: String::new(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+        }
+    }
+}
+
 impl Default for TileReq {
     fn default() -> Self {
         Self {
@@ -949,6 +1009,462 @@ impl StudioService {
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
         )
+    }
+
+    pub async fn biome_tileset(&self, req: BiomeReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        if req.prompt.trim().is_empty() && req.custom_prompt.trim().is_empty() {
+            anyhow::bail!("prompt is required for biome tileset");
+        }
+
+        let layout = crate::autotile::AutotileLayout::parse(&req.layout)?;
+        let edge_mode = crate::autotile::TerrainEdgeMode::parse(&req.edge_style)?;
+        let size = req.size.clamp(16, 128);
+        let colors = req.colors.clamp(4, 64);
+        let variants = req.variants.min(4);
+        let prop_count = req.props.min(6);
+        let mode = if matches!(req.mode.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+            req.mode.as_str()
+        } else {
+            "offset_blend"
+        };
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req
+            .dither_method
+            .as_deref()
+            .unwrap_or(if req.dither { "bayer4" } else { "none" });
+        let base_seed = random_seed(req.seed);
+        let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+
+        let total_stages = 2 + variants + if prop_count > 0 { 1 } else { 0 };
+        self.comfy.reset_cancel();
+
+        let run_biome_res: Result<Value> = async {
+            let check_cancel = || -> Result<()> {
+                if self.comfy.is_cancelled() {
+                    anyhow::bail!("Biome generation cancelled");
+                }
+                Ok(())
+            };
+
+            let gen_one = |prompt_str: String, seed: u64| {
+                let cfg_c = cfg.clone();
+                let neg = req.negative_prompt.clone();
+                async move {
+                    let raws = self
+                        .run_image_gen(
+                            &cfg_c,
+                            WorkflowParams {
+                                prompt: prompt_str,
+                                width: 1024,
+                                height: 1024,
+                                seed,
+                                steps: req.steps,
+                                cfg: req.cfg,
+                                batch: 1,
+                                init_image: None,
+                                mask_image: None,
+                                denoise: 1.0,
+                                unet: None,
+                                clip: None,
+                                vae: None,
+                                lora: None,
+                                lora_strength: req.lora_strength,
+                                sampler: None,
+                                scheduler: None,
+                                shift: None,
+                                negative_prompt: neg,
+                            },
+                        )
+                        .await?;
+                    raws.into_iter()
+                        .next()
+                        .ok_or_else(|| anyhow::anyhow!("No tile generated"))
+                }
+            };
+
+            let mut stage_idx = 1u32;
+            check_cancel()?;
+            self.comfy
+                .set_batch_stage(stage_idx, total_stages, "Base ground")
+                .await;
+            let base_prompt = if req.raw_prompt && !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                prompt::apply_prompt_template(
+                    prompt::build_tile_role_prompt(
+                        &req.prompt,
+                        prompt::TileRole::FlatGround,
+                        colors as u32,
+                        size,
+                        "",
+                        &req.era,
+                        "even",
+                        &req.custom_prompt,
+                    ),
+                    &s.prompt_prefix,
+                    &s.prompt_suffix,
+                )
+            };
+            let base_raw = gen_one(base_prompt, base_seed).await?;
+            let (base_ground, base_meta, _) = pipeline::pixelate_seamless_tile(
+                &base_raw,
+                size,
+                colors,
+                fixed_pal.as_deref(),
+                req.dither,
+                use_cs,
+                Some(use_dm),
+                mode,
+                req.band,
+            );
+            let ground_pal = fixed_pal.clone().unwrap_or_else(|| base_meta.palette.clone());
+
+            let mut packed_tiles: Vec<(String, String, Option<u8>, image::RgbaImage)> = Vec::new();
+            packed_tiles.push((
+                "ground_base".into(),
+                "ground_base".into(),
+                None,
+                base_ground.clone(),
+            ));
+
+            let mut variant_tiles = Vec::new();
+            let var_hints = [
+                "subtle grass tufts and clover",
+                "tiny wildflowers and pebbles",
+                "dappled moss patches",
+                "worn earth speckles",
+            ];
+            for vi in 0..variants {
+                stage_idx += 1;
+                check_cancel()?;
+                self.comfy
+                    .set_batch_stage(stage_idx, total_stages, &format!("Ground variant {}", vi + 1))
+                    .await;
+                let extra_hint = var_hints[(vi as usize) % var_hints.len()];
+                let vp = prompt::apply_prompt_template(
+                    prompt::build_tile_role_prompt(
+                        &req.prompt,
+                        prompt::TileRole::FlatGround,
+                        colors as u32,
+                        size,
+                        extra_hint,
+                        &req.era,
+                        "even",
+                        "",
+                    ),
+                    &s.prompt_prefix,
+                    &s.prompt_suffix,
+                );
+                let vraw = gen_one(vp, base_seed.wrapping_add((vi as u64) + 1)).await?;
+                let (vtile, _, _) = pipeline::pixelate_seamless_tile(
+                    &vraw,
+                    size,
+                    ground_pal.len().max(2),
+                    Some(&ground_pal),
+                    req.dither,
+                    use_cs,
+                    Some(use_dm),
+                    mode,
+                    req.band,
+                );
+                variant_tiles.push(vtile.clone());
+                packed_tiles.push((
+                    format!("ground_var_{}", vi + 1),
+                    "ground_variant".into(),
+                    None,
+                    vtile,
+                ));
+            }
+
+            stage_idx += 1;
+            check_cancel()?;
+            self.comfy
+                .set_batch_stage(stage_idx, total_stages, "Path & transitions")
+                .await;
+            let path_subj = if req.path_prompt.trim().is_empty() {
+                format!("dirt path matching {}", req.prompt.trim())
+            } else {
+                req.path_prompt.trim().to_string()
+            };
+            let pp = prompt::apply_prompt_template(
+                prompt::build_tile_role_prompt(
+                    &path_subj,
+                    prompt::TileRole::PathTransition,
+                    colors as u32,
+                    size,
+                    "",
+                    &req.era,
+                    "even",
+                    "",
+                ),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            );
+            let path_raw = gen_one(pp, base_seed.wrapping_add(100)).await?;
+            let mut biome_pal = ground_pal.clone();
+            if fixed_pal.is_none() {
+                let (_, p_meta, _) = pipeline::pixelate_seamless_tile(
+                    &path_raw,
+                    size,
+                    6,
+                    None,
+                    false,
+                    use_cs,
+                    Some("none"),
+                    mode,
+                    req.band,
+                );
+                for hex in p_meta.palette.into_iter().take(4) {
+                    if !biome_pal.contains(&hex) {
+                        biome_pal.push(hex);
+                    }
+                }
+            }
+            let (path_tile, _, _) = pipeline::pixelate_seamless_tile(
+                &path_raw,
+                size,
+                biome_pal.len().max(2),
+                Some(&biome_pal),
+                req.dither,
+                use_cs,
+                Some(use_dm),
+                mode,
+                req.band,
+            );
+
+            let auto_res = crate::autotile::synthesize_autotile_with_options(
+                &path_tile,
+                Some(&base_ground),
+                layout,
+                edge_mode,
+                "transparent",
+            )?;
+            for slot in &auto_res.mask_map {
+                let sub = image::imageops::crop_imm(
+                    &auto_res.sheet,
+                    slot.col * size,
+                    slot.row * size,
+                    size,
+                    size,
+                )
+                .to_image();
+                packed_tiles.push((
+                    format!("path_mask_{}", slot.mask),
+                    "autotile_transition".into(),
+                    Some(slot.mask),
+                    sub,
+                ));
+            }
+
+            let mut prop_tiles = Vec::new();
+            if prop_count > 0 {
+                stage_idx += 1;
+                check_cancel()?;
+                self.comfy
+                    .set_batch_stage(stage_idx, total_stages, "Scatter props")
+                    .await;
+                let props_subj = if req.props_prompt.trim().is_empty() {
+                    format!(
+                        "{} scatter props: pebbles, tufts, wildflowers, small bush",
+                        req.prompt.trim()
+                    )
+                } else {
+                    req.props_prompt.trim().to_string()
+                };
+                let sp = prompt::apply_prompt_template(
+                    prompt::build_tile_role_prompt(
+                        &props_subj,
+                        prompt::TileRole::ScatterProp,
+                        colors as u32,
+                        size,
+                        "",
+                        &req.era,
+                        "even",
+                        "",
+                    ),
+                    &s.prompt_prefix,
+                    &s.prompt_suffix,
+                );
+                let props_raw = gen_one(sp, base_seed.wrapping_add(200)).await?;
+                let keyed = pipeline::chroma_key(&props_raw, None, s.key_tolerance, 1, "smart");
+                let mut sliced = pipeline::frames_from_sheet(&keyed, prop_count as usize);
+                if sliced.is_empty() {
+                    let cell_w = (keyed.width() / prop_count).max(1);
+                    for pi in 0..prop_count {
+                        sliced.push(
+                            image::imageops::crop_imm(&keyed, pi * cell_w, 0, cell_w, keyed.height())
+                                .to_image(),
+                        );
+                    }
+                }
+                if fixed_pal.is_none() {
+                    let (_, pr_meta) = pipeline::pixelate(
+                        &keyed,
+                        size,
+                        Some(size),
+                        6,
+                        None,
+                        false,
+                        false,
+                        use_cs,
+                        Some("none"),
+                        1.0,
+                        Some("none"),
+                        &s.outline_color,
+                        false,
+                        "box",
+                        1,
+                        "none",
+                    );
+                    for hex in pr_meta.palette.into_iter().take(4) {
+                        if !biome_pal.contains(&hex) {
+                            biome_pal.push(hex);
+                        }
+                    }
+                }
+                for (pi, slice) in sliced.into_iter().take(prop_count as usize).enumerate() {
+                    let (ptile, _) = pipeline::pixelate(
+                        &slice,
+                        size,
+                        Some(size),
+                        biome_pal.len().max(2),
+                        Some(&biome_pal),
+                        false,
+                        false,
+                        use_cs,
+                        Some("none"),
+                        1.0,
+                        Some("none"),
+                        &s.outline_color,
+                        false,
+                        "box",
+                        1,
+                        "none",
+                    );
+                    prop_tiles.push(ptile.clone());
+                    packed_tiles.push((
+                        format!("prop_{}", pi + 1),
+                        "scatter_prop".into(),
+                        None,
+                        ptile,
+                    ));
+                }
+            }
+
+            let (sheet, entries, cols, rows) =
+                crate::exporters::pack_biome_sheet(&packed_tiles, size, 0, req.power_of_two)?;
+
+            // Build a 9x7 Biome Mini-Map combining ground variants, 9x7 path transitions, and scatter props.
+            let mut preview = auto_res.preview.clone();
+            if !variant_tiles.is_empty() || !prop_tiles.is_empty() {
+                for gy in 0..7u32 {
+                    for gx in 0..9u32 {
+                        let idx = (gy * 9 + gx) as usize;
+                        if !variant_tiles.is_empty()
+                            && auto_res.preview.get_pixel(gx * size + size / 2, gy * size + size / 2)
+                                == base_ground.get_pixel(size / 2, size / 2)
+                            && idx % 4 == 1
+                        {
+                            let vt = &variant_tiles[idx % variant_tiles.len()];
+                            image::imageops::overlay(
+                                &mut preview,
+                                vt,
+                                (gx * size) as i64,
+                                (gy * size) as i64,
+                            );
+                        }
+                        if !prop_tiles.is_empty() && ((gx == 0 && gy == 2) || (gx == 8 && gy == 4) || (gx == 4 && gy == 0)) {
+                            let pt = &prop_tiles[idx % prop_tiles.len()];
+                            image::imageops::overlay(
+                                &mut preview,
+                                pt,
+                                (gx * size) as i64,
+                                (gy * size) as i64,
+                            );
+                        }
+                    }
+                }
+            }
+
+            let aid = new_id();
+            let slug = req.prompt.trim();
+            let atlas_json = crate::exporters::make_biome_atlas_json(
+                slug,
+                "tileset.png",
+                sheet.dimensions(),
+                size,
+                cols,
+                rows,
+                auto_res.layout,
+                auto_res.edge_style,
+                &biome_pal,
+                &entries,
+            );
+            let tsx = crate::exporters::make_tiled_tsx(
+                slug,
+                "tileset.png",
+                sheet.dimensions(),
+                size,
+                cols,
+                auto_res.layout,
+                &entries,
+            );
+            let tres = crate::exporters::make_godot_tileset_tres(
+                slug,
+                "tileset.png",
+                size,
+                auto_res.layout,
+                &entries,
+            );
+
+            let sheet_bytes = pipeline::encode(&sheet)?;
+            let files = vec![
+                ("sprite.png", sheet_bytes.clone()),
+                ("tileset.png", sheet_bytes),
+                ("preview.png", pipeline::encode(&preview)?),
+                ("biome.json", serde_json::to_vec_pretty(&atlas_json)?),
+                ("biome.tsx", tsx.into_bytes()),
+                ("biome_tileset.tres", tres.into_bytes()),
+            ];
+
+            self.store(
+                &cfg,
+                &aid,
+                "biome",
+                slug,
+                files,
+                json!({
+                    "prompt": req.prompt,
+                    "path_prompt": path_subj,
+                    "size": size,
+                    "tile_size": size,
+                    "colors": biome_pal.len(),
+                    "palette": biome_pal,
+                    "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                    "era": req.era,
+                    "layout": auto_res.layout,
+                    "edge_style": auto_res.edge_style,
+                    "variants": variants,
+                    "props": prop_tiles.len(),
+                    "cols": cols,
+                    "rows": rows,
+                    "tile_count": entries.len(),
+                    "width": sheet.width(),
+                    "height": sheet.height(),
+                    "power_of_two": req.power_of_two,
+                    "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                }),
+            )
+        }
+        .await;
+
+        self.comfy.set_progress(crate::comfy::JobProgress::default()).await;
+        run_biome_res
     }
 
     pub async fn edit_sprite(&self, req: EditReq) -> Result<Value> {
@@ -2085,6 +2601,15 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         if has("autotile.json") {
             obj.insert("autotile_json_url".into(), json!(format!("/files/{aid}/autotile.json")));
         }
+        if has("biome.json") {
+            obj.insert("biome_json_url".into(), json!(format!("/files/{aid}/biome.json")));
+        }
+        if has("biome.tsx") {
+            obj.insert("tiled_tsx_url".into(), json!(format!("/files/{aid}/biome.tsx")));
+        }
+        if has("biome_tileset.tres") {
+            obj.insert("godot_tileset_url".into(), json!(format!("/files/{aid}/biome_tileset.tres")));
+        }
         let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}")).collect();
         obj.insert("frame_urls".into(), json!(frame_urls));
     }
@@ -2242,6 +2767,59 @@ mod tests {
         assert_eq!(res47["tile_count"], 47);
         assert_eq!(res47["width"], 256);
         assert_eq!(res47["height"], 192);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn biome_tileset_mock() {
+        let dir = std::env::temp_dir().join(format!("polypix64_biome_{}", uuid::Uuid::new_v4()));
+        let mut cfg = AppConfig::default();
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        cfg.comfy.mode = crate::config::ConnectionMode::Mock;
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+
+        let res16 = studio
+            .biome_tileset(BiomeReq {
+                prompt: "lush green meadow plains".into(),
+                size: 32,
+                layout: "16".into(),
+                edge_style: "flat_blend".into(),
+                variants: 2,
+                props: 3,
+                seed: Some(42),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(res16["kind"], "biome");
+        assert_eq!(res16["layout"], "16");
+        assert_eq!(res16["edge_style"], "flat_blend");
+        assert_eq!(res16["tile_count"], 1 + 2 + 16 + 3);
+        assert!(res16["biome_json_url"].as_str().unwrap().ends_with("/biome.json"));
+        assert!(res16["tiled_tsx_url"].as_str().unwrap().ends_with("/biome.tsx"));
+        assert!(res16["godot_tileset_url"].as_str().unwrap().ends_with("/biome_tileset.tres"));
+
+        let res47 = studio
+            .biome_tileset(BiomeReq {
+                prompt: "volcanic obsidian plateau".into(),
+                size: 32,
+                layout: "47".into(),
+                edge_style: "raised_ledge".into(),
+                variants: 1,
+                props: 2,
+                power_of_two: true,
+                seed: Some(99),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(res47["layout"], "47");
+        assert_eq!(res47["tile_count"], 1 + 1 + 47 + 2);
+        assert!(res47["width"].as_u64().unwrap().is_power_of_two());
+        assert!(res47["height"].as_u64().unwrap().is_power_of_two());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3,8 +3,8 @@ use crate::config::AppConfig;
 use crate::palettes;
 use crate::prompt;
 use crate::studio::{
-    AnimateReq, AutotileReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq,
-    TurnaroundReq, VideoReq,
+    AnimateReq, AutotileReq, BiomeReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService,
+    TileReq, TurnaroundReq, VideoReq,
 };
 use anyhow::Result;
 use base64::Engine;
@@ -264,6 +264,33 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.autotile(req).await?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["tileset_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&preview),
+                img_block(&sheet),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "make_biome_tileset" => {
+            let prompt = s_opt(&args, "prompt").ok_or_else(|| anyhow::anyhow!("missing prompt"))?;
+            let req = BiomeReq {
+                prompt,
+                path_prompt: s_opt(&args, "path_prompt").unwrap_or_default(),
+                props_prompt: s_opt(&args, "props_prompt").unwrap_or_default(),
+                size: u_opt(&args, "size").unwrap_or(32),
+                colors: u_opt(&args, "colors").unwrap_or(16) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                layout: s_opt(&args, "layout").unwrap_or_else(|| "16".into()),
+                edge_style: s_opt(&args, "edge_style").unwrap_or_else(|| "flat_blend".into()),
+                variants: u_opt(&args, "variants").unwrap_or(2),
+                props: u_opt(&args, "props").unwrap_or(3),
+                power_of_two: b_opt(&args, "power_of_two").unwrap_or(false),
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                ..Default::default()
+            };
+            let rec = ctx.studio.biome_tileset(req).await?;
             let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["tileset_url"].as_str().unwrap_or("")))?;
             Ok(vec![
@@ -610,6 +637,25 @@ fn tool_schemas() -> Value {
                 "image_path": { "type": "string" }
             }
         })),
+        ("make_biome_tileset", "Generate a cohesive multi-tile Biome Sheet (base ground, variants, path autotile transitions, and scatter props) with biome.json, Tiled .tsx, and Godot 4 TileSet .tres.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "path_prompt": { "type": "string" },
+                "props_prompt": { "type": "string" },
+                "size": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "layout": { "type": "string", "enum": ["16", "47"] },
+                "edge_style": { "type": "string", "enum": ["flat_blend", "raised_ledge"] },
+                "variants": { "type": "integer" },
+                "props": { "type": "integer" },
+                "power_of_two": { "type": "boolean" },
+                "era": { "type": "string" },
+                "seed": { "type": "integer" }
+            },
+            "required": ["prompt"]
+        })),
         ("animate_with_video", "Animate a sprite or scene using Wan 2.2 TI2V-5B video model.", json!({
             "type": "object",
             "properties": {
@@ -759,7 +805,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 19);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 20);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),

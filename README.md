@@ -141,6 +141,7 @@ Cargo.toml      Rust crate manifest
 - **Higher & Custom Resolutions**: Arbitrary `W×H` canvas & output sizing beyond `256 px` (HD-2D sprites, portraits, tilesets, scenes) plus an **"Original Generated Resolution"** passthrough mode (skip downscaling when full-res output is wanted).
 - **Right-Click Functionality**: Right-click secondary colour / quick erase on canvas, plus context menus on layers, timeline frames, palette swatches, and gallery cards.
 - **Customizable Hotkeys**: Full keyboard shortcut system (`B`, `E`, `G`, `L`, `I`, `Ctrl+Z/Y`, `[` / `]`, `Space` play/pause, frame step) with a visual cheatsheet and remappable keybindings.
+- **Custom Pixel-Styled Scrollbars**: Replace default OS scrollbars with crisp, theme-matched retro pixel scrollbars across side panels, tab strips, and modals.
 - **Live ComfyUI Progress & Polish**: Stream WebSocket step progress (`step 4/9`) into the Studio UI, add "blend new colours" option on Edit, wire full `animate_video` options in Rust, and add "Pixelate current canvas" on the Pixelate tab.
 
 ### `v0.70.0` — Cloud API Providers (BYOK) & Multi-Model Workflows

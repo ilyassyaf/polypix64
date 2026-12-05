@@ -715,6 +715,18 @@ function wireLeft() {
   }
   $('btnTile').dataset.label = 'Bake Stage Tile';
   $('btnTile').onclick = tileset;
+  if ($('tileAutoMode')) {
+    const syncAutoTileUi = () => {
+      const on = $('tileAutoMode').checked;
+      if ($('autoTileOpts')) $('autoTileOpts').hidden = !on;
+      const lbl = on ? 'Bake Auto-Tile Set' : 'Bake Stage Tile';
+      $('btnTile').dataset.label = lbl;
+      const span = $('btnTile').querySelector('.lbl');
+      if (span) span.textContent = lbl;
+    };
+    $('tileAutoMode').onchange = syncAutoTileUi;
+    syncAutoTileUi();
+  }
   $('tileColors').oninput = () => { $('tileColorsVal').textContent = $('tileColors').value; };
   $('animGain').oninput = () => { $('animGainVal').textContent = $('animGain').value; };
   $('btnRefresh').onclick = loadHistory;
@@ -897,26 +909,53 @@ async function editSprite() {
 }
 
 async function tileset() {
+  const autoMode = $('tileAutoMode')?.checked;
+  const fromCanvas = autoMode && $('autoTileFromCanvas')?.checked;
   const subject = $('tilePrompt').value.trim();
-  if (!subject) { toast('Describe the material first', true); return; }
-  await withBusy($('btnTile'), 'Tiling', async () => {
-    const rec = await api.tileset({
-      prompt: subject,
-      size: parseInt($('tileSize').value, 10) || 32,
-      colors: parseInt($('tileColors').value, 10) || 16,
-      palette: $('tilePalette').value,
-      era: $('tileEra').value,
-      mode: $('tileMode').value,
-      band: parseFloat($('tileBand').value),
-      preview_layout: $('tileLayout').value,
-      dither: $('tileDither').checked,
-      seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
-    });
+  if (!subject && !fromCanvas) { toast('Describe the material first', true); return; }
+  await withBusy($('btnTile'), autoMode ? 'Auto-Tiling' : 'Tiling', async () => {
+    let rec;
+    if (autoMode) {
+      let image_b64 = null;
+      if (fromCanvas) {
+        const cur = state.project?.frames?.[state.project.activeFrame];
+        if (!cur) { toast('No active canvas frame to autotile', true); return; }
+        image_b64 = frameCanvas(cur, 1).toDataURL('image/png');
+      }
+      rec = await api.autotile({
+        prompt: subject,
+        size: parseInt($('tileSize').value, 10) || 32,
+        colors: parseInt($('tileColors').value, 10) || 16,
+        palette: $('tilePalette').value,
+        era: $('tileEra').value,
+        mode: $('tileMode').value,
+        band: parseFloat($('tileBand').value),
+        layout: $('autoTileLayout')?.value || '16',
+        bg: $('autoTileBg')?.value || 'transparent',
+        dither: $('tileDither').checked,
+        seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
+        image_b64,
+      });
+      toast(`Auto-Tile ${rec.layout} · ${rec.tile_count} tiles · ${rec.width}×${rec.height}`);
+    } else {
+      rec = await api.tileset({
+        prompt: subject,
+        size: parseInt($('tileSize').value, 10) || 32,
+        colors: parseInt($('tileColors').value, 10) || 16,
+        palette: $('tilePalette').value,
+        era: $('tileEra').value,
+        mode: $('tileMode').value,
+        band: parseFloat($('tileBand').value),
+        preview_layout: $('tileLayout').value,
+        dither: $('tileDither').checked,
+        seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
+      });
+      toast(`Tile ${rec.width}×${rec.height} · ${rec.mode} · seam ${rec.seam.score}`);
+    }
     const img = $('tilePreviewImg');
     img.src = rec.preview_url + '?v=' + Date.now();
     img.hidden = false;
     await useSprite(rec);
-    toast(`Tile ${rec.width}×${rec.height} · ${rec.mode} · seam ${rec.seam.score}`);
     loadHistory();
   });
 }

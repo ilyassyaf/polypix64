@@ -379,6 +379,22 @@
         <label class="field"><span class="label">Seed</span><input id="tileSeed" placeholder="random" inputmode="numeric" /></label>
       </div>
       <label class="check"><input type="checkbox" id="tileDither" /> dither</label>
+      <label class="check"><input type="checkbox" id="tileAutoMode" /> Auto-Tile Set (16 / 47 RPG Terrain)</label>
+      <div id="autoTileOpts" class="row2" hidden>
+        <label class="field"><span class="label">Auto Layout</span>
+          <select id="autoTileLayout">
+            <option value="16" selected>16-tile (4-bit Cardinal)</option>
+            <option value="47">47-tile (8-bit Blob)</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Outside Bg</span>
+          <select id="autoTileBg">
+            <option value="transparent" selected>Transparent</option>
+            <option value="ground">Ground Tint</option>
+          </select>
+        </label>
+        <label class="check" style="grid-column:1/-1"><input type="checkbox" id="autoTileFromCanvas" /> Use current canvas as base tile</label>
+      </div>
       <button class="btn primary big" id="btnTile"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
       <p class="hint" id="tileHint">Mirrored wrap stays crisp; edge/offset blend keeps organic patterns seamless.</p>
       <img id="tilePreviewImg" class="tile-preview" alt="3×3 tiled preview" hidden />

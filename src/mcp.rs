@@ -3,8 +3,8 @@ use crate::config::AppConfig;
 use crate::palettes;
 use crate::prompt;
 use crate::studio::{
-    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, TurnaroundReq,
-    VideoReq,
+    AnimateReq, AutotileReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq,
+    TurnaroundReq, VideoReq,
 };
 use anyhow::Result;
 use base64::Engine;
@@ -239,6 +239,35 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
             Ok(vec![
                 img_block(&preview),
                 img_block(&tile),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "generate_autotile" => {
+            let prompt = s_opt(&args, "prompt").unwrap_or_default();
+            let image_bytes = match s_opt(&args, "image_path") {
+                Some(p) if !p.trim().is_empty() => Some(std::fs::read(p)?),
+                _ => None,
+            };
+            let req = AutotileReq {
+                prompt,
+                size: u_opt(&args, "size").unwrap_or(32),
+                colors: u_opt(&args, "colors").unwrap_or(16) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                layout: s_opt(&args, "layout").unwrap_or_else(|| "16".into()),
+                bg: s_opt(&args, "bg").unwrap_or_else(|| "transparent".into()),
+                mode: s_opt(&args, "mode").unwrap_or_else(|| "mirror".into()),
+                band: f_opt(&args, "band").unwrap_or(0.25) as f32,
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                image_bytes,
+                ..Default::default()
+            };
+            let rec = ctx.studio.autotile(req).await?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["tileset_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&preview),
+                img_block(&sheet),
                 text_block(serde_json::to_string_pretty(&rec)?),
             ])
         }
@@ -563,6 +592,22 @@ fn tool_schemas() -> Value {
             },
             "required": ["prompt"]
         })),
+        ("generate_autotile", "Generate a 16-tile (4-bit cardinal) or 47-tile (8-bit Blob) RPG autotile sheet with bitmask JSON and 9x7 sample mini-map preview.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "layout": { "type": "string", "enum": ["16", "47"] },
+                "bg": { "type": "string" },
+                "size": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "mode": { "type": "string" },
+                "band": { "type": "number" },
+                "era": { "type": "string" },
+                "seed": { "type": "integer" },
+                "image_path": { "type": "string" }
+            }
+        })),
         ("animate_with_video", "Animate a sprite or scene using Wan 2.2 TI2V-5B video model.", json!({
             "type": "object",
             "properties": {
@@ -712,7 +757,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 18);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 19);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),

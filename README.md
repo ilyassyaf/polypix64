@@ -154,7 +154,7 @@ Cargo.toml      Rust crate manifest
 ### `v0.80.0` — Pro Pixel Editor & Game-Engine Pipeline
 - **Selection & Masking Tools**: Marquee select, magic wand, freehand lasso mask selection, cut/copy/paste, and transform/nudge.
 - **Animation Tags & Frame Durations**: Named clip tags (`idle`, `walk`, `attack`) with per-frame timings exported to Aseprite `.ase` tags, Godot `SpriteFrames` (`.tres`), Phaser JSON, and Unity slices.
-- **Auto-Tile Sets (16-tile / 47-tile Blob)**: Generate full connected terrain tilesets from a single prompt.
+- [x] **Auto-Tile Sets (16-tile / 47-tile Blob)**: Generate full connected terrain tilesets from a single prompt.
 
 ### `v1.0.0` — Cross-Platform CI & Packaging
 - **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.

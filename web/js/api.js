@@ -38,6 +38,7 @@ export const api = {
   generate: (body) => req('/api/generate', { method: 'POST', body: JSON.stringify(body) }),
   edit: (body) => req('/api/edit', { method: 'POST', body: JSON.stringify(body) }),
   tileset: (body) => req('/api/tileset', { method: 'POST', body: JSON.stringify(body) }),
+  autotile: (body) => req('/api/autotile', { method: 'POST', body: JSON.stringify(body) }),
   animate: (body) => req('/api/animate', { method: 'POST', body: JSON.stringify(body) }),
   animateVideo: (body) => req('/api/animate-video', { method: 'POST', body: JSON.stringify(body) }),
   turnaround: (body) => req('/api/turnaround', { method: 'POST', body: JSON.stringify(body) }),

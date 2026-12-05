@@ -5,8 +5,8 @@ use crate::meta::config_metadata_json;
 use crate::palettes;
 use crate::prompt;
 use crate::studio::{
-    AnimateReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq, TurnaroundReq,
-    VideoReq,
+    AnimateReq, AutotileReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService, TileReq,
+    TurnaroundReq, VideoReq,
 };
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, StatusCode};
@@ -468,6 +468,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/downloads/start", post(api_start_download))
         .route("/api/downloads/cancel", post(api_cancel_download))
         .route("/api/tileset", post(api_tileset))
+        .route("/api/autotile", post(api_autotile))
         .route("/api/edit", post(api_edit))
         .route("/api/pixelate", post(api_pixelate))
         .route("/api/pixelate-upload", post(api_pixelate_upload))
@@ -841,6 +842,106 @@ async fn api_tileset(
     Json(body): Json<TileReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     st.studio.tileset(body).await.map(Json).map_err(err500)
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct AutotileIn {
+    prompt: String,
+    size: u32,
+    colors: usize,
+    palette: Option<String>,
+    seed: Option<u64>,
+    extra: String,
+    mode: String,
+    band: f32,
+    layout: String,
+    bg: String,
+    dither: bool,
+    dither_method: Option<String>,
+    color_space: Option<String>,
+    era: String,
+    raw_prompt: bool,
+    custom_prompt: String,
+    negative_prompt: Option<String>,
+    steps: Option<u32>,
+    cfg: Option<f64>,
+    lora_strength: Option<f64>,
+    image_b64: Option<String>,
+}
+
+impl Default for AutotileIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            size: 32,
+            colors: 16,
+            palette: Some("auto".into()),
+            seed: None,
+            extra: String::new(),
+            mode: "mirror".into(),
+            band: 0.25,
+            layout: "16".into(),
+            bg: "transparent".into(),
+            dither: false,
+            dither_method: None,
+            color_space: None,
+            era: "16bit".into(),
+            raw_prompt: false,
+            custom_prompt: String::new(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+            image_b64: None,
+        }
+    }
+}
+
+async fn api_autotile(
+    State(st): State<AppState>,
+    Json(body): Json<AutotileIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty()
+        && body.custom_prompt.trim().is_empty()
+        && body.image_b64.as_deref().unwrap_or("").trim().is_empty()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": "prompt or image_b64 is required" })),
+        ));
+    }
+    let image_bytes = match &body.image_b64 {
+        Some(s) if !s.trim().is_empty() => Some(decode_b64(s)?),
+        _ => None,
+    };
+    st.studio
+        .autotile(AutotileReq {
+            prompt: body.prompt,
+            size: body.size,
+            colors: body.colors,
+            palette: body.palette,
+            seed: body.seed,
+            extra: body.extra,
+            mode: body.mode,
+            band: body.band,
+            layout: body.layout,
+            bg: body.bg,
+            dither: body.dither,
+            dither_method: body.dither_method,
+            color_space: body.color_space,
+            era: body.era,
+            raw_prompt: body.raw_prompt,
+            custom_prompt: body.custom_prompt,
+            negative_prompt: body.negative_prompt,
+            steps: body.steps,
+            cfg: body.cfg,
+            lora_strength: body.lora_strength,
+            image_bytes,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
 }
 
 async fn api_turnaround(

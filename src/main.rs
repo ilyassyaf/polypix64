@@ -1,3 +1,4 @@
+mod autotile;
 mod cloud;
 mod comfy;
 mod config;

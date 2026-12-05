@@ -205,6 +205,60 @@ pub struct TileReq {
     pub lora_strength: Option<f64>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AutotileReq {
+    pub prompt: String,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub extra: String,
+    pub mode: String,
+    pub band: f32,
+    pub layout: String,
+    pub bg: String,
+    pub dither: bool,
+    pub dither_method: Option<String>,
+    pub color_space: Option<String>,
+    pub era: String,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+    pub image_bytes: Option<Vec<u8>>,
+}
+
+impl Default for AutotileReq {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            size: 32,
+            colors: 16,
+            palette: Some("auto".into()),
+            seed: None,
+            extra: String::new(),
+            mode: "mirror".into(),
+            band: 0.25,
+            layout: "16".into(),
+            bg: "transparent".into(),
+            dither: false,
+            dither_method: None,
+            color_space: None,
+            era: "16bit".into(),
+            raw_prompt: false,
+            custom_prompt: String::new(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+            image_bytes: None,
+        }
+    }
+}
+
 impl Default for TileReq {
     fn default() -> Self {
         Self {
@@ -737,6 +791,162 @@ impl StudioService {
                 "seed": req.seed, "width": tile.width(), "height": tile.height(),
                 "mode": mode, "band": req.band, "preview_layout": req.preview_layout,
                 "seam": seam, "seam_raw": raw_seam,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
+    pub async fn autotile(&self, req: AutotileReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let layout = crate::autotile::AutotileLayout::parse(&req.layout)?;
+        let size = req.size.clamp(8, 128);
+        let colors = req.colors.clamp(2, 64);
+        let mode = if matches!(req.mode.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+            req.mode.as_str()
+        } else {
+            "mirror"
+        };
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req
+            .dither_method
+            .as_deref()
+            .unwrap_or(if req.dither { "bayer4" } else { "none" });
+
+        let (raw, used_prompt) = if let Some(bytes) = req.image_bytes.as_ref() {
+            let decoded = pipeline::decode(bytes)?;
+            let label = if req.prompt.trim().is_empty() {
+                "canvas autotile".to_string()
+            } else {
+                req.prompt.trim().to_string()
+            };
+            (decoded, label)
+        } else {
+            if req.prompt.trim().is_empty() && req.custom_prompt.trim().is_empty() {
+                anyhow::bail!("prompt or image_bytes is required for autotile");
+            }
+            let p = if req.raw_prompt {
+                if !req.custom_prompt.trim().is_empty() {
+                    req.custom_prompt.trim().to_string()
+                } else {
+                    req.prompt.trim().to_string()
+                }
+            } else if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                prompt::apply_prompt_template(
+                    prompt::build_tile_prompt(&req.prompt, colors as u32, size, &req.extra, &req.era, "even", ""),
+                    &s.prompt_prefix,
+                    &s.prompt_suffix,
+                )
+            };
+            let seed = random_seed(req.seed);
+            let raws = self
+                .run_image_gen(
+                    &cfg,
+                    WorkflowParams {
+                        prompt: p.clone(),
+                        width: 1024,
+                        height: 1024,
+                        seed,
+                        steps: req.steps,
+                        cfg: req.cfg,
+                        batch: 1,
+                        init_image: None,
+                        mask_image: None,
+                        denoise: 1.0,
+                        unet: None,
+                        clip: None,
+                        vae: None,
+                        lora: None,
+                        lora_strength: req.lora_strength,
+                        sampler: None,
+                        scheduler: None,
+                        shift: None,
+                        negative_prompt: req.negative_prompt.clone(),
+                    },
+                )
+                .await?;
+            let img = raws
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("No tile generated"))?;
+            (img, p)
+        };
+
+        let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        let (art, meta) = pipeline::pixelate(
+            &raw,
+            size,
+            Some(size),
+            colors,
+            fixed_pal.as_deref(),
+            req.dither,
+            false,
+            use_cs,
+            Some(use_dm),
+            1.0,
+            Some("none"),
+            &s.outline_color,
+            false,
+            "box",
+            1,
+            "none",
+        );
+        let base_tile = pipeline::make_seamless(&art, mode, req.band, Some(&meta.palette));
+        let res = crate::autotile::synthesize_autotile(&base_tile, layout, &req.bg)?;
+
+        let aid = new_id();
+        let sheet_bytes = pipeline::encode(&res.sheet)?;
+        let autotile_json = serde_json::to_vec_pretty(&json!({
+            "layout": res.layout,
+            "tile_size": res.tile_size,
+            "cols": res.cols,
+            "rows": res.rows,
+            "tile_count": res.tile_count,
+            "bg": req.bg,
+            "mask_map": res.mask_map,
+        }))?;
+        let title = if req.prompt.trim().is_empty() {
+            format!("autotile {} ({})", res.layout, res.tile_size)
+        } else {
+            req.prompt.trim().to_string()
+        };
+        let files = vec![
+            ("source.png", pipeline::encode(&raw)?),
+            ("sprite.png", sheet_bytes.clone()),
+            ("tileset.png", sheet_bytes),
+            ("preview.png", pipeline::encode(&res.preview)?),
+            ("autotile.json", autotile_json),
+        ];
+        self.store(
+            &cfg,
+            &aid,
+            "autotile",
+            &title,
+            files,
+            json!({
+                "prompt": used_prompt,
+                "size": size,
+                "tile_size": res.tile_size,
+                "colors": colors,
+                "era": req.era,
+                "palette": meta.palette,
+                "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "seed": req.seed,
+                "layout": res.layout,
+                "bg": req.bg,
+                "cols": res.cols,
+                "rows": res.rows,
+                "tile_count": res.tile_count,
+                "width": res.sheet.width(),
+                "height": res.sheet.height(),
+                "mode": mode,
+                "band": req.band,
+                "from_canvas": req.image_bytes.is_some(),
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
         )
@@ -1870,6 +2080,12 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         if has("source.png") {
             obj.insert("source_url".into(), json!(format!("/files/{aid}/source.png")));
         }
+        if has("tileset.png") {
+            obj.insert("tileset_url".into(), json!(format!("/files/{aid}/tileset.png")));
+        }
+        if has("autotile.json") {
+            obj.insert("autotile_json_url".into(), json!(format!("/files/{aid}/autotile.json")));
+        }
         let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}")).collect();
         obj.insert("frame_urls".into(), json!(frame_urls));
     }
@@ -1977,6 +2193,53 @@ mod tests {
             .unwrap();
         assert_eq!(res8["directions"], 8);
         assert_eq!(res8["frames"], 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn autotile_16_and_47_mock() {
+        let dir = std::env::temp_dir().join(format!("polypix64_auto_{}", uuid::Uuid::new_v4()));
+        let mut cfg = AppConfig::default();
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        cfg.comfy.mode = crate::config::ConnectionMode::Mock;
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+
+        let res16 = studio
+            .autotile(AutotileReq {
+                prompt: "mossy stone".into(),
+                size: 32,
+                layout: "16".into(),
+                bg: "transparent".into(),
+                seed: Some(11),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(res16["kind"], "autotile");
+        assert_eq!(res16["layout"], "16");
+        assert_eq!(res16["tile_count"], 16);
+        assert_eq!(res16["width"], 128);
+        assert_eq!(res16["height"], 128);
+        assert!(res16["tileset_url"].as_str().unwrap().ends_with("/tileset.png"));
+        assert!(res16["autotile_json_url"].as_str().unwrap().ends_with("/autotile.json"));
+
+        let res47 = studio
+            .autotile(AutotileReq {
+                prompt: "forest grass".into(),
+                size: 32,
+                layout: "47".into(),
+                bg: "ground".into(),
+                seed: Some(12),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(res47["layout"], "47");
+        assert_eq!(res47["tile_count"], 47);
+        assert_eq!(res47["width"], 256);
+        assert_eq!(res47["height"], 192);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

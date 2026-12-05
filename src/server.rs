@@ -365,6 +365,8 @@ pub struct ExportIn {
     pub atlas_format: String,
     pub name: String,
     pub palette: Option<Vec<String>>,
+    pub frame_durations: Option<Vec<u32>>,
+    pub tags: Vec<crate::exporters::AnimTag>,
 }
 
 impl Default for ExportIn {
@@ -382,6 +384,8 @@ impl Default for ExportIn {
             atlas_format: "generic".into(),
             name: "sprite".into(),
             palette: None,
+            frame_durations: None,
+            tags: vec![],
         }
     }
 }
@@ -1099,6 +1103,8 @@ async fn api_export(
             atlas_format: body.atlas_format,
             name: body.name,
             palette: body.palette,
+            frame_durations: body.frame_durations,
+            tags: body.tags,
         })
         .await
         .map(Json)

@@ -21,6 +21,27 @@ pub struct FrameRect {
     pub h: u32,
 }
 
+fn default_tag_direction() -> String {
+    "forward".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnimTag {
+    pub name: String,
+    pub from: usize,
+    pub to: usize,
+    #[serde(default = "default_tag_direction")]
+    pub direction: String,
+}
+
+fn frame_dur(idx: usize, default_dur: u32, durations_ms: Option<&[u32]>) -> u32 {
+    durations_ms
+        .and_then(|d| d.get(idx).copied())
+        .filter(|&v| v > 0)
+        .unwrap_or(default_dur)
+        .max(20)
+}
+
 fn next_pot(n: u32) -> u32 {
     if n <= 1 { 1 } else { n.next_power_of_two() }
 }
@@ -71,12 +92,15 @@ pub fn atlas_json(
     rects: &[FrameRect],
     fps: u32,
     format_kind: &str,
+    durations_ms: Option<&[u32]>,
+    tags: &[AnimTag],
 ) -> Value {
-    let dur = (1000 / fps.max(1)).max(20);
+    let default_dur = (1000 / fps.max(1)).max(20);
     let (sw, sh) = sheet_size;
     if format_kind == "phaser" {
         let mut frames_obj = serde_json::Map::new();
         for r in rects {
+            let dur = frame_dur(r.index, default_dur, durations_ms);
             frames_obj.insert(
                 format!("{name}_{:02}.png", r.index),
                 json!({
@@ -97,7 +121,13 @@ pub fn atlas_json(
                 "image": "sheet.png",
                 "format": "RGBA8888",
                 "size": {"w": sw, "h": sh},
-                "scale": "1"
+                "scale": "1",
+                "frameTags": tags.iter().map(|t| json!({
+                    "name": t.name,
+                    "from": t.from,
+                    "to": t.to,
+                    "direction": t.direction,
+                })).collect::<Vec<_>>()
             }
         });
     }
@@ -108,8 +138,30 @@ pub fn atlas_json(
             "fps": fps,
             "regions": rects.iter().map(|r| json!({
                 "index": r.index,
-                "region": [r.x, r.y, r.w, r.h]
-            })).collect::<Vec<_>>()
+                "region": [r.x, r.y, r.w, r.h],
+                "duration": frame_dur(r.index, default_dur, durations_ms),
+            })).collect::<Vec<_>>(),
+            "tags": tags,
+        });
+    }
+    if format_kind == "unity" {
+        return json!({
+            "name": name,
+            "image": "sheet.png",
+            "size": {"w": sw, "h": sh},
+            "pixels_per_unit": 16,
+            "sprites": rects.iter().map(|r| json!({
+                "name": format!("{name}_{:02}", r.index),
+                "rect": {
+                    "x": r.x,
+                    "y": sh.saturating_sub(r.y + r.h),
+                    "width": r.w,
+                    "height": r.h
+                },
+                "pivot": {"x": 0.5, "y": 0.0},
+                "duration_ms": frame_dur(r.index, default_dur, durations_ms),
+            })).collect::<Vec<_>>(),
+            "clips": tags,
         });
     }
     json!({
@@ -117,11 +169,86 @@ pub fn atlas_json(
         "image": "sheet.png",
         "size": {"w": sw, "h": sh},
         "fps": fps,
-        "duration_ms": dur,
+        "duration_ms": default_dur,
         "frames": rects.iter().map(|r| json!({
-            "index": r.index, "x": r.x, "y": r.y, "w": r.w, "h": r.h, "duration": dur
-        })).collect::<Vec<_>>()
+            "index": r.index,
+            "x": r.x, "y": r.y, "w": r.w, "h": r.h,
+            "duration": frame_dur(r.index, default_dur, durations_ms),
+        })).collect::<Vec<_>>(),
+        "tags": tags,
     })
+}
+
+pub fn make_godot_tres(
+    name: &str,
+    sheet_filename: &str,
+    rects: &[FrameRect],
+    fps: u32,
+    durations_ms: Option<&[u32]>,
+    tags: &[AnimTag],
+) -> String {
+    let default_dur = (1000 / fps.max(1)).max(20) as f32;
+    let load_steps = rects.len() + 2;
+    let mut out = format!(
+        "[gd_resource type=\"SpriteFrames\" load_steps={load_steps} format=3]\n\n[ext_resource type=\"Texture2D\" path=\"res://{sheet_filename}\" id=\"1_sheet\"]\n\n"
+    );
+    for r in rects {
+        out.push_str(&format!(
+            "[sub_resource type=\"AtlasTexture\" id=\"AtlasTexture_{idx}\"]\natlas = ExtResource(\"1_sheet\")\nregion = Rect2({x}, {y}, {w}, {h})\n\n",
+            idx = r.index,
+            x = r.x,
+            y = r.y,
+            w = r.w,
+            h = r.h
+        ));
+    }
+
+    let eff_tags: Vec<AnimTag> = if tags.is_empty() && !rects.is_empty() {
+        vec![AnimTag {
+            name: if name.trim().is_empty() { "default".into() } else { name.trim().to_string() },
+            from: 0,
+            to: rects.len() - 1,
+            direction: "forward".into(),
+        }]
+    } else {
+        tags.to_vec()
+    };
+
+    out.push_str("[resource]\nanimations = [");
+    let mut anim_blocks = Vec::new();
+    for t in &eff_tags {
+        if rects.is_empty() {
+            continue;
+        }
+        let max_i = rects.len() - 1;
+        let from = t.from.min(max_i);
+        let to = t.to.min(max_i).max(from);
+        let mut seq: Vec<usize> = (from..=to).collect();
+        if t.direction == "reverse" {
+            seq.reverse();
+        } else if t.direction == "pingpong" && seq.len() > 2 {
+            let rev: Vec<usize> = seq[1..seq.len() - 1].iter().copied().rev().collect();
+            seq.extend(rev);
+        }
+        let frame_entries: Vec<String> = seq
+            .into_iter()
+            .map(|idx| {
+                let dur = frame_dur(idx, default_dur as u32, durations_ms) as f32 / default_dur;
+                format!(
+                    "{{\n\"duration\": {dur:.3},\n\"texture\": SubResource(\"AtlasTexture_{idx}\")\n}}"
+                )
+            })
+            .collect();
+        anim_blocks.push(format!(
+            "{{\n\"frames\": [{}],\n\"loop\": true,\n\"name\": &\"{}\",\n\"speed\": {:.1}\n}}",
+            frame_entries.join(", "),
+            t.name.replace('"', "\\\""),
+            fps.max(1) as f32
+        ));
+    }
+    out.push_str(&anim_blocks.join(", "));
+    out.push_str("]\n");
+    out
 }
 
 fn scaled_frames(frames: &[RgbaImage], scale: u32, ping_pong: bool) -> Vec<RgbaImage> {
@@ -277,12 +404,15 @@ pub fn make_aseprite(
     fps: u32,
     palette: Option<&[String]>,
     layer_name: &str,
+    durations_ms: Option<&[u32]>,
+    tags: &[AnimTag],
 ) -> Result<Vec<u8>> {
     if frames.is_empty() {
         bail!("no frames");
     }
     let (w, h) = frames[0].dimensions();
-    let dur = (1000 / fps.max(1)).max(20) as u16;
+    let default_dur = (1000 / fps.max(1)).max(20);
+    let dur = default_dur.min(u16::MAX as u32) as u16;
     let pal = palette.unwrap_or(&[]);
 
     let mut all_frames = Vec::new();
@@ -323,6 +453,32 @@ pub fn make_aseprite(
             ldata.extend_from_slice(&(lname.len() as u16).to_le_bytes());
             ldata.extend_from_slice(lname);
             chunks.push(ase_chunk(0x2004, &ldata));
+            if !tags.is_empty() {
+                let mut tdata = Vec::new();
+                tdata.extend_from_slice(&(tags.len().min(u16::MAX as usize) as u16).to_le_bytes());
+                tdata.extend_from_slice(&[0u8; 8]);
+                let max_f = frames.len().saturating_sub(1);
+                for t in tags {
+                    let from = t.from.min(max_f) as u16;
+                    let to = t.to.min(max_f).max(t.from.min(max_f)) as u16;
+                    let dir_byte: u8 = match t.direction.as_str() {
+                        "reverse" => 1,
+                        "pingpong" => 2,
+                        _ => 0,
+                    };
+                    tdata.extend_from_slice(&from.to_le_bytes());
+                    tdata.extend_from_slice(&to.to_le_bytes());
+                    tdata.push(dir_byte);
+                    tdata.extend_from_slice(&0u16.to_le_bytes());
+                    tdata.extend_from_slice(&[0u8; 6]);
+                    tdata.extend_from_slice(&[0u8, 200u8, 255u8]);
+                    tdata.push(0u8);
+                    let tb = t.name.as_bytes();
+                    tdata.extend_from_slice(&(tb.len().min(u16::MAX as usize) as u16).to_le_bytes());
+                    tdata.extend_from_slice(tb);
+                }
+                chunks.push(ase_chunk(0x2018, &tdata));
+            }
         }
 
         let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
@@ -342,12 +498,13 @@ pub fn make_aseprite(
         cel.extend_from_slice(&comp);
         chunks.push(ase_chunk(0x2005, &cel));
 
+        let fdur = frame_dur(idx, default_dur, durations_ms).min(u16::MAX as u32) as u16;
         let n_chunks = chunks.len();
         let body: Vec<u8> = chunks.into_iter().flatten().collect();
         all_frames.extend_from_slice(&(16 + body.len() as u32).to_le_bytes());
         all_frames.extend_from_slice(&0xF1FAu16.to_le_bytes());
         all_frames.extend_from_slice(&(n_chunks.min(0xFFFF) as u16).to_le_bytes());
-        all_frames.extend_from_slice(&dur.to_le_bytes());
+        all_frames.extend_from_slice(&fdur.to_le_bytes());
         all_frames.extend_from_slice(&[0u8; 2]);
         all_frames.extend_from_slice(&(n_chunks as u32).to_le_bytes());
         all_frames.extend_from_slice(&body);
@@ -385,6 +542,7 @@ pub fn make_zip_bundle(
     palette: Option<&[String]>,
     gif_bytes: Option<&[u8]>,
     ase_bytes: Option<&[u8]>,
+    godot_tres: Option<&str>,
 ) -> Result<Vec<u8>> {
     let mut buf = Cursor::new(Vec::new());
     {
@@ -410,6 +568,10 @@ pub fn make_zip_bundle(
             zw.start_file(format!("{name}.ase"), opts)?;
             zw.write_all(a)?;
         }
+        if let Some(tres) = godot_tres {
+            zw.start_file(format!("{name}.tres"), opts)?;
+            zw.write_all(tres.as_bytes())?;
+        }
         zw.finish()?;
     }
     Ok(buf.into_inner())
@@ -428,10 +590,10 @@ mod tests {
 
         let (sheet, rects) = pack_sheet(&frames, 2, 1, 2, true).unwrap();
         assert!(sheet.width().is_power_of_two());
-        let atlas = atlas_json("knight", sheet.dimensions(), &rects, 10, "phaser");
+        let atlas = atlas_json("knight", sheet.dimensions(), &rects, 10, "phaser", None, &[]);
         assert_eq!(atlas["meta"]["app"], "PolyPix64");
 
-        let ase = make_aseprite(&frames, 10, Some(&["#ff0000".into(), "#00ff00".into()]), "Layer 1").unwrap();
+        let ase = make_aseprite(&frames, 10, Some(&["#ff0000".into(), "#00ff00".into()]), "Layer 1", None, &[]).unwrap();
         assert_eq!(&ase[4..6], &0xA5E0u16.to_le_bytes());
 
         let apng = make_apng(&frames, 10, 1, true, false).unwrap();
@@ -441,7 +603,38 @@ mod tests {
         assert!(webp.starts_with(b"RIFF"));
         assert_eq!(&webp[8..12], b"WEBP");
 
-        let zip_bytes = make_zip_bundle("knight", &frames, &sheet, &atlas, None, None, Some(&ase)).unwrap();
+        let zip_bytes = make_zip_bundle("knight", &frames, &sheet, &atlas, None, None, Some(&ase), None).unwrap();
         assert!(zip_bytes.starts_with(b"PK"));
+    }
+
+    #[test]
+    fn exporters_emit_tags_godot_tres_and_unity_slices() {
+        let f1 = RgbaImage::from_pixel(16, 16, Rgba([255, 0, 0, 255]));
+        let f2 = RgbaImage::from_pixel(16, 16, Rgba([0, 255, 0, 255]));
+        let f3 = RgbaImage::from_pixel(16, 16, Rgba([0, 0, 255, 255]));
+        let frames = vec![f1, f2, f3];
+        let tags = vec![
+            AnimTag { name: "idle".into(), from: 0, to: 1, direction: "forward".into() },
+            AnimTag { name: "walk".into(), from: 1, to: 2, direction: "pingpong".into() },
+        ];
+        let durs = vec![120, 250, 80];
+        let (sheet, rects) = pack_sheet(&frames, 0, 0, 0, false).unwrap();
+
+        let phaser = atlas_json("hero", sheet.dimensions(), &rects, 10, "phaser", Some(&durs), &tags);
+        assert_eq!(phaser["meta"]["frameTags"].as_array().unwrap().len(), 2);
+        assert_eq!(phaser["frames"]["hero_01.png"]["duration"], 250);
+
+        let unity = atlas_json("hero", sheet.dimensions(), &rects, 10, "unity", Some(&durs), &tags);
+        assert_eq!(unity["sprites"].as_array().unwrap().len(), 3);
+        assert_eq!(unity["sprites"][0]["rect"]["y"], 0);
+        assert_eq!(unity["clips"].as_array().unwrap().len(), 2);
+
+        let tres = make_godot_tres("hero", "sheet.png", &rects, 10, Some(&durs), &tags);
+        assert!(tres.contains("[gd_resource type=\"SpriteFrames\""));
+        assert!(tres.contains("\"name\": &\"idle\""));
+        assert!(tres.contains("\"name\": &\"walk\""));
+
+        let ase = make_aseprite(&frames, 10, None, "Layer 1", Some(&durs), &tags).unwrap();
+        assert!(ase.windows(2).any(|w| w == 0x2018u16.to_le_bytes()));
     }
 }

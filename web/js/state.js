@@ -32,14 +32,15 @@ export function newLayer(w, h, name) {
   return { name, visible: true, opacity: 1, data: new Uint8ClampedArray(w * h * 4) };
 }
 
-export function newFrame(w, h, name = 'Layer 1') {
-  return { layers: [newLayer(w, h, name)] };
+export function newFrame(w, h, name = 'Layer 1', duration_ms = null) {
+  return { duration_ms, layers: [newLayer(w, h, name)] };
 }
 
 export function newProject(w = 64, h = 64, fps = 10) {
   return {
     name: 'untitled_rom', w, h, fps,
     palette: [...DEFAULT_PALETTE],
+    tags: [],
     frames: [newFrame(w, h)],
     current: 0, layer: 0,
   };
@@ -48,6 +49,7 @@ export function newProject(w = 64, h = 64, fps = 10) {
 export function resizeProject(p, w, h, mode = 'crop') {
   const ow = p.w, oh = p.h;
   p.frames = p.frames.map((f) => ({
+    duration_ms: f.duration_ms ?? null,
     layers: f.layers.map((old) => {
       const nl = newLayer(w, h, old.name);
       nl.visible = old.visible;
@@ -86,7 +88,9 @@ function snap(p) {
   return {
     w: p.w, h: p.h, fps: p.fps, name: p.name,
     palette: [...p.palette], current: p.current, layer: p.layer,
+    tags: (p.tags || []).map((t) => ({ ...t })),
     frames: p.frames.map((f) => ({
+      duration_ms: f.duration_ms ?? null,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         data: new Uint8ClampedArray(l.data),
@@ -107,7 +111,9 @@ function restore(s) {
   const p = state.project;
   p.w = s.w; p.h = s.h; p.fps = s.fps; p.name = s.name;
   p.palette = [...s.palette]; p.current = s.current; p.layer = s.layer;
+  p.tags = (s.tags || []).map((t) => ({ ...t }));
   p.frames = s.frames.map((f) => ({
+    duration_ms: f.duration_ms ?? null,
     layers: f.layers.map((l) => ({
       name: l.name, visible: l.visible, opacity: l.opacity,
       data: new Uint8ClampedArray(l.data),
@@ -141,7 +147,7 @@ export function addFrame(copy = false) {
   const p = state.project;
   const src = p.frames[p.current];
   const f = copy
-    ? { layers: src.layers.map((l) => ({ ...l, data: new Uint8ClampedArray(l.data) })) }
+    ? { duration_ms: src.duration_ms ?? null, layers: src.layers.map((l) => ({ ...l, data: new Uint8ClampedArray(l.data) })) }
     : newFrame(p.w, p.h, src.layers[0].name);
   p.frames.splice(p.current + 1, 0, f);
   p.current += 1;
@@ -313,7 +319,9 @@ export function saveLocal() {
   if (p.w * p.h > 65536) return;
   const data = {
     name: p.name, w: p.w, h: p.h, fps: p.fps, palette: p.palette,
+    tags: p.tags || [],
     frames: p.frames.map((f) => ({
+      duration_ms: f.duration_ms ?? null,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         data: Array.from(l.data),
@@ -330,7 +338,9 @@ export function loadLocal() {
     const d = JSON.parse(raw);
     return {
       name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: d.palette || [...DEFAULT_PALETTE],
+      tags: Array.isArray(d.tags) ? d.tags : [],
       frames: d.frames.map((f) => ({
+        duration_ms: f.duration_ms ?? null,
         layers: f.layers.map((l) => ({
           name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
           data: new Uint8ClampedArray(l.data),
@@ -355,7 +365,9 @@ export function exportProjectJSON() {
   return {
     format: 'polypix64-project', version: 1,
     name: p.name, width: p.w, height: p.h, fps: p.fps, palette: p.palette,
+    tags: p.tags || [],
     frames: p.frames.map((f) => ({
+      duration_ms: f.duration_ms ?? null,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         pixels: u8ToB64(l.data),
@@ -368,7 +380,9 @@ export function importProjectJSON(d) {
   return {
     name: d.name || 'project', w: d.width, h: d.height, fps: d.fps || 10,
     palette: d.palette || [...DEFAULT_PALETTE],
+    tags: Array.isArray(d.tags) ? d.tags : [],
     frames: d.frames.map((f) => ({
+      duration_ms: f.duration_ms ?? null,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
         data: new Uint8ClampedArray(atob(l.pixels).split('').map((c) => c.charCodeAt(0))),

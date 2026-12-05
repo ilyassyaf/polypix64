@@ -1356,3 +1356,39 @@ input[type=checkbox]:checked::before {
   background: var(--accent2);
   width: 0%;
 }
+.tag-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 8px 4px;
+  align-items: center;
+}
+.anim-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  background: var(--panel2);
+  border: 2px solid var(--accent2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.anim-tag b { color: var(--accent2); }
+.anim-tag .tag-x {
+  background: none;
+  border: none;
+  color: var(--dim);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 11px;
+}
+.anim-tag .tag-x:hover { color: var(--bad, #ff4056); }
+.frame .dur {
+  position: absolute;
+  bottom: 2px;
+  right: 3px;
+  font: 9px var(--mono);
+  background: rgba(15, 14, 24, 0.78);
+  color: var(--accent2);
+  padding: 0 3px;
+}

@@ -10,6 +10,8 @@ import {
   initEditor, render, fitZoom, setZoom, hooks, frameCanvas, frameDataURL, resetView,
   setMaskMode, maskActive, clearMask, hasMask, maskDataURL, maskPixelCount,
   setCompareImage, clearCompare,
+  hasSelection, clearSelection, selectAll, deleteSelection,
+  copySelection, cutSelection, pasteSelection, nudgeSelection, selectionToEditMask,
 } from './editor.js';
 
 const $ = (id) => document.getElementById(id);
@@ -186,6 +188,12 @@ async function boot() {
       { label: 'Rotate 90°', action: () => { if (!rotateLayer90()) toast('Rotate 90° requires square canvas', true); else { render(); renderPanels(); scheduleSave(); } } },
       { label: 'Clear Layer', action: () => { pushUndo(); layer().data.fill(0); render(); renderPanels(); scheduleSave(); } },
       { sep: true },
+      { label: 'Copy Selection', kbd: 'Ctrl+C', action: () => { if (!copySelection()) toast('Nothing selected', true); else toast('Copied'); } },
+      { label: 'Cut Selection', kbd: 'Ctrl+X', action: () => { if (!cutSelection()) toast('Nothing selected', true); else { renderPanels(); toast('Cut'); } } },
+      { label: 'Paste Selection', kbd: 'Ctrl+V', action: () => { if (!pasteSelection()) toast('Clipboard empty', true); else { renderPanels(); toast('Pasted'); } } },
+      { label: 'Selection → Mask', action: () => { if (!selectionToEditMask()) toast('Nothing selected', true); else { $('btnMask')?.classList.add('active'); if ($('btnMask')) $('btnMask').textContent = 'Done masking'; toast('Selection applied to edit mask'); } } },
+      { label: 'Clear Selection', kbd: 'Esc', action: () => clearSelection() },
+      { sep: true },
       { label: 'Fit Zoom', kbd: formatKeyLabel(hotkeys.fitZoom), action: () => fitZoom() },
       { label: 'Undo', kbd: 'Ctrl+Z', action: () => undo() },
       { label: 'Redo', kbd: 'Ctrl+Y', action: () => redo() },
@@ -357,6 +365,7 @@ function renderPanels() {
   renderSwatches();
   renderLayers();
   renderFrames();
+  renderTags();
   $('projectName').value = state.project.name;
   $('fpsInput').value = state.project.fps;
   $('docSize').textContent = `${state.project.w} × ${state.project.h}`;
@@ -458,6 +467,12 @@ function renderFrames() {
     const n = document.createElement('span');
     n.className = 'n'; n.textContent = i + 1;
     d.appendChild(n);
+    if (f.duration_ms) {
+      const dm = document.createElement('span');
+      dm.className = 'dur';
+      dm.textContent = `${f.duration_ms}ms`;
+      d.appendChild(dm);
+    }
     d.onclick = () => { state.project.current = i; render(); renderFrames(); };
     d.oncontextmenu = (e) => {
       e.preventDefault();
@@ -472,12 +487,46 @@ function renderFrames() {
     };
     box.appendChild(d);
   });
+  if ($('frameDurInput')) {
+    const curDur = frame()?.duration_ms;
+    $('frameDurInput').value = curDur ? String(curDur) : '';
+  }
   const add = document.createElement('div');
   add.className = 'frame add';
   add.textContent = '+';
   add.title = 'Add frame';
   add.onclick = () => { pushUndo(); addFrame(false); afterFrameEdit(); };
   box.appendChild(add);
+}
+
+function renderTags() {
+  const bar = $('tagBar');
+  if (!bar) return;
+  const tags = state.project.tags || [];
+  bar.hidden = tags.length === 0;
+  bar.innerHTML = '';
+  tags.forEach((t, idx) => {
+    const pill = document.createElement('span');
+    pill.className = 'anim-tag';
+    pill.innerHTML = `<b>${t.name}</b> <span>${t.from + 1}–${t.to + 1}</span>`;
+    pill.onclick = (e) => {
+      if (e.target.classList.contains('tag-x')) return;
+      state.project.current = Math.max(0, Math.min(state.project.frames.length - 1, t.from));
+      render();
+      renderFrames();
+    };
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'tag-x';
+    x.textContent = '×';
+    x.onclick = () => {
+      state.project.tags.splice(idx, 1);
+      renderTags();
+      scheduleSave();
+    };
+    pill.appendChild(x);
+    bar.appendChild(pill);
+  });
 }
 
 function afterFrameEdit() {
@@ -1934,6 +1983,31 @@ function wireTimeline() {
   $('btnMoveFrameR').onclick = () => { pushUndo(); moveFrame(1); afterFrameEdit(); };
   $('btnDelFrame').onclick = () => { pushUndo(); deleteFrame(); afterFrameEdit(); };
   $('fpsInput').onchange = (e) => { state.project.fps = Math.max(1, Math.min(30, parseInt(e.target.value, 10) || 10)); scheduleSave(); };
+  if ($('frameDurInput')) {
+    $('frameDurInput').onchange = (e) => {
+      const v = parseInt(e.target.value, 10);
+      frame().duration_ms = !isNaN(v) && v >= 20 ? Math.min(5000, v) : null;
+      renderFrames();
+      scheduleSave();
+    };
+  }
+  if ($('btnAddTag')) {
+    $('btnAddTag').onclick = () => {
+      const n = state.project.frames.length;
+      const cur = state.project.current + 1;
+      const name = window.prompt('Animation tag name (e.g. idle, walk, attack):', 'idle')?.trim();
+      if (!name) return;
+      const rangeRaw = window.prompt(`Frame range (1–${n}, e.g. 1-${n}):`, `${cur}-${n}`)?.trim() || `${cur}-${n}`;
+      const parts = rangeRaw.split(/[-,\s]+/).map((s) => parseInt(s, 10)).filter((x) => !isNaN(x));
+      const from = Math.max(0, Math.min(n - 1, (parts[0] || cur) - 1));
+      const to = Math.max(from, Math.min(n - 1, (parts[1] || parts[0] || cur) - 1));
+      if (!Array.isArray(state.project.tags)) state.project.tags = [];
+      state.project.tags.push({ name, from, to, direction: 'forward' });
+      renderTags();
+      scheduleSave();
+      toast(`Added tag "${name}" (${from + 1}–${to + 1})`);
+    };
+  }
   $('onionCheck').onchange = (e) => { state.onion = e.target.checked; $('onionToggle').classList.toggle('active', state.onion); render(); };
   $('onionNextCheck').onchange = (e) => { state.onionNext = e.target.checked; render(); };
   $('pingPongCheck').onchange = (e) => { state.pingPong = e.target.checked; };
@@ -1946,7 +2020,7 @@ function wireTimeline() {
 function togglePlay() {
   if (state.playing) {
     state.playing = false;
-    clearInterval(playTimer);
+    clearTimeout(playTimer);
     $('btnPlay').textContent = '▶ play';
     return;
   }
@@ -1954,7 +2028,8 @@ function togglePlay() {
   state.playing = true;
   playDir = 1;
   $('btnPlay').textContent = '⏸ stop';
-  playTimer = setInterval(() => {
+  const stepPlay = () => {
+    if (!state.playing) return;
     const n = state.project.frames.length;
     if (state.pingPong) {
       let nxt = state.project.current + playDir;
@@ -1966,7 +2041,11 @@ function togglePlay() {
     }
     render();
     renderFrames();
-  }, 1000 / Math.max(1, state.project.fps));
+    const ms = frame()?.duration_ms || Math.round(1000 / Math.max(1, state.project.fps));
+    playTimer = setTimeout(stepPlay, Math.max(20, ms));
+  };
+  const firstMs = frame()?.duration_ms || Math.round(1000 / Math.max(1, state.project.fps));
+  playTimer = setTimeout(stepPlay, Math.max(20, firstMs));
 }
 
 // ---------------------------------------------------------------- export
@@ -1981,6 +2060,7 @@ function wireExport() {
   $('expWebp').onclick = () => exportFormat('webp');
   $('expApng').onclick = () => exportFormat('apng');
   $('expAse').onclick = () => exportFormat('ase');
+  if ($('expGodot')) $('expGodot').onclick = () => exportFormat('godot');
   $('expZip').onclick = () => exportFormat('zip');
   $('expJson').onclick = () => {
     const blob = new Blob([JSON.stringify(exportProjectJSON(), null, 2)], { type: 'application/json' });
@@ -1999,6 +2079,9 @@ async function exportFormat(fmt) {
   const pp = $('expPingPong')?.checked || false;
   const atlasFmt = $('expAtlasFmt')?.value || 'generic';
   const frames = state.project.frames.map((f) => frameCanvas(f, 1).toDataURL('image/png'));
+  const defaultMs = Math.round(1000 / Math.max(1, fps));
+  const frame_durations = state.project.frames.map((f) => f.duration_ms || defaultMs);
+  const tags = state.project.tags || [];
   const slug = (state.project.name || 'sprite').replace(/\s+/g, '-');
   try {
     const rec = await api.exportAnim({
@@ -2006,12 +2089,14 @@ async function exportFormat(fmt) {
       columns: cols, padding: pad, spacing, power_of_two: pot,
       ping_pong: pp, atlas_format: atlasFmt, name: slug,
       palette: state.project.palette,
+      frame_durations, tags,
     });
     const urlMap = {
       gif: [rec.gif_url, `${slug}.gif`],
       webp: [rec.webp_url, `${slug}.webp`],
       apng: [rec.apng_url, `${slug}.apng`],
       ase: [rec.ase_url, `${slug}.ase`],
+      godot: [rec.godot_url, `${slug}.tres`],
       zip: [rec.zip_url, `${slug}.zip`],
       sheet: [rec.sheet_url, `${slug}-sheet.png`],
     };
@@ -2024,7 +2109,7 @@ async function exportFormat(fmt) {
 // ---------------------------------------------------------------- keys & toolbar
 function wireKeys() {
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeContextMenu();
+    if (e.key === 'Escape') { closeContextMenu(); clearSelection(); }
     if (recordingAction) {
       e.preventDefault();
       if (e.key !== 'Escape') {
@@ -2061,6 +2146,20 @@ function wireKeys() {
     }
     if (e.ctrlKey && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (e.ctrlKey && k === 'y') { e.preventDefault(); redo(); return; }
+    if (e.ctrlKey && k === 'a') { e.preventDefault(); selectAll(); return; }
+    if (e.ctrlKey && k === 'd') { e.preventDefault(); clearSelection(); return; }
+    if (e.ctrlKey && k === 'c') { if (copySelection()) { e.preventDefault(); toast('Copied selection'); } return; }
+    if (e.ctrlKey && k === 'x') { if (cutSelection()) { e.preventDefault(); renderPanels(); toast('Cut selection'); } return; }
+    if (e.ctrlKey && k === 'v') { if (pasteSelection()) { e.preventDefault(); renderPanels(); toast('Pasted selection'); } return; }
+    if (hasSelection() && ['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(k)) {
+      e.preventDefault();
+      const step = e.shiftKey ? 4 : 1;
+      const dx = k === 'arrowleft' ? -step : (k === 'arrowright' ? step : 0);
+      const dy = k === 'arrowup' ? -step : (k === 'arrowdown' ? step : 0);
+      nudgeSelection(dx, dy);
+      renderPanels();
+      return;
+    }
     if (k === hotkeys.symmetry) { $('btnSymmetry')?.click(); return; }
     if (k === hotkeys.grid) { $('gridToggle')?.click(); return; }
     if (k === hotkeys.fitZoom) { fitZoom(); return; }
@@ -2072,11 +2171,27 @@ function wireKeys() {
     if (k === hotkeys.nextFrame) { state.project.current = Math.min(state.project.frames.length - 1, state.project.current + 1); render(); renderFrames(); }
     if (k === hotkeys.prevFrame) { state.project.current = Math.max(0, state.project.current - 1); render(); renderFrames(); }
     if (k === 'delete' || k === 'backspace') {
+      if (deleteSelection()) {
+        renderPanels();
+        return;
+      }
       pushUndo();
       layer().data.fill(0);
       render(); renderPanels(); scheduleSave();
     }
   });
+
+  if ($('btnSelToMask')) {
+    $('btnSelToMask').onclick = () => {
+      if (!selectionToEditMask()) toast('Make a selection first', true);
+      else {
+        $('btnMask')?.classList.add('active');
+        if ($('btnMask')) $('btnMask').textContent = 'Done masking';
+        toast('Selection applied to edit mask');
+      }
+    };
+  }
+  if ($('btnSelClear')) $('btnSelClear').onclick = () => clearSelection();
 
   document.querySelectorAll('.tool[data-tool]').forEach((t) => {
     t.onclick = () => {

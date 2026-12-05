@@ -349,6 +349,8 @@ pub struct ExportReq {
     pub atlas_format: String,
     pub name: String,
     pub palette: Option<Vec<String>>,
+    pub frame_durations: Option<Vec<u32>>,
+    pub tags: Vec<exporters::AnimTag>,
 }
 
 fn new_id() -> String {
@@ -1620,9 +1622,32 @@ impl StudioService {
         };
         let (sheet, rects) = exporters::pack_sheet(&scaled, req.columns, req.padding, req.spacing, req.power_of_two)?;
         let name = if req.name.trim().is_empty() { "sprite" } else { req.name.trim() };
-        let atlas = exporters::atlas_json(name, sheet.dimensions(), &rects, req.fps, &req.atlas_format);
+        let atlas = exporters::atlas_json(
+            name,
+            sheet.dimensions(),
+            &rects,
+            req.fps,
+            &req.atlas_format,
+            req.frame_durations.as_deref(),
+            &req.tags,
+        );
         let gif = pipeline::make_gif(&seq, req.fps, scale)?;
-        let ase = exporters::make_aseprite(&imgs, req.fps, req.palette.as_deref(), "Layer 1")?;
+        let ase = exporters::make_aseprite(
+            &imgs,
+            req.fps,
+            req.palette.as_deref(),
+            "Layer 1",
+            req.frame_durations.as_deref(),
+            &req.tags,
+        )?;
+        let godot_tres = exporters::make_godot_tres(
+            name,
+            "sheet.png",
+            &rects,
+            req.fps,
+            req.frame_durations.as_deref(),
+            &req.tags,
+        );
 
         let aid = new_id();
         let mut owned_names = Vec::new();
@@ -1640,6 +1665,7 @@ impl StudioService {
         let mut has_webp = false;
         let mut has_apng = false;
         let mut has_ase = false;
+        let mut has_godot = false;
         let mut has_zip = false;
         if fmt == "webp" || fmt == "all" {
             files.push(("anim.webp".into(), exporters::make_webp(&imgs, req.fps, scale, true, req.ping_pong)?));
@@ -1653,6 +1679,10 @@ impl StudioService {
             files.push((format!("{name}.ase"), ase.clone()));
             has_ase = true;
         }
+        if matches!(fmt, "godot" | "zip" | "all") {
+            files.push((format!("{name}.tres"), godot_tres.as_bytes().to_vec()));
+            has_godot = true;
+        }
         if fmt == "zip" || fmt == "all" {
             let zb = exporters::make_zip_bundle(
                 name,
@@ -1662,6 +1692,7 @@ impl StudioService {
                 req.palette.as_deref(),
                 Some(&gif),
                 Some(&ase),
+                Some(&godot_tres),
             )?;
             files.push(("bundle.zip".into(), zb));
             has_zip = true;
@@ -1688,6 +1719,9 @@ impl StudioService {
             }
             if has_ase {
                 m.insert("ase_url".into(), json!(format!("/files/{aid}/{name}.ase")));
+            }
+            if has_godot {
+                m.insert("godot_url".into(), json!(format!("/files/{aid}/{name}.tres")));
             }
             if has_zip {
                 m.insert("zip_url".into(), json!(format!("/files/{aid}/bundle.zip")));

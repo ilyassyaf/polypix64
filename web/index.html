@@ -459,6 +459,12 @@
       <button class="tool" data-tool="eyedropper" title="Eyedropper (I)">⌖</button>
       <button class="tool" data-tool="pan" title="Pan (H / Space)">✥</button>
       <div class="toolsep"></div>
+      <button class="tool" data-tool="select" title="Marquee Select">⬚</button>
+      <button class="tool" data-tool="wand" title="Magic Wand">✦</button>
+      <button class="tool" data-tool="lasso" title="Lasso Select">◌</button>
+      <button class="tool small" id="btnSelToMask" title="Selection → Edit Mask">◧</button>
+      <button class="tool small" id="btnSelClear" title="Clear Selection (Esc)">⊘</button>
+      <div class="toolsep"></div>
       <button class="tool small" id="btnShapeFill" title="Filled shapes toggle">■</button>
       <button class="tool small" id="btnSymmetry" title="Symmetry: off">⋈</button>
       <button class="tool small" id="btnFlipH" title="Flip Horizontal">⇆</button>
@@ -547,10 +553,13 @@
     <label class="check"><input type="checkbox" id="onionCheck" /> onion</label>
     <label class="check"><input type="checkbox" id="onionNextCheck" /> next</label>
     <label class="check"><input type="checkbox" id="pingPongCheck" /> ping-pong</label>
+    <label class="fps" title="Active frame duration (ms)">ms <input type="number" id="frameDurInput" min="20" max="5000" step="10" placeholder="auto" style="width:54px" /></label>
+    <button class="btn ghost tiny" id="btnAddTag" title="Add named animation tag">+ tag</button>
     <label class="fps">FPS <input type="number" id="fpsInput" value="10" min="1" max="30" /></label>
     <button class="btn ghost tiny" id="btnPlay">▶ play</button>
     <button class="btn ghost tiny" id="btnExportGif">GIF</button>
   </div>
+  <div class="tag-bar" id="tagBar" hidden></div>
   <div class="frames" id="frames"></div>
 </footer>
 
@@ -591,7 +600,7 @@
     </div>
     <div class="row2">
       <label class="field"><span class="label">Atlas format</span>
-        <select id="expAtlasFmt"><option value="generic">Generic JSON</option><option value="phaser">Phaser / TP</option><option value="godot">Godot</option></select>
+        <select id="expAtlasFmt"><option value="generic">Generic JSON</option><option value="phaser">Phaser / TP</option><option value="godot">Godot</option><option value="unity">Unity Slices</option></select>
       </label>
       <div class="toggles" style="padding-top:16px">
         <label class="check"><input type="checkbox" id="expPot" /> POT</label>
@@ -605,6 +614,7 @@
       <button class="btn" id="expWebp">Animated WebP</button>
       <button class="btn" id="expApng">Animated APNG</button>
       <button class="btn" id="expAse">Aseprite (.ase)</button>
+      <button class="btn" id="expGodot">Godot (.tres)</button>
       <button class="btn" id="expZip">Game Bundle (.zip)</button>
       <button class="btn" id="expJson">Project JSON</button>
     </div>

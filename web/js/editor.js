@@ -23,6 +23,265 @@ let maskEraseNow = false;
 let maskRectStart = null;
 let maskRectCur = null;
 let compareImg = null;
+let selection = null;
+let clipboard = null;
+let selDrag = null;
+
+function ensureSelection() {
+  const p = state.project;
+  if (!p) return null;
+  if (!selection || selection.length !== p.w * p.h) selection = new Uint8Array(p.w * p.h);
+  return selection;
+}
+
+export function hasSelection() {
+  if (!selection) return false;
+  for (let i = 0; i < selection.length; i++) if (selection[i]) return true;
+  return false;
+}
+
+export function clearSelection() {
+  selection = null;
+  selDrag = null;
+  render();
+}
+
+export function selectAll() {
+  const sel = ensureSelection();
+  if (!sel) return;
+  sel.fill(1);
+  render();
+}
+
+export function deleteSelection() {
+  if (!hasSelection()) return false;
+  const p = state.project, l = layer();
+  pushUndo();
+  for (let i = 0; i < selection.length; i++) {
+    if (selection[i]) {
+      l.data[i * 4] = 0; l.data[i * 4 + 1] = 0; l.data[i * 4 + 2] = 0; l.data[i * 4 + 3] = 0;
+    }
+  }
+  afterEdit();
+  return true;
+}
+
+export function copySelection() {
+  const p = state.project, l = layer();
+  if (!p || !hasSelection()) return false;
+  let minX = p.w, minY = p.h, maxX = -1, maxY = -1;
+  for (let y = 0; y < p.h; y++) {
+    for (let x = 0; x < p.w; x++) {
+      if (selection[y * p.w + x]) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX) return false;
+  const cw = maxX - minX + 1, ch = maxY - minY + 1;
+  const data = new Uint8ClampedArray(cw * ch * 4);
+  for (let y = 0; y < ch; y++) {
+    for (let x = 0; x < cw; x++) {
+      const si = (minY + y) * p.w + (minX + x);
+      if (!selection[si]) continue;
+      const di = (y * cw + x) * 4;
+      data[di] = l.data[si * 4];
+      data[di + 1] = l.data[si * 4 + 1];
+      data[di + 2] = l.data[si * 4 + 2];
+      data[di + 3] = l.data[si * 4 + 3];
+    }
+  }
+  clipboard = { w: cw, h: ch, x: minX, y: minY, data };
+  return true;
+}
+
+export function cutSelection() {
+  if (!copySelection()) return false;
+  return deleteSelection();
+}
+
+export function pasteSelection() {
+  if (!clipboard || !state.project) return false;
+  const p = state.project, l = layer();
+  pushUndo();
+  const sel = ensureSelection();
+  sel.fill(0);
+  const ox = Math.min(clipboard.x, Math.max(0, p.w - clipboard.w));
+  const oy = Math.min(clipboard.y, Math.max(0, p.h - clipboard.h));
+  for (let y = 0; y < clipboard.h; y++) {
+    const py = oy + y;
+    if (py < 0 || py >= p.h) continue;
+    for (let x = 0; x < clipboard.w; x++) {
+      const px = ox + x;
+      if (px < 0 || px >= p.w) continue;
+      const si = (y * clipboard.w + x) * 4;
+      const di = (py * p.w + px) * 4;
+      if (clipboard.data[si + 3] > 0) {
+        l.data[di] = clipboard.data[si];
+        l.data[di + 1] = clipboard.data[si + 1];
+        l.data[di + 2] = clipboard.data[si + 2];
+        l.data[di + 3] = clipboard.data[si + 3];
+        sel[py * p.w + px] = 1;
+      }
+    }
+  }
+  afterEdit();
+  return true;
+}
+
+export function nudgeSelection(dx, dy) {
+  if (!hasSelection() || !state.project) return false;
+  const p = state.project, l = layer();
+  pushUndo();
+  const oldData = new Uint8ClampedArray(l.data);
+  const oldSel = new Uint8Array(selection);
+  for (let i = 0; i < oldSel.length; i++) {
+    if (oldSel[i]) {
+      l.data[i * 4] = 0; l.data[i * 4 + 1] = 0; l.data[i * 4 + 2] = 0; l.data[i * 4 + 3] = 0;
+    }
+  }
+  selection.fill(0);
+  for (let y = 0; y < p.h; y++) {
+    for (let x = 0; x < p.w; x++) {
+      const si = y * p.w + x;
+      if (!oldSel[si]) continue;
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= p.w || ny >= p.h) continue;
+      const di = ny * p.w + nx;
+      selection[di] = 1;
+      if (oldData[si * 4 + 3] > 0) {
+        l.data[di * 4] = oldData[si * 4];
+        l.data[di * 4 + 1] = oldData[si * 4 + 1];
+        l.data[di * 4 + 2] = oldData[si * 4 + 2];
+        l.data[di * 4 + 3] = oldData[si * 4 + 3];
+      }
+    }
+  }
+  afterEdit();
+  return true;
+}
+
+export function selectionToEditMask() {
+  if (!hasSelection() || !state.project) return false;
+  ensureMask();
+  mask.set(selection);
+  setMaskMode(true);
+  render();
+  hooks.onStatus();
+  return true;
+}
+
+function magicWandSelect(sx, sy, add = false) {
+  const p = state.project, l = layer();
+  if (!p || sx < 0 || sy < 0 || sx >= p.w || sy >= p.h) return;
+  const sel = ensureSelection();
+  if (!add) sel.fill(0);
+  const target = getPixel(l, p.w, sx, sy);
+  const seen = new Uint8Array(p.w * p.h);
+  const q = [[sx, sy]];
+  seen[sy * p.w + sx] = 1;
+  while (q.length) {
+    const [x, y] = q.pop();
+    sel[y * p.w + x] = 1;
+    for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+      if (nx < 0 || ny < 0 || nx >= p.w || ny >= p.h) continue;
+      const idx = ny * p.w + nx;
+      if (seen[idx]) continue;
+      const c = getPixel(l, p.w, nx, ny);
+      if (c[0] === target[0] && c[1] === target[1] && c[2] === target[2] && c[3] === target[3]) {
+        seen[idx] = 1;
+        q.push([nx, ny]);
+      }
+    }
+  }
+}
+
+function rasterizeLasso(pts, w, h, add = false, sub = false) {
+  const sel = ensureSelection();
+  if (!add && !sub) sel.fill(0);
+  if (pts.length < 3) return;
+  for (let y = 0; y < h; y++) {
+    const py = y + 0.5;
+    for (let x = 0; x < w; x++) {
+      const px = x + 0.5;
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i].x + 0.5, yi = pts[i].y + 0.5;
+        const xj = pts[j].x + 0.5, yj = pts[j].y + 0.5;
+        if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-6) + xi)) {
+          inside = !inside;
+        }
+      }
+      if (inside) sel[y * w + x] = sub ? 0 : 1;
+    }
+  }
+}
+
+function drawSelectionOverlay() {
+  const p = state.project, z = state.zoom;
+  if (selection && selection.length === p.w * p.h) {
+    ctxOverlay.fillStyle = 'rgba(56, 217, 255, 0.22)';
+    for (let y = 0; y < p.h; y++) {
+      let run = -1;
+      for (let x = 0; x <= p.w; x++) {
+        const on = x < p.w && selection[y * p.w + x];
+        if (on && run < 0) run = x;
+        else if (!on && run >= 0) {
+          ctxOverlay.fillRect(run * z, y * z, (x - run) * z, z);
+          run = -1;
+        }
+      }
+    }
+    ctxOverlay.save();
+    ctxOverlay.strokeStyle = '#38d9ff';
+    ctxOverlay.lineWidth = 1;
+    ctxOverlay.setLineDash([3, 3]);
+    ctxOverlay.beginPath();
+    for (let y = 0; y < p.h; y++) {
+      for (let x = 0; x < p.w; x++) {
+        if (!selection[y * p.w + x]) continue;
+        if (y === 0 || !selection[(y - 1) * p.w + x]) {
+          ctxOverlay.moveTo(x * z, y * z + 0.5); ctxOverlay.lineTo((x + 1) * z, y * z + 0.5);
+        }
+        if (y === p.h - 1 || !selection[(y + 1) * p.w + x]) {
+          ctxOverlay.moveTo(x * z, (y + 1) * z - 0.5); ctxOverlay.lineTo((x + 1) * z, (y + 1) * z - 0.5);
+        }
+        if (x === 0 || !selection[y * p.w + (x - 1)]) {
+          ctxOverlay.moveTo(x * z + 0.5, y * z); ctxOverlay.lineTo(x * z + 0.5, (y + 1) * z);
+        }
+        if (x === p.w - 1 || !selection[y * p.w + (x + 1)]) {
+          ctxOverlay.moveTo((x + 1) * z - 0.5, y * z); ctxOverlay.lineTo((x + 1) * z - 0.5, (y + 1) * z);
+        }
+      }
+    }
+    ctxOverlay.stroke();
+    ctxOverlay.restore();
+  }
+  if (selDrag) {
+    ctxOverlay.save();
+    ctxOverlay.strokeStyle = '#38d9ff';
+    ctxOverlay.lineWidth = 1.5;
+    ctxOverlay.setLineDash([4, 3]);
+    if (selDrag.mode === 'rect') {
+      const x0 = Math.min(selDrag.start.x, selDrag.cur.x) * z;
+      const y0 = Math.min(selDrag.start.y, selDrag.cur.y) * z;
+      const rw = (Math.abs(selDrag.start.x - selDrag.cur.x) + 1) * z;
+      const rh = (Math.abs(selDrag.start.y - selDrag.cur.y) + 1) * z;
+      ctxOverlay.strokeRect(x0 + 0.5, y0 + 0.5, rw, rh);
+    } else if (selDrag.mode === 'lasso' && selDrag.pts.length > 1) {
+      ctxOverlay.beginPath();
+      ctxOverlay.moveTo((selDrag.pts[0].x + 0.5) * z, (selDrag.pts[0].y + 0.5) * z);
+      for (let i = 1; i < selDrag.pts.length; i++) {
+        ctxOverlay.lineTo((selDrag.pts[i].x + 0.5) * z, (selDrag.pts[i].y + 0.5) * z);
+      }
+      ctxOverlay.stroke();
+    }
+    ctxOverlay.restore();
+  }
+}
 
 export function setCompareImage(url) {
   if (!url) { compareImg = null; render(); return; }
@@ -251,6 +510,7 @@ export function render() {
     ctxOverlay.restore();
   }
   if (shape) drawShapePreview();
+  if (selection || selDrag) drawSelectionOverlay();
   if (maskMode) {
     drawMaskOverlay();
     if (maskRectStart && maskRectCur) {
@@ -428,7 +688,25 @@ function onDown(e) {
   }
   if (maskMode) {
     ensureMask();
+    if (state.tool === 'wand') {
+    if (inBounds(c)) {
+      magicWandSelect(c.x, c.y, e.shiftKey);
+      render();
+    }
+    return;
+  }
+  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
+    drawing = true;
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    selDrag = state.tool === 'select'
+      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
+      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
+    render();
+    return;
+  }
+
+  if (!inBounds(c)) return;
     drawing = true;
     maskPainting = true;
     maskEraseNow = (e.button === 2) || state.maskErase;
@@ -458,7 +736,25 @@ function onDown(e) {
       }
       return;
     }
+    if (state.tool === 'wand') {
+    if (inBounds(c)) {
+      magicWandSelect(c.x, c.y, e.shiftKey);
+      render();
+    }
+    return;
+  }
+  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
+    drawing = true;
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    selDrag = state.tool === 'select'
+      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
+      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
+    render();
+    return;
+  }
+
+  if (!inBounds(c)) return;
     pushUndo();
     drawing = true;
     rmbErase = true;
@@ -476,6 +772,24 @@ function onDown(e) {
       const hex = rgbaToHex([data[i], data[i + 1], data[i + 2]]);
       hooks.onColor(hex);
     }
+    return;
+  }
+
+  if (state.tool === 'wand') {
+    if (inBounds(c)) {
+      magicWandSelect(c.x, c.y, e.shiftKey);
+      render();
+    }
+    return;
+  }
+  if (state.tool === 'select' || state.tool === 'lasso') {
+    if (!inBounds(c)) return;
+    drawing = true;
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    selDrag = state.tool === 'select'
+      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
+      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
+    render();
     return;
   }
 
@@ -506,8 +820,38 @@ function onMove(e) {
   const c = cellFromEvent(e);
   els.cursor.textContent = inBounds(c) ? `${c.x}, ${c.y}` : '—';
   if (!drawing) return;
+  if (selDrag) {
+    const cx = Math.max(0, Math.min(p.w - 1, c.x));
+    const cy = Math.max(0, Math.min(p.h - 1, c.y));
+    if (selDrag.mode === 'rect') {
+      selDrag.cur = { x: cx, y: cy };
+    } else {
+      const last = selDrag.pts[selDrag.pts.length - 1];
+      if (!last || last.x !== cx || last.y !== cy) selDrag.pts.push({ x: cx, y: cy });
+    }
+    render();
+    return;
+  }
   if (maskPainting) {
+    if (state.tool === 'wand') {
+    if (inBounds(c)) {
+      magicWandSelect(c.x, c.y, e.shiftKey);
+      render();
+    }
+    return;
+  }
+  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
+    drawing = true;
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    selDrag = state.tool === 'select'
+      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
+      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
+    render();
+    return;
+  }
+
+  if (!inBounds(c)) return;
     if (maskRectStart) {
       maskRectCur = c;
     } else {
@@ -521,7 +865,25 @@ function onMove(e) {
   const rgba = hexToRgba(state.color, 255);
   const clear = [0, 0, 0, 0];
   if (rmbErase || state.tool === 'pencil' || state.tool === 'eraser') {
+    if (state.tool === 'wand') {
+    if (inBounds(c)) {
+      magicWandSelect(c.x, c.y, e.shiftKey);
+      render();
+    }
+    return;
+  }
+  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
+    drawing = true;
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
+    selDrag = state.tool === 'select'
+      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
+      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
+    render();
+    return;
+  }
+
+  if (!inBounds(c)) return;
     const isPencil = !rmbErase && state.tool === 'pencil';
     lineTo(lastCell || c, c, state.brush, isPencil ? rgba : clear);
     lastCell = c;
@@ -540,6 +902,30 @@ function onMove(e) {
 
 function onUp(e) {
   if (pan) { pan = null; return; }
+  if (selDrag) {
+    const p = state.project;
+    if (selDrag.mode === 'rect') {
+      const x0 = Math.max(0, Math.min(selDrag.start.x, selDrag.cur.x));
+      const x1 = Math.min(p.w - 1, Math.max(selDrag.start.x, selDrag.cur.x));
+      const y0 = Math.max(0, Math.min(selDrag.start.y, selDrag.cur.y));
+      const y1 = Math.min(p.h - 1, Math.max(selDrag.start.y, selDrag.cur.y));
+      if (x0 === x1 && y0 === y1 && !selDrag.add && !selDrag.sub) {
+        selection = null;
+      } else {
+        const sel = ensureSelection();
+        if (!selDrag.add && !selDrag.sub) sel.fill(0);
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) sel[y * p.w + x] = selDrag.sub ? 0 : 1;
+        }
+      }
+    } else if (selDrag.mode === 'lasso') {
+      rasterizeLasso(selDrag.pts, p.w, p.h, selDrag.add, selDrag.sub);
+    }
+    selDrag = null;
+    drawing = false;
+    render();
+    return;
+  }
   if (maskPainting) {
     if (maskRectStart && maskRectCur) {
       paintMaskRect(maskRectStart, maskRectCur, maskEraseNow ? 0 : 1);

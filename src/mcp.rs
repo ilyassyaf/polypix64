@@ -464,6 +464,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     atlas_format: s_opt(&args, "atlas_format").unwrap_or_else(|| "generic".into()),
                     name: s_opt(&args, "name").unwrap_or_else(|| "sprite".into()),
                     palette: None,
+                    frame_durations: None,
+                    tags: vec![],
                 })
                 .await?;
             Ok(vec![text_block(serde_json::to_string_pretty(&rec)?)])

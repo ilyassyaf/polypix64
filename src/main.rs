@@ -510,6 +510,8 @@ async fn main() -> anyhow::Result<()> {
                     atlas_format: "generic".into(),
                     name: name.clone(),
                     palette: None,
+                    frame_durations: None,
+                    tags: vec![],
                 })
                 .await?;
             let target_file = match fmt.as_str() {

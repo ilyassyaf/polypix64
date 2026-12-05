@@ -918,7 +918,7 @@ async function tileset() {
     if (autoMode) {
       let image_b64 = null;
       if (fromCanvas) {
-        const cur = state.project?.frames?.[state.project.activeFrame];
+        const cur = frame();
         if (!cur) { toast('No active canvas frame to autotile', true); return; }
         image_b64 = frameCanvas(cur, 1).toDataURL('image/png');
       }

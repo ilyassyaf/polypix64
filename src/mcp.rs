@@ -85,7 +85,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.2.3"
+                    "version": "1.3.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))

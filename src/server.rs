@@ -588,6 +588,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/assets", get(api_assets))
         .route("/api/assets/{aid}", get(api_get_asset).delete(api_delete_asset))
         .route("/api/assets/{aid}/repack", post(api_repack_asset))
+        .route("/api/assets/{aid}/reprocess", post(api_reprocess_asset))
+        .route("/api/assets/{aid}/versions/{v}/activate", post(api_activate_asset_version))
+        .route("/api/assets/{aid}/versions/{v}", delete(api_delete_asset_version))
         .route("/api/projects", get(api_list_projects).post(api_save_project))
         .route("/api/projects/export-pp64", post(api_export_pp64))
         .route("/api/projects/import-pp64", post(api_import_pp64))
@@ -1470,6 +1473,40 @@ async fn api_repack_asset(
         .map_err(err500)
 }
 
+async fn api_reprocess_asset(
+    State(st): State<AppState>,
+    AxumPath(aid): AxumPath<String>,
+    Json(body): Json<crate::studio::ReprocessReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.studio
+        .reprocess_asset(&aid, body)
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_activate_asset_version(
+    State(st): State<AppState>,
+    AxumPath((aid, v)): AxumPath<(String, u32)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.studio
+        .activate_asset_version(&aid, v)
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_delete_asset_version(
+    State(st): State<AppState>,
+    AxumPath((aid, v)): AxumPath<(String, u32)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.studio
+        .delete_asset_version(&aid, v)
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
 async fn api_save_project(
     State(st): State<AppState>,
     Json(body): Json<ProjectIn>,
@@ -1867,5 +1904,134 @@ mod tests {
         let probe_val: Value = serde_json::from_slice(&axum::body::to_bytes(probe_resp.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(probe_val["source"], "disk_scan");
         assert_eq!(probe_val["diffusion_models"][0], "z_image_turbo_fp8_e4m3fn.safetensors");
+    }
+
+    #[tokio::test]
+    async fn reprocess_and_versioning_roundtrip_all_kinds() {
+        let (st, _dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+
+        // 1. Sprite: generate 64 -> reprocess 32 bayer4 pico8 -> activate v1 -> delete v2 -> delete v1 fails
+        let (sc, gen) = post_json(&app, "/api/generate", json!({"prompt": "knight", "size": 64})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(gen["can_reprocess"], true);
+        let sid = gen["id"].as_str().unwrap().to_string();
+
+        let (sc, s_v2) = post_json(&app, &format!("/api/assets/{sid}/reprocess"), json!({"size": 32, "dither": true, "dither_method": "bayer4", "palette": "pico8"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(s_v2["width"], 32);
+        assert_eq!(s_v2["height"], 32);
+        assert_eq!(s_v2["active_version"], 2);
+        assert_eq!(s_v2["versions"].as_array().unwrap().len(), 2);
+        assert_eq!(s_v2["rev"], 2);
+        assert!(s_v2["url"].as_str().unwrap().contains("?v=2"));
+
+        let (sc, s_v1) = post_json(&app, &format!("/api/assets/{sid}/versions/1/activate"), json!({})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(s_v1["width"], 64);
+        assert_eq!(s_v1["active_version"], 1);
+        assert_eq!(s_v1["rev"], 3);
+
+        let del_v2 = app
+            .clone()
+            .oneshot(Request::builder().method("DELETE").uri(format!("/api/assets/{sid}/versions/2")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(del_v2.status(), StatusCode::OK);
+        let del_v2_val: Value = serde_json::from_slice(&axum::body::to_bytes(del_v2.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(del_v2_val["versions"].as_array().unwrap().len(), 1);
+
+        let del_v1 = app
+            .clone()
+            .oneshot(Request::builder().method("DELETE").uri(format!("/api/assets/{sid}/versions/1")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_ne!(del_v1.status(), StatusCode::OK);
+
+        // 2. Tile + Autotile + Biome
+        let (sc, tile) = post_json(&app, "/api/tileset", json!({"prompt": "brick wall", "size": 32})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(tile["can_reprocess"], true);
+        let tid = tile["id"].as_str().unwrap().to_string();
+        let (sc, tile_v2) = post_json(&app, &format!("/api/assets/{tid}/reprocess"), json!({"size": 16, "mode": "blend"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(tile_v2["width"], 16);
+        assert_eq!(tile_v2["versions"].as_array().unwrap().len(), 2);
+
+        let (sc, auto) = post_json(&app, "/api/autotile", json!({"prompt": "grass", "size": 32, "layout": "16"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(auto["can_reprocess"], true);
+        let auid = auto["id"].as_str().unwrap().to_string();
+        let (sc, auto_v2) = post_json(&app, &format!("/api/assets/{auid}/reprocess"), json!({"size": 16, "layout": "47", "edge_style": "raised_ledge"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(auto_v2["tile_count"], 47);
+        assert_eq!(auto_v2["edge_style"], "raised_ledge");
+        assert_eq!(auto_v2["versions"].as_array().unwrap().len(), 2);
+
+        let (sc, biome) = post_json(&app, "/api/tiles/biome", json!({"prompt": "meadow", "size": 32, "layout": "16", "variants": 1, "props": 2})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(biome["can_reprocess"], true);
+        let bid = biome["id"].as_str().unwrap().to_string();
+        let (sc, biome_v2) = post_json(&app, &format!("/api/assets/{bid}/reprocess"), json!({"size": 16, "layout": "47", "edge_style": "raised_ledge"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(biome_v2["layout"], "47");
+        assert_eq!(biome_v2["tile_count"], 1 + 1 + 47 + 2);
+        assert_eq!(biome_v2["versions"].as_array().unwrap().len(), 2);
+
+        // 3. Edit + Pixelate
+        let img = RgbaImage::from_pixel(16, 16, Rgba([60, 120, 220, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+
+        let (sc, ed) = post_json(&app, "/api/edit", json!({"image_b64": b64, "instruction": "red hat", "size": 32})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(ed["can_reprocess"], true);
+        let eid = ed["id"].as_str().unwrap().to_string();
+        let (sc, ed_v2) = post_json(&app, &format!("/api/assets/{eid}/reprocess"), json!({"colors": 8, "palette": "pico8", "dither_method": "bayer4"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(ed_v2["versions"].as_array().unwrap().len(), 2);
+
+        let (sc, px) = post_json(&app, "/api/pixelate", json!({"image_b64": b64, "width": 32, "palette": "pico8"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(px["can_reprocess"], true);
+        let pid = px["id"].as_str().unwrap().to_string();
+        let (sc, px_v2) = post_json(&app, &format!("/api/assets/{pid}/reprocess"), json!({"size": 16, "dither": true, "dither_method": "bayer4", "palette": "gameboy"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(px_v2["width"], 16);
+        assert_eq!(px_v2["versions"].as_array().unwrap().len(), 2);
+
+        // 4. Animation (Sheet) + Animation (Video via /reprocess & /repack) + Turnaround
+        let (sc, sheet) = post_json(&app, "/api/animate", json!({"prompt": "knight", "motion": "walk", "frames": 6, "size": 32})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(sheet["can_reprocess"], true);
+        let shid = sheet["id"].as_str().unwrap().to_string();
+        let (sc, sh_v2) = post_json(&app, &format!("/api/assets/{shid}/reprocess"), json!({"size": 48, "fps": 16, "dither_method": "bayer4"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(sh_v2["size"], 48);
+        assert_eq!(sh_v2["fps"], 16);
+        assert_eq!(sh_v2["versions"].as_array().unwrap().len(), 2);
+
+        let (sc, vid) = post_json(&app, "/api/animate-video", json!({"prompt": "knight", "motion": "jump", "frames": 4, "size": 32, "video_size": 256})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(vid["can_reprocess"], true);
+        let vid_id = vid["id"].as_str().unwrap().to_string();
+        let (sc, vid_v2) = post_json(&app, &format!("/api/assets/{vid_id}/reprocess"), json!({"frames": 8, "size": 48, "palette": "pico8", "dither_method": "bayer4"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(vid_v2["frames"], 8);
+        assert_eq!(vid_v2["size"], 48);
+        assert_eq!(vid_v2["dither_method"], "bayer4");
+        assert_eq!(vid_v2["versions"].as_array().unwrap().len(), 2);
+        let (sc, vid_v1) = post_json(&app, &format!("/api/assets/{vid_id}/versions/1/activate"), json!({})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(vid_v1["frames"], 4);
+        assert_eq!(vid_v1["size"], 32);
+
+        let (sc, turn) = post_json(&app, "/api/turnaround", json!({"prompt": "knight", "directions": 4, "size": 32})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(turn["can_reprocess"], true);
+        let trid = turn["id"].as_str().unwrap().to_string();
+        let (sc, tr_v2) = post_json(&app, &format!("/api/assets/{trid}/reprocess"), json!({"size": 48, "palette": "pico8"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(tr_v2["size"], 48);
+        assert_eq!(tr_v2["versions"].as_array().unwrap().len(), 2);
     }
 }

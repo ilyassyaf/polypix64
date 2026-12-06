@@ -22,6 +22,8 @@ export const state = {
   maskErase: false,
   maskShape: 'brush', // brush | rect
   rightClickMode: 'erase', // erase | eyedropper | menu
+  activeAsset: null,
+  activeAnimAsset: null,
 };
 
 const undoStack = [];

@@ -509,6 +509,64 @@ pub struct RepackVideoReq {
     pub keep_palette: Option<bool>,
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
+    pub palette: Option<String>,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: Option<bool>,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ReprocessReq {
+    // Common
+    pub size: Option<u32>,
+    pub height: Option<u32>,
+    pub original_resolution: Option<bool>,
+    pub colors: Option<usize>,
+    pub palette: Option<String>,
+    pub color_space: Option<String>,
+    pub dither: Option<bool>,
+    pub dither_method: Option<String>,
+    pub dither_strength: Option<f32>,
+    pub outline: Option<bool>,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub outline_corners: Option<bool>,
+    pub snap_mode: Option<String>,
+    pub anchor: Option<String>,
+    pub key_mode: Option<String>,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub majority_passes: Option<u32>,
+    pub despeckle_strength: Option<u32>,
+    pub symmetry: Option<String>,
+    pub keep_palette: Option<bool>,
+    pub blend_palette: Option<bool>,
+    // Animation / Turnaround / Video
+    pub frames: Option<u32>,
+    pub selected_indices: Option<Vec<usize>>,
+    pub fps: Option<u32>,
+    #[serde(rename = "loop")]
+    pub loop_anim: Option<bool>,
+    pub impact: Option<bool>,
+    pub stabilize: Option<bool>,
+    // Tiles / Autotile / Biome
+    pub mode: Option<String>,
+    pub band: Option<f32>,
+    pub preview_layout: Option<String>,
+    pub layout: Option<String>,
+    pub edge_style: Option<String>,
+    pub bg: Option<String>,
+    pub props: Option<u32>,
+    pub power_of_two: Option<bool>,
+    // Pixelate
+    pub remove_bg: Option<bool>,
+    pub background: Option<String>,
+    // Optional custom version label
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -894,101 +952,34 @@ impl StudioService {
             )
             .await?;
 
-        let is_keyed_bg = matches!(
-            req.backdrop.as_str(),
-            "transparent" | "chroma_auto" | "chroma_green" | "chroma_magenta"
-        ) && req.style != "scene"
-            && req.style != "tile";
-        let is_chroma_bd = req.backdrop.starts_with("chroma_");
-        let key_sprite = |src_img: &RgbaImage| -> RgbaImage {
-            let bg = pipeline::dominant_border_color(src_img);
-            let bg_sat = bg[0].max(bg[1]).max(bg[2]).saturating_sub(bg[0].min(bg[1]).min(bg[2]));
-            if bg_sat >= 100 || (is_chroma_bd && bg_sat >= 40) {
-                let g = pipeline::chroma_key(src_img, Some(bg), use_tol.max(64), use_erode, "global");
-                pipeline::defringe_matte(&g, bg, 0.95)
-            } else {
-                pipeline::chroma_key(src_img, None, use_tol, use_erode, &req.key_mode)
-            }
-        };
         let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut records = Vec::new();
         for (idx, raw) in raws.into_iter().enumerate() {
-            let (art, meta_palette, meta_grid) = if req.original_resolution {
-                let mut art = raw.clone();
-                if is_keyed_bg {
-                    art = key_sprite(&art);
-                }
-                let pal = if let Some(fp) = fixed_pal.as_deref() {
-                    fp.to_vec()
-                } else {
-                    let thumb = imageops::resize(&art, 64, 64, FilterType::Nearest);
-                    let px = pipeline::opaque_pixels(&thumb);
-                    if px.is_empty() {
-                        vec![]
-                    } else {
-                        let k = colors.min(32).min(px.len()).max(2);
-                        pipeline::kmeans_palette(&px, k, 10, 7, use_cs)
-                            .into_iter()
-                            .map(pipeline::rgb_to_hex)
-                            .collect()
-                    }
-                };
-                (art, pal, Value::Null)
-            } else {
-                let mut work = raw.clone();
-                if is_keyed_bg {
-                    work = key_sprite(&work);
-                    work = pipeline::trim(&work, 0);
-                }
-                let (tw, th) = if req.style != "scene" && req.style != "tile" {
-                    let pad = if omode != "none" && omode != "inline" && w >= 16 && h >= 16 {
-                        2u32
-                    } else {
-                        0u32
-                    };
-                    let max_w = w.saturating_sub(pad).max(1);
-                    let max_h = h.saturating_sub(pad).max(1);
-                    let ww = work.width().max(1) as f32;
-                    let wh = work.height().max(1) as f32;
-                    let scale = (max_w as f32 / ww).min(max_h as f32 / wh);
-                    (
-                        ((ww * scale).round() as u32).clamp(1, max_w),
-                        ((wh * scale).round() as u32).clamp(1, max_h),
-                    )
-                } else {
-                    (w, h)
-                };
-                let (mut art, meta) = pipeline::to_pixel_art(
-                    &work,
-                    Some(tw),
-                    Some(th),
-                    colors,
-                    fixed_pal.as_deref(),
-                    req.dither,
-                    outline_flag,
-                    &req.snap_mode,
-                    use_cs,
-                    Some(use_dm),
-                    req.dither_strength,
-                    Some(omode),
-                    use_oc,
-                    req.outline_corners,
-                    req.majority_passes,
-                    req.despeckle_strength,
-                    &req.symmetry,
-                );
-                if req.style != "scene" && req.style != "tile" {
-                    let use_anchor = if matches!(req.style.as_str(), "item" | "prop" | "weapon" | "effect" | "ui")
-                        && req.anchor == "bottom_center"
-                    {
-                        "center"
-                    } else {
-                        req.anchor.as_str()
-                    };
-                    art = pipeline::fit_canvas(&art, w, h, use_anchor);
-                }
-                (art, meta.palette, json!(meta.grid))
-            };
+            let (art, meta_palette, meta_grid) = postprocess_sprite_raw(
+                &raw,
+                &req.style,
+                &req.backdrop,
+                w,
+                h,
+                colors,
+                fixed_pal.as_deref(),
+                req.dither,
+                use_dm,
+                req.dither_strength,
+                omode,
+                use_oc,
+                req.outline_corners,
+                &req.snap_mode,
+                use_cs,
+                &req.key_mode,
+                use_tol,
+                use_erode,
+                req.majority_passes,
+                req.despeckle_strength,
+                &req.symmetry,
+                &req.anchor,
+                req.original_resolution,
+            );
 
             let aid = new_id();
             let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
@@ -1009,8 +1000,12 @@ impl StudioService {
                     "size": w, "height": art.height(), "width": art.width(), "colors": colors,
                     "palette": meta_palette, "palette_name": req.palette.as_deref().unwrap_or("auto"),
                     "seed": seed + idx as u64, "grid": meta_grid,
-                    "outline": outline_flag, "outline_mode": omode,
-                    "dither_method": use_dm, "color_space": use_cs,
+                    "outline": outline_flag, "outline_mode": omode, "outline_color": use_oc,
+                    "outline_corners": req.outline_corners,
+                    "dither": req.dither, "dither_method": use_dm, "dither_strength": req.dither_strength,
+                    "color_space": use_cs, "snap_mode": req.snap_mode, "anchor": req.anchor,
+                    "key_mode": req.key_mode, "key_tolerance": use_tol, "erode_px": use_erode,
+                    "majority_passes": req.majority_passes, "despeckle_strength": req.despeckle_strength,
                     "symmetry": req.symmetry, "backdrop": req.backdrop, "extra": req.extra,
                     "original_resolution": req.original_resolution, "raw_prompt": req.raw_prompt,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
@@ -1128,6 +1123,7 @@ impl StudioService {
                 "palette": meta.palette, "palette_name": req.palette.as_deref().unwrap_or("auto"),
                 "seed": req.seed, "width": tile.width(), "height": tile.height(),
                 "mode": mode, "band": req.band, "preview_layout": req.preview_layout,
+                "dither": req.dither, "dither_method": use_dm, "color_space": use_cs,
                 "seam": seam, "seam_raw": raw_seam,
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
@@ -1290,6 +1286,9 @@ impl StudioService {
                 "height": res.sheet.height(),
                 "mode": mode,
                 "band": req.band,
+                "dither": req.dither,
+                "dither_method": use_dm,
+                "color_space": use_cs,
                 "from_canvas": req.image_bytes.is_some(),
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
@@ -1396,28 +1395,8 @@ impl StudioService {
                 )
             };
             let base_raw = gen_one(base_prompt, base_seed).await?;
-            let (base_ground, base_meta, _) = pipeline::pixelate_seamless_tile(
-                &base_raw,
-                size,
-                colors,
-                fixed_pal.as_deref(),
-                req.dither,
-                use_cs,
-                Some(use_dm),
-                mode,
-                req.band,
-            );
-            let ground_pal = fixed_pal.clone().unwrap_or_else(|| base_meta.palette.clone());
 
-            let mut packed_tiles: Vec<(String, String, Option<u8>, image::RgbaImage)> = Vec::new();
-            packed_tiles.push((
-                "ground_base".into(),
-                "ground_base".into(),
-                None,
-                base_ground.clone(),
-            ));
-
-            let mut variant_tiles = Vec::new();
+            let mut variant_raws = Vec::with_capacity(variants as usize);
             let var_hints = [
                 "subtle grass tufts and clover",
                 "tiny wildflowers and pebbles",
@@ -1445,25 +1424,7 @@ impl StudioService {
                     &s.prompt_prefix,
                     &s.prompt_suffix,
                 );
-                let vraw = gen_one(vp, base_seed.wrapping_add((vi as u64) + 1)).await?;
-                let (vtile, _, _) = pipeline::pixelate_seamless_tile(
-                    &vraw,
-                    size,
-                    ground_pal.len().max(2),
-                    Some(&ground_pal),
-                    req.dither,
-                    use_cs,
-                    Some(use_dm),
-                    mode,
-                    req.band,
-                );
-                variant_tiles.push(vtile.clone());
-                packed_tiles.push((
-                    format!("ground_var_{}", vi + 1),
-                    "ground_variant".into(),
-                    None,
-                    vtile,
-                ));
+                variant_raws.push(gen_one(vp, base_seed.wrapping_add((vi as u64) + 1)).await?);
             }
 
             stage_idx += 1;
@@ -1491,63 +1452,8 @@ impl StudioService {
                 &s.prompt_suffix,
             );
             let path_raw = gen_one(pp, base_seed.wrapping_add(100)).await?;
-            let mut biome_pal = ground_pal.clone();
-            if fixed_pal.is_none() {
-                let (_, p_meta, _) = pipeline::pixelate_seamless_tile(
-                    &path_raw,
-                    size,
-                    6,
-                    None,
-                    false,
-                    use_cs,
-                    Some("none"),
-                    mode,
-                    req.band,
-                );
-                for hex in p_meta.palette.into_iter().take(4) {
-                    if !biome_pal.contains(&hex) {
-                        biome_pal.push(hex);
-                    }
-                }
-            }
-            let (path_tile, _, _) = pipeline::pixelate_seamless_tile(
-                &path_raw,
-                size,
-                biome_pal.len().max(2),
-                Some(&biome_pal),
-                req.dither,
-                use_cs,
-                Some(use_dm),
-                mode,
-                req.band,
-            );
 
-            let auto_res = crate::autotile::synthesize_autotile_with_options(
-                &path_tile,
-                Some(&base_ground),
-                layout,
-                edge_mode,
-                "transparent",
-            )?;
-            for slot in &auto_res.mask_map {
-                let sub = image::imageops::crop_imm(
-                    &auto_res.sheet,
-                    slot.col * size,
-                    slot.row * size,
-                    size,
-                    size,
-                )
-                .to_image();
-                packed_tiles.push((
-                    format!("path_mask_{}", slot.mask),
-                    "autotile_transition".into(),
-                    Some(slot.mask),
-                    sub,
-                ));
-            }
-
-            let mut prop_tiles = Vec::new();
-            if prop_count > 0 {
+            let props_raw = if prop_count > 0 {
                 stage_idx += 1;
                 check_cancel()?;
                 self.comfy
@@ -1575,172 +1481,88 @@ impl StudioService {
                     &s.prompt_prefix,
                     &s.prompt_suffix,
                 );
-                let props_raw = gen_one(sp, base_seed.wrapping_add(200)).await?;
-                let keyed = pipeline::chroma_key(&props_raw, None, s.key_tolerance, 1, "smart");
-                let mut sliced = pipeline::frames_from_sheet(&keyed, prop_count as usize);
-                if sliced.is_empty() {
-                    let cell_w = (keyed.width() / prop_count).max(1);
-                    for pi in 0..prop_count {
-                        sliced.push(
-                            image::imageops::crop_imm(&keyed, pi * cell_w, 0, cell_w, keyed.height())
-                                .to_image(),
-                        );
-                    }
-                }
-                if fixed_pal.is_none() {
-                    let (_, pr_meta) = pipeline::pixelate(
-                        &keyed,
-                        size,
-                        Some(size),
-                        6,
-                        None,
-                        false,
-                        false,
-                        use_cs,
-                        Some("none"),
-                        1.0,
-                        Some("none"),
-                        &s.outline_color,
-                        false,
-                        "box",
-                        1,
-                        "none",
-                    );
-                    for hex in pr_meta.palette.into_iter().take(4) {
-                        if !biome_pal.contains(&hex) {
-                            biome_pal.push(hex);
-                        }
-                    }
-                }
-                for (pi, slice) in sliced.into_iter().take(prop_count as usize).enumerate() {
-                    let (ptile, _) = pipeline::pixelate(
-                        &slice,
-                        size,
-                        Some(size),
-                        biome_pal.len().max(2),
-                        Some(&biome_pal),
-                        false,
-                        false,
-                        use_cs,
-                        Some("none"),
-                        1.0,
-                        Some("none"),
-                        &s.outline_color,
-                        false,
-                        "box",
-                        1,
-                        "none",
-                    );
-                    prop_tiles.push(ptile.clone());
-                    packed_tiles.push((
-                        format!("prop_{}", pi + 1),
-                        "scatter_prop".into(),
-                        None,
-                        ptile,
-                    ));
-                }
-            }
+                Some(gen_one(sp, base_seed.wrapping_add(200)).await?)
+            } else {
+                None
+            };
 
-            let (sheet, entries, cols, rows) =
-                crate::exporters::pack_biome_sheet(&packed_tiles, size, 0, req.power_of_two)?;
-
-            // Build a 9x7 Biome Mini-Map combining ground variants, 9x7 path transitions, and scatter props.
-            let mut preview = auto_res.preview.clone();
-            if !variant_tiles.is_empty() || !prop_tiles.is_empty() {
-                for gy in 0..7u32 {
-                    for gx in 0..9u32 {
-                        let idx = (gy * 9 + gx) as usize;
-                        if !variant_tiles.is_empty()
-                            && auto_res.preview.get_pixel(gx * size + size / 2, gy * size + size / 2)
-                                == base_ground.get_pixel(size / 2, size / 2)
-                            && idx % 4 == 1
-                        {
-                            let vt = &variant_tiles[idx % variant_tiles.len()];
-                            image::imageops::overlay(
-                                &mut preview,
-                                vt,
-                                (gx * size) as i64,
-                                (gy * size) as i64,
-                            );
-                        }
-                        if !prop_tiles.is_empty() && ((gx == 0 && gy == 2) || (gx == 8 && gy == 4) || (gx == 4 && gy == 0)) {
-                            let pt = &prop_tiles[idx % prop_tiles.len()];
-                            image::imageops::overlay(
-                                &mut preview,
-                                pt,
-                                (gx * size) as i64,
-                                (gy * size) as i64,
-                            );
-                        }
-                    }
-                }
-            }
+            let slug = req.prompt.trim();
+            let composed = compose_biome_from_raw(
+                &base_raw,
+                &variant_raws,
+                &path_raw,
+                props_raw.as_ref(),
+                prop_count,
+                size,
+                colors,
+                fixed_pal.as_deref(),
+                mode,
+                req.band,
+                layout,
+                edge_mode,
+                req.power_of_two,
+                req.dither,
+                use_dm,
+                use_cs,
+                slug,
+                s.key_tolerance,
+                &s.outline_color,
+            )?;
 
             let aid = new_id();
-            let slug = req.prompt.trim();
-            let atlas_json = crate::exporters::make_biome_atlas_json(
-                slug,
-                "tileset.png",
-                sheet.dimensions(),
-                size,
-                cols,
-                rows,
-                auto_res.layout,
-                auto_res.edge_style,
-                &biome_pal,
-                &entries,
-            );
-            let tsx = crate::exporters::make_tiled_tsx(
-                slug,
-                "tileset.png",
-                sheet.dimensions(),
-                size,
-                cols,
-                auto_res.layout,
-                &entries,
-            );
-            let tres = crate::exporters::make_godot_tileset_tres(
-                slug,
-                "tileset.png",
-                size,
-                auto_res.layout,
-                &entries,
-            );
-
-            let sheet_bytes = pipeline::encode(&sheet)?;
-            let files = vec![
-                ("sprite.png", sheet_bytes.clone()),
-                ("tileset.png", sheet_bytes),
-                ("preview.png", pipeline::encode(&preview)?),
-                ("biome.json", serde_json::to_vec_pretty(&atlas_json)?),
-                ("biome.tsx", tsx.into_bytes()),
-                ("biome_tileset.tres", tres.into_bytes()),
+            let sheet_bytes = pipeline::encode(&composed.sheet)?;
+            let mut files: Vec<(String, Vec<u8>)> = vec![
+                ("raw_ground.png".into(), pipeline::encode(&base_raw)?),
+                ("raw_path.png".into(), pipeline::encode(&path_raw)?),
+                ("sprite.png".into(), sheet_bytes.clone()),
+                ("tileset.png".into(), sheet_bytes),
+                ("preview.png".into(), pipeline::encode(&composed.preview)?),
+                ("biome.json".into(), serde_json::to_vec_pretty(&composed.atlas_json)?),
+                ("biome.tsx".into(), composed.tsx.into_bytes()),
+                ("biome_tileset.tres".into(), composed.tres.into_bytes()),
             ];
+            let mut raw_var_names = Vec::with_capacity(variant_raws.len());
+            for (vi, vraw) in variant_raws.iter().enumerate() {
+                let rname = format!("raw_var_{vi:02}.png");
+                raw_var_names.push(rname.clone());
+                files.push((rname, pipeline::encode(vraw)?));
+            }
+            if let Some(ref praw) = props_raw {
+                files.push(("raw_props.png".into(), pipeline::encode(praw)?));
+            }
+            let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
 
             self.store(
                 &cfg,
                 &aid,
                 "biome",
                 slug,
-                files,
+                file_refs,
                 json!({
                     "prompt": req.prompt,
                     "path_prompt": path_subj,
                     "size": size,
                     "tile_size": size,
-                    "colors": biome_pal.len(),
-                    "palette": biome_pal,
+                    "colors": composed.biome_pal.len(),
+                    "palette": composed.biome_pal,
                     "palette_name": req.palette.as_deref().unwrap_or("auto"),
                     "era": req.era,
-                    "layout": auto_res.layout,
-                    "edge_style": auto_res.edge_style,
+                    "mode": mode,
+                    "band": req.band,
+                    "dither": req.dither,
+                    "dither_method": use_dm,
+                    "color_space": use_cs,
+                    "layout": composed.layout_str,
+                    "edge_style": composed.edge_style_str,
                     "variants": variants,
-                    "props": prop_tiles.len(),
-                    "cols": cols,
-                    "rows": rows,
-                    "tile_count": entries.len(),
-                    "width": sheet.width(),
-                    "height": sheet.height(),
+                    "props": composed.props_actual,
+                    "raw_variant_files": raw_var_names,
+                    "has_raw_props": props_raw.is_some(),
+                    "cols": composed.cols,
+                    "rows": composed.rows,
+                    "tile_count": composed.tile_count,
+                    "width": composed.sheet.width(),
+                    "height": composed.sheet.height(),
                     "power_of_two": req.power_of_two,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                 }),
@@ -1926,6 +1748,13 @@ impl StudioService {
                 "palette_name": req.palette.as_deref().unwrap_or("auto"),
                 "seed": req.seed, "grid": meta.grid,
                 "width": art.width(), "height": art.height(), "masked": mask_img.is_some(),
+                "outline": req.outline,
+                "outline_mode": req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" }),
+                "outline_color": req.outline_color.as_deref().unwrap_or(&s.outline_color),
+                "dither_method": use_dm, "color_space": use_cs,
+                "key_tolerance": use_tol, "erode_px": s.erode_px,
+                "keep_palette": req.keep_palette, "blend_palette": req.blend_palette,
+                "original_resolution": false,
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
         )
@@ -2036,10 +1865,12 @@ impl StudioService {
 
         let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut palette_locked = false;
+        let mut locked_palette_vec: Option<Vec<String>> = None;
         if fixed_pal.is_none() && req.keep_palette {
             if let Some(ref bytes) = req.ref_image_bytes {
                 if let Ok(ref_im) = pipeline::decode(bytes) {
                     if let Some(pal) = palette_from_ref_image(&ref_im, colors, use_cs) {
+                        locked_palette_vec = Some(pal.clone());
                         fixed_pal = Some(pal);
                         palette_locked = true;
                     }
@@ -2100,10 +1931,12 @@ impl StudioService {
                 "frame_width": fw, "frame_height": fh,
                 "original_resolution": req.original_resolution,
                 "anchor": eff_anchor, "impact": req.impact, "stabilize": req.stabilize,
-                "style": req.style, "view": req.view,
                 "frame_durations": beat_durations,
                 "palette": fixed, "palette_name": req.palette.as_deref().unwrap_or("auto"),
-                "palette_locked": palette_locked,
+                "palette_locked": palette_locked, "locked_palette": locked_palette_vec,
+                "key_tolerance": use_tol, "erode_px": use_erode,
+                "color_space": use_cs, "dither_method": use_dm,
+                "outline": omode != "none", "outline_mode": omode, "outline_color": outline_col,
                 "seed": req.seed, "width": sheet_img.width(), "height": sheet_img.height(),
                 "frame_files": owned_names,
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
@@ -2571,14 +2404,37 @@ impl StudioService {
         let use_erode = req
             .erode_px
             .unwrap_or_else(|| meta.get("erode_px").and_then(|v| v.as_u64()).unwrap_or(1) as u32);
-        let use_cs = meta.get("color_space").and_then(|v| v.as_str()).unwrap_or("oklab");
-        let use_dm = meta.get("dither_method").and_then(|v| v.as_str()).unwrap_or("none");
-        let omode = meta.get("outline_mode").and_then(|v| v.as_str()).unwrap_or("none");
-        let outline_col = meta
-            .get("outline_color")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&cfg.pipeline.outline_color);
-        let pal_name = meta.get("palette_name").and_then(|v| v.as_str());
+        let use_cs = req
+            .color_space
+            .as_deref()
+            .unwrap_or_else(|| meta.get("color_space").and_then(|v| v.as_str()).unwrap_or("oklab"))
+            .to_string();
+        let use_dm = req
+            .dither_method
+            .as_deref()
+            .unwrap_or_else(|| meta.get("dither_method").and_then(|v| v.as_str()).unwrap_or("none"))
+            .to_string();
+        let omode = if let Some(ref om) = req.outline_mode {
+            om.clone()
+        } else if let Some(flag) = req.outline {
+            if flag { "dark".to_string() } else { "none".to_string() }
+        } else {
+            meta.get("outline_mode").and_then(|v| v.as_str()).unwrap_or("none").to_string()
+        };
+        let outline_col = req
+            .outline_color
+            .as_deref()
+            .unwrap_or_else(|| {
+                meta.get("outline_color")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&cfg.pipeline.outline_color)
+            })
+            .to_string();
+        let pal_name = req
+            .palette
+            .as_deref()
+            .unwrap_or_else(|| meta.get("palette_name").and_then(|v| v.as_str()).unwrap_or("auto"))
+            .to_string();
         let keep_palette = req
             .keep_palette
             .unwrap_or_else(|| meta.get("palette_locked").and_then(|v| v.as_bool()).unwrap_or(false));
@@ -2599,7 +2455,7 @@ impl StudioService {
             anyhow::bail!("No valid frame indices selected");
         }
 
-        let mut fixed_pal = get_palette(&data_dir, pal_name);
+        let mut fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
         let mut palette_locked = false;
         if fixed_pal.is_none() && keep_palette && !is_destroy {
             let sp_path = dir.join("start_plate.png");
@@ -2612,7 +2468,7 @@ impl StudioService {
                     } else {
                         pipeline::chroma_key(&sp_img, Some(fk), 32, 0, "flood")
                     };
-                    if let Some(pal) = palette_from_ref_image(&keyed_sp, colors, use_cs) {
+                    if let Some(pal) = palette_from_ref_image(&keyed_sp, colors, &use_cs) {
                         fixed_pal = Some(pal);
                         palette_locked = true;
                     }
@@ -2628,10 +2484,10 @@ impl StudioService {
             size,
             colors,
             fixed_pal,
-            use_cs,
-            use_dm,
-            omode,
-            outline_col,
+            &use_cs,
+            &use_dm,
+            &omode,
+            &outline_col,
             eff_anchor,
             original_resolution,
             stabilize,
@@ -2644,29 +2500,26 @@ impl StudioService {
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
 
-        if let Some(old_files) = meta.get("frame_files").and_then(|v| v.as_array()) {
-            for f in old_files {
-                if let Some(name) = f.as_str() {
-                    let _ = std::fs::remove_file(dir.join(name));
-                }
-            }
-        }
-        std::fs::write(dir.join("sheet.png"), pipeline::encode(&sheet_img)?)?;
-        std::fs::write(dir.join("anim.gif"), gif)?;
+        ensure_v1_snapshot(&dir, &mut meta)?;
+
+        let mut derived: Vec<(String, Vec<u8>)> = vec![
+            ("sheet.png".into(), pipeline::encode(&sheet_img)?),
+            ("anim.gif".into(), gif),
+        ];
         let mut owned_names = Vec::with_capacity(out_frames.len());
         for (i, f) in out_frames.iter().enumerate() {
             let fnm = format!("frame_{i:02}.png");
             owned_names.push(fnm.clone());
-            std::fs::write(dir.join(&fnm), pipeline::encode(f)?)?;
+            derived.push((fnm, pipeline::encode(f)?));
         }
 
-        let next_rev = meta.get("rev").and_then(|v| v.as_u64()).unwrap_or(1) + 1;
         if let Some(obj) = meta.as_object_mut() {
             obj.insert("frames".into(), json!(out_frames.len()));
             obj.insert("fps".into(), json!(fps));
             obj.insert("size".into(), json!(size));
             obj.insert("colors".into(), json!(colors));
             obj.insert("palette".into(), json!(fixed));
+            obj.insert("palette_name".into(), json!(pal_name));
             obj.insert("palette_locked".into(), json!(palette_locked));
             obj.insert("frame_width".into(), json!(fw));
             obj.insert("frame_height".into(), json!(fh));
@@ -2677,13 +2530,972 @@ impl StudioService {
             obj.insert("loop".into(), json!(loop_flag));
             obj.insert("key_tolerance".into(), json!(use_tol));
             obj.insert("erode_px".into(), json!(use_erode));
+            obj.insert("color_space".into(), json!(use_cs));
+            obj.insert("dither_method".into(), json!(use_dm));
+            obj.insert("outline_mode".into(), json!(omode));
+            obj.insert("outline_color".into(), json!(outline_col));
             obj.insert("frame_durations".into(), json!(beat_durations));
             obj.insert("width".into(), json!(sheet_img.width()));
             obj.insert("height".into(), json!(sheet_img.height()));
             obj.insert("frame_files".into(), json!(owned_names));
             obj.insert("selected_indices".into(), json!(selected_indices));
+        }
+        commit_new_version(&dir, &mut meta, derived, req.label.as_deref())?;
+        Ok(to_public(&assets_dir, meta))
+    }
+
+    pub async fn reprocess_asset(&self, aid: &str, req: ReprocessReq) -> Result<Value> {
+        validate_asset_id(aid)?;
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let assets_dir = cfg.assets_dir_path();
+        let dir = assets_dir.join(aid);
+        let meta_path = dir.join("meta.json");
+        let raw_meta = std::fs::read_to_string(&meta_path)
+            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
+        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+        let kind = meta
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let s = &cfg.pipeline;
+
+        if kind == "animation"
+            && meta
+                .get("raw_frame_files")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty())
+        {
+            return self
+                .repack_video_asset(
+                    aid,
+                    RepackVideoReq {
+                        frames: req.frames,
+                        selected_indices: req.selected_indices,
+                        fps: req.fps,
+                        loop_anim: req.loop_anim,
+                        impact: req.impact,
+                        stabilize: req.stabilize,
+                        anchor: req.anchor,
+                        size: req.size,
+                        original_resolution: req.original_resolution,
+                        colors: req.colors,
+                        keep_palette: req.keep_palette,
+                        key_tolerance: req.key_tolerance,
+                        erode_px: req.erode_px,
+                        palette: req.palette,
+                        color_space: req.color_space,
+                        dither_method: req.dither_method,
+                        outline: req.outline,
+                        outline_mode: req.outline_mode,
+                        outline_color: req.outline_color,
+                        label: req.label,
+                    },
+                )
+                .await;
+        }
+
+        let m_str = |k: &str, def: &str| -> String {
+            meta.get(k).and_then(|v| v.as_str()).unwrap_or(def).to_string()
+        };
+        let m_u32 = |k: &str, def: u32| -> u32 {
+            meta.get(k).and_then(|v| v.as_u64()).map(|n| n as u32).unwrap_or(def)
+        };
+        let m_bool = |k: &str, def: bool| -> bool {
+            meta.get(k).and_then(|v| v.as_bool()).unwrap_or(def)
+        };
+        let m_f32 = |k: &str, def: f32| -> f32 {
+            meta.get(k).and_then(|v| v.as_f64()).map(|n| n as f32).unwrap_or(def)
+        };
+
+        let mut derived: Vec<(String, Vec<u8>)> = Vec::new();
+        match kind.as_str() {
+            "sprite" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let raw = pipeline::decode(&raw_bytes)?;
+                let prev_w = m_u32("size", 64);
+                let prev_h = m_u32("height", prev_w);
+                let w = req.size.unwrap_or(prev_w).clamp(8, 1024);
+                let h = req
+                    .height
+                    .unwrap_or_else(|| {
+                        if req.size.is_some() && prev_w == prev_h {
+                            w
+                        } else if req.size.is_some() {
+                            ((prev_h as f32 * (w as f32 / prev_w.max(1) as f32)).round() as u32).max(1)
+                        } else {
+                            prev_h
+                        }
+                    })
+                    .clamp(8, 1024);
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 24) as usize).clamp(2, 64);
+                let original_resolution = req
+                    .original_resolution
+                    .unwrap_or_else(|| m_bool("original_resolution", false));
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| m_str("dither_method", "none"));
+                let dither_flag = req.dither.unwrap_or_else(|| use_dm != "none");
+                let dither_strength = req.dither_strength.unwrap_or_else(|| m_f32("dither_strength", 1.0));
+                let omode = if let Some(ref om) = req.outline_mode {
+                    om.clone()
+                } else if let Some(flag) = req.outline {
+                    if flag { s.outline_mode.clone() } else { "none".to_string() }
+                } else {
+                    m_str("outline_mode", "none")
+                };
+                let use_oc = req.outline_color.clone().unwrap_or_else(|| m_str("outline_color", &s.outline_color));
+                let outline_corners = req.outline_corners.unwrap_or_else(|| m_bool("outline_corners", false));
+                let snap_mode = req.snap_mode.clone().unwrap_or_else(|| m_str("snap_mode", "auto"));
+                let anchor = req.anchor.clone().unwrap_or_else(|| m_str("anchor", "bottom_center"));
+                let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
+                let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
+                let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
+                let maj = req.majority_passes.unwrap_or_else(|| m_u32("majority_passes", 1));
+                let desp = req.despeckle_strength.unwrap_or_else(|| m_u32("despeckle_strength", 1));
+                let sym = req.symmetry.clone().unwrap_or_else(|| m_str("symmetry", "none"));
+                let style = m_str("style", "character");
+                let backdrop = m_str("backdrop", "transparent");
+
+                let fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
+                let (art, meta_palette, meta_grid) = postprocess_sprite_raw(
+                    &raw,
+                    &style,
+                    &backdrop,
+                    w,
+                    h,
+                    colors,
+                    fixed_pal.as_deref(),
+                    dither_flag,
+                    &use_dm,
+                    dither_strength,
+                    &omode,
+                    &use_oc,
+                    outline_corners,
+                    &snap_mode,
+                    &use_cs,
+                    &key_mode,
+                    use_tol,
+                    use_erode,
+                    maj,
+                    desp,
+                    &sym,
+                    &anchor,
+                    original_resolution,
+                );
+                let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
+                derived.push(("sprite.png".into(), pipeline::encode(&art)?));
+                derived.push(("preview.png".into(), pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?));
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("size".into(), json!(w));
+                    obj.insert("width".into(), json!(art.width()));
+                    obj.insert("height".into(), json!(art.height()));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("palette".into(), json!(meta_palette));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("grid".into(), meta_grid);
+                    obj.insert("outline".into(), json!(omode != "none"));
+                    obj.insert("outline_mode".into(), json!(omode));
+                    obj.insert("outline_color".into(), json!(use_oc));
+                    obj.insert("outline_corners".into(), json!(outline_corners));
+                    obj.insert("dither".into(), json!(dither_flag));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("dither_strength".into(), json!(dither_strength));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("snap_mode".into(), json!(snap_mode));
+                    obj.insert("anchor".into(), json!(anchor));
+                    obj.insert("key_mode".into(), json!(key_mode));
+                    obj.insert("key_tolerance".into(), json!(use_tol));
+                    obj.insert("erode_px".into(), json!(use_erode));
+                    obj.insert("majority_passes".into(), json!(maj));
+                    obj.insert("despeckle_strength".into(), json!(desp));
+                    obj.insert("symmetry".into(), json!(sym));
+                    obj.insert("original_resolution".into(), json!(original_resolution));
+                }
+            }
+            "tile" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let raw = pipeline::decode(&raw_bytes)?;
+                let size = req.size.unwrap_or_else(|| m_u32("size", 32)).clamp(8, 512);
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 16) as usize).clamp(2, 64);
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let mode_in = req.mode.clone().unwrap_or_else(|| m_str("mode", "mirror"));
+                let mode = if matches!(mode_in.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+                    mode_in
+                } else {
+                    "mirror".into()
+                };
+                let band = req.band.unwrap_or_else(|| m_f32("band", 0.22));
+                let preview_layout = req.preview_layout.clone().unwrap_or_else(|| m_str("preview_layout", "grid"));
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let dither_flag = req.dither.unwrap_or_else(|| m_bool("dither", false));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| {
+                    if dither_flag { "bayer4".into() } else { m_str("dither_method", "none") }
+                });
+                let fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
+                let (tile, tmeta, raw_seam) = pipeline::pixelate_seamless_tile(
+                    &raw,
+                    size,
+                    colors,
+                    fixed_pal.as_deref(),
+                    dither_flag,
+                    &use_cs,
+                    Some(&use_dm),
+                    &mode,
+                    band,
+                );
+                let seam = pipeline::seam_score(&tile);
+                let prev_scale = (512 / (size * 3).max(1)).clamp(1, 4);
+                derived.push(("tile.png".into(), pipeline::encode(&tile)?));
+                derived.push(("preview.png".into(), pipeline::encode(&pipeline::tile_preview(&tile, 3, prev_scale, &preview_layout))?));
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("size".into(), json!(size));
+                    obj.insert("width".into(), json!(tile.width()));
+                    obj.insert("height".into(), json!(tile.height()));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("palette".into(), json!(tmeta.palette));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("mode".into(), json!(mode));
+                    obj.insert("band".into(), json!(band));
+                    obj.insert("preview_layout".into(), json!(preview_layout));
+                    obj.insert("dither".into(), json!(dither_flag));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("seam".into(), json!(seam));
+                    obj.insert("seam_raw".into(), json!(raw_seam));
+                }
+            }
+            "autotile" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let raw = pipeline::decode(&raw_bytes)?;
+                let size = req.size.unwrap_or_else(|| m_u32("size", 32)).clamp(8, 128);
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 16) as usize).clamp(2, 64);
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let mode_in = req.mode.clone().unwrap_or_else(|| m_str("mode", "mirror"));
+                let mode = if matches!(mode_in.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+                    mode_in
+                } else {
+                    "mirror".into()
+                };
+                let band = req.band.unwrap_or_else(|| m_f32("band", 0.25));
+                let layout_str = req.layout.clone().unwrap_or_else(|| m_str("layout", "16"));
+                let edge_str = req.edge_style.clone().unwrap_or_else(|| m_str("edge_style", "flat_blend"));
+                let bg = req.bg.clone().unwrap_or_else(|| m_str("bg", "transparent"));
+                let layout = crate::autotile::AutotileLayout::parse(&layout_str)?;
+                let edge_mode = crate::autotile::TerrainEdgeMode::parse(&edge_str)?;
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let dither_flag = req.dither.unwrap_or_else(|| m_bool("dither", false));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| {
+                    if dither_flag { "bayer4".into() } else { m_str("dither_method", "none") }
+                });
+                let fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
+                let (base_tile, tmeta, _) = pipeline::pixelate_seamless_tile(
+                    &raw,
+                    size,
+                    colors,
+                    fixed_pal.as_deref(),
+                    dither_flag,
+                    &use_cs,
+                    Some(&use_dm),
+                    &mode,
+                    band,
+                );
+                let res = crate::autotile::synthesize_autotile_with_options(
+                    &base_tile,
+                    None,
+                    layout,
+                    edge_mode,
+                    &bg,
+                )?;
+                let sheet_bytes = pipeline::encode(&res.sheet)?;
+                let autotile_json = serde_json::to_vec_pretty(&json!({
+                    "layout": res.layout,
+                    "edge_style": res.edge_style,
+                    "tile_size": res.tile_size,
+                    "cols": res.cols,
+                    "rows": res.rows,
+                    "tile_count": res.tile_count,
+                    "bg": bg,
+                    "mask_map": res.mask_map,
+                }))?;
+                derived.push(("sprite.png".into(), sheet_bytes.clone()));
+                derived.push(("tileset.png".into(), sheet_bytes));
+                derived.push(("preview.png".into(), pipeline::encode(&res.preview)?));
+                derived.push(("autotile.json".into(), autotile_json));
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("size".into(), json!(size));
+                    obj.insert("tile_size".into(), json!(res.tile_size));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("palette".into(), json!(tmeta.palette));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("layout".into(), json!(res.layout));
+                    obj.insert("edge_style".into(), json!(res.edge_style));
+                    obj.insert("bg".into(), json!(bg));
+                    obj.insert("cols".into(), json!(res.cols));
+                    obj.insert("rows".into(), json!(res.rows));
+                    obj.insert("tile_count".into(), json!(res.tile_count));
+                    obj.insert("width".into(), json!(res.sheet.width()));
+                    obj.insert("height".into(), json!(res.sheet.height()));
+                    obj.insert("mode".into(), json!(mode));
+                    obj.insert("band".into(), json!(band));
+                    obj.insert("dither".into(), json!(dither_flag));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("color_space".into(), json!(use_cs));
+                }
+            }
+            "biome" => {
+                let g_bytes = std::fs::read(dir.join("raw_ground.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw_ground.png to reprocess"))?;
+                let p_bytes = std::fs::read(dir.join("raw_path.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw_path.png to reprocess"))?;
+                let base_raw = pipeline::decode(&g_bytes)?;
+                let path_raw = pipeline::decode(&p_bytes)?;
+                let var_names: Vec<String> = meta
+                    .get("raw_variant_files")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let mut variant_raws = Vec::with_capacity(var_names.len());
+                for vf in &var_names {
+                    if let Ok(vb) = std::fs::read(dir.join(vf)) {
+                        variant_raws.push(pipeline::decode(&vb)?);
+                    }
+                }
+                let props_raw = if dir.join("raw_props.png").is_file() {
+                    Some(pipeline::decode(&std::fs::read(dir.join("raw_props.png"))?)?)
+                } else {
+                    None
+                };
+
+                let size = req.size.unwrap_or_else(|| m_u32("size", 32)).clamp(16, 128);
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 16) as usize).clamp(4, 64);
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let mode_in = req.mode.clone().unwrap_or_else(|| m_str("mode", "offset_blend"));
+                let mode = if matches!(mode_in.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+                    mode_in
+                } else {
+                    "offset_blend".into()
+                };
+                let band = req.band.unwrap_or_else(|| m_f32("band", 0.25));
+                let layout_str = req.layout.clone().unwrap_or_else(|| m_str("layout", "16"));
+                let edge_str = req.edge_style.clone().unwrap_or_else(|| m_str("edge_style", "flat_blend"));
+                let layout = crate::autotile::AutotileLayout::parse(&layout_str)?;
+                let edge_mode = crate::autotile::TerrainEdgeMode::parse(&edge_str)?;
+                let pot = req.power_of_two.unwrap_or_else(|| m_bool("power_of_two", false));
+                let prop_limit = req.props.unwrap_or_else(|| m_u32("props", 3)).min(6);
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let dither_flag = req.dither.unwrap_or_else(|| m_bool("dither", false));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| {
+                    if dither_flag { "bayer4".into() } else { m_str("dither_method", "none") }
+                });
+                let fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
+                let slug = m_str("title", "biome");
+
+                let composed = compose_biome_from_raw(
+                    &base_raw,
+                    &variant_raws,
+                    &path_raw,
+                    props_raw.as_ref(),
+                    prop_limit,
+                    size,
+                    colors,
+                    fixed_pal.as_deref(),
+                    &mode,
+                    band,
+                    layout,
+                    edge_mode,
+                    pot,
+                    dither_flag,
+                    &use_dm,
+                    &use_cs,
+                    &slug,
+                    s.key_tolerance,
+                    &s.outline_color,
+                )?;
+                let sheet_bytes = pipeline::encode(&composed.sheet)?;
+                derived.push(("sprite.png".into(), sheet_bytes.clone()));
+                derived.push(("tileset.png".into(), sheet_bytes));
+                derived.push(("preview.png".into(), pipeline::encode(&composed.preview)?));
+                derived.push(("biome.json".into(), serde_json::to_vec_pretty(&composed.atlas_json)?));
+                derived.push(("biome.tsx".into(), composed.tsx.into_bytes()));
+                derived.push(("biome_tileset.tres".into(), composed.tres.into_bytes()));
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("size".into(), json!(size));
+                    obj.insert("tile_size".into(), json!(size));
+                    obj.insert("colors".into(), json!(composed.biome_pal.len()));
+                    obj.insert("palette".into(), json!(composed.biome_pal));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("mode".into(), json!(mode));
+                    obj.insert("band".into(), json!(band));
+                    obj.insert("dither".into(), json!(dither_flag));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("layout".into(), json!(composed.layout_str));
+                    obj.insert("edge_style".into(), json!(composed.edge_style_str));
+                    obj.insert("props".into(), json!(composed.props_actual));
+                    obj.insert("cols".into(), json!(composed.cols));
+                    obj.insert("rows".into(), json!(composed.rows));
+                    obj.insert("tile_count".into(), json!(composed.tile_count));
+                    obj.insert("width".into(), json!(composed.sheet.width()));
+                    obj.insert("height".into(), json!(composed.sheet.height()));
+                    obj.insert("power_of_two".into(), json!(pot));
+                }
+            }
+            "edit" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let raw = pipeline::decode(&raw_bytes)?;
+                let before_img = std::fs::read(dir.join("before.png"))
+                    .ok()
+                    .and_then(|b| pipeline::decode(&b).ok());
+                let mask_img = std::fs::read(dir.join("mask.png"))
+                    .ok()
+                    .and_then(|b| pipeline::decode(&b).ok());
+
+                let prev_w = m_u32("size", 64);
+                let prev_h = m_u32("height", prev_w);
+                let w = req.size.unwrap_or(prev_w).clamp(8, 1024);
+                let h = if let Some(ref b) = before_img {
+                    ((b.height() as f32 * (w as f32 / b.width().max(1) as f32)).round() as u32).max(1)
+                } else {
+                    req.height.unwrap_or_else(|| {
+                        ((prev_h as f32 * (w as f32 / prev_w.max(1) as f32)).round() as u32).max(1)
+                    })
+                };
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 24) as usize).clamp(2, 64);
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| m_str("dither_method", "none"));
+                let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
+                let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
+                let omode = if let Some(ref om) = req.outline_mode {
+                    om.clone()
+                } else if let Some(flag) = req.outline {
+                    if flag { "dark".into() } else { "none".into() }
+                } else {
+                    m_str("outline_mode", if m_bool("outline", false) { "dark" } else { "none" })
+                };
+                let outline_flag = omode != "none";
+                let use_oc = req.outline_color.clone().unwrap_or_else(|| m_str("outline_color", &s.outline_color));
+                let keep_pal = req.keep_palette.unwrap_or_else(|| m_bool("keep_palette", true));
+                let blend_pal = req.blend_palette.unwrap_or_else(|| m_bool("blend_palette", false));
+
+                let mut fixed = get_palette(&data_dir, Some(pal_name.as_str()));
+                let mut blend_src_pal: Option<Vec<String>> = None;
+                if fixed.is_none() && keep_pal {
+                    if let Some(ref src) = before_img {
+                        let px = pipeline::opaque_pixels(src);
+                        if !px.is_empty() {
+                            if blend_pal {
+                                let k = (colors / 2).max(2).min(px.len());
+                                let pal = pipeline::kmeans_palette(&px, k, 18, 7, &use_cs);
+                                blend_src_pal = Some(pal.into_iter().map(pipeline::rgb_to_hex).collect());
+                            } else {
+                                let pal = pipeline::kmeans_palette(&px, colors.min(px.len()).max(2), 18, 7, &use_cs);
+                                fixed = Some(pal.into_iter().map(pipeline::rgb_to_hex).collect());
+                            }
+                        }
+                    }
+                }
+                let work = pipeline::trim(&pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart"), 0);
+                if let Some(src_pal) = blend_src_pal {
+                    let new_px = pipeline::opaque_pixels(&work);
+                    let mut merged = src_pal;
+                    if !new_px.is_empty() {
+                        let rem = (colors - merged.len()).max(2).min(new_px.len());
+                        let extra = pipeline::kmeans_palette(&new_px, rem, 14, 7, &use_cs);
+                        for rgb in extra {
+                            let hx = pipeline::rgb_to_hex(rgb);
+                            if !merged.contains(&hx) && merged.len() < colors {
+                                merged.push(hx);
+                            }
+                        }
+                    }
+                    fixed = Some(merged);
+                }
+                let (mut art, tmeta) = pipeline::to_pixel_art(
+                    &work,
+                    Some(w),
+                    None,
+                    colors,
+                    fixed.as_deref(),
+                    false,
+                    outline_flag,
+                    "auto",
+                    &use_cs,
+                    Some(&use_dm),
+                    1.0,
+                    Some(&omode),
+                    &use_oc,
+                    false,
+                    1,
+                    1,
+                    "none",
+                );
+                art = pipeline::fit_canvas(&art, w, h, "bottom_center");
+                if mask_img.is_some() {
+                    if let Some(ref src) = before_img {
+                        art = pipeline::apply_mask(&pipeline::fit_canvas(src, w, h, "bottom_center"), &art, mask_img.as_ref());
+                    }
+                }
+                let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
+                derived.push(("sprite.png".into(), pipeline::encode(&art)?));
+                derived.push(("preview.png".into(), pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?));
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("size".into(), json!(w));
+                    obj.insert("width".into(), json!(art.width()));
+                    obj.insert("height".into(), json!(art.height()));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("palette".into(), json!(tmeta.palette));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("grid".into(), json!(tmeta.grid));
+                    obj.insert("outline".into(), json!(outline_flag));
+                    obj.insert("outline_mode".into(), json!(omode));
+                    obj.insert("outline_color".into(), json!(use_oc));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("key_tolerance".into(), json!(use_tol));
+                    obj.insert("erode_px".into(), json!(use_erode));
+                    obj.insert("keep_palette".into(), json!(keep_pal));
+                    obj.insert("blend_palette".into(), json!(blend_pal));
+                }
+            }
+            "animation" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let raw = pipeline::decode(&raw_bytes)?;
+                let frames = req.frames.unwrap_or_else(|| m_u32("frames", 6)).clamp(2, 12);
+                let fps = req.fps.unwrap_or_else(|| m_u32("fps", 10)).clamp(4, 30);
+                let size = req.size.unwrap_or_else(|| m_u32("size", 64)).clamp(8, 512);
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 24) as usize).clamp(2, 64);
+                let original_resolution = req
+                    .original_resolution
+                    .unwrap_or_else(|| m_bool("original_resolution", false));
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| m_str("dither_method", "none"));
+                let omode = if let Some(ref om) = req.outline_mode {
+                    om.clone()
+                } else if let Some(flag) = req.outline {
+                    if flag { "dark".into() } else { "none".into() }
+                } else {
+                    m_str("outline_mode", if m_bool("outline", false) { "dark" } else { "none" })
+                };
+                let outline_col = req.outline_color.clone().unwrap_or_else(|| m_str("outline_color", &s.outline_color));
+                let motion = m_str("motion", "walk");
+                let style = m_str("style", "character");
+                let raw_anchor = req.anchor.clone().unwrap_or_else(|| m_str("anchor", "auto"));
+                let eff_anchor = prompt::resolve_anim_anchor(&raw_anchor, &style, &motion);
+                let stabilize = req.stabilize.unwrap_or_else(|| m_bool("stabilize", true));
+                let impact = req.impact.unwrap_or_else(|| m_bool("impact", true));
+                let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance.max(48)));
+                let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
+                let keep_pal = req.keep_palette.unwrap_or_else(|| m_bool("palette_locked", false));
+
+                let bg_key = pipeline::dominant_border_color(&raw);
+                let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
+                let no_floor = pipeline::strip_floor_line(&keyed);
+                let work = pipeline::defringe_matte(&no_floor, bg_key, 0.85);
+                let mut pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames as usize);
+                let cleaned_pos: Vec<(RgbaImage, u32)> = pieces_pos
+                    .iter()
+                    .map(|(x, elev)| {
+                        let k = pipeline::keep_main(x, 0.12);
+                        let d = pipeline::drop_islands(&k, 0.004);
+                        let df = pipeline::defringe_matte(&d, bg_key, 0.85);
+                        (pipeline::trim(&df, 0), *elev)
+                    })
+                    .filter(|(x, _)| x.width() > 2 && x.height() > 2)
+                    .collect();
+                if cleaned_pos.len() >= 2 {
+                    pieces_pos = cleaned_pos;
+                }
+                let m_low = motion.to_ascii_lowercase();
+                let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
+                let is_death = m_low.contains("death");
+                let norm_h = stabilize && !is_jump && !is_death;
+                let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, is_jump, 2);
+
+                let mut fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
+                let mut palette_locked = false;
+                if fixed_pal.is_none() && keep_pal {
+                    if let Some(lp) = meta.get("locked_palette").and_then(|v| v.as_array()) {
+                        let cols: Vec<String> = lp.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+                        if !cols.is_empty() {
+                            fixed_pal = Some(cols);
+                            palette_locked = true;
+                        }
+                    }
+                }
+                let (out_frames, fixed) = finalize_anim_frames(
+                    pieces,
+                    size,
+                    colors,
+                    fixed_pal,
+                    &use_cs,
+                    &use_dm,
+                    &omode,
+                    &outline_col,
+                    bg_key,
+                    eff_anchor,
+                    original_resolution,
+                    false,
+                );
+                let beat_durations = prompt::compute_beat_durations(&motion, out_frames.len(), fps, impact);
+                let sheet_img = pipeline::strip(&out_frames, 0);
+                let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
+                let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
+                let gif_scale = (128 / fw.max(fh).max(1)).max(1);
+                let gif = pipeline::make_gif_with_durations(&out_frames, fps, Some(&beat_durations), gif_scale)?;
+
+                derived.push(("sheet.png".into(), pipeline::encode(&sheet_img)?));
+                derived.push(("anim.gif".into(), gif));
+                let mut owned_names = Vec::with_capacity(out_frames.len());
+                for (i, f) in out_frames.iter().enumerate() {
+                    let fnm = format!("frame_{i:02}.png");
+                    owned_names.push(fnm.clone());
+                    derived.push((fnm, pipeline::encode(f)?));
+                }
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("frames".into(), json!(out_frames.len()));
+                    obj.insert("fps".into(), json!(fps));
+                    obj.insert("size".into(), json!(size));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("frame_width".into(), json!(fw));
+                    obj.insert("frame_height".into(), json!(fh));
+                    obj.insert("original_resolution".into(), json!(original_resolution));
+                    obj.insert("anchor".into(), json!(eff_anchor));
+                    obj.insert("impact".into(), json!(impact));
+                    obj.insert("stabilize".into(), json!(stabilize));
+                    obj.insert("frame_durations".into(), json!(beat_durations));
+                    obj.insert("palette".into(), json!(fixed));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("palette_locked".into(), json!(palette_locked));
+                    obj.insert("key_tolerance".into(), json!(use_tol));
+                    obj.insert("erode_px".into(), json!(use_erode));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("outline".into(), json!(omode != "none"));
+                    obj.insert("outline_mode".into(), json!(omode));
+                    obj.insert("outline_color".into(), json!(outline_col));
+                    obj.insert("width".into(), json!(sheet_img.width()));
+                    obj.insert("height".into(), json!(sheet_img.height()));
+                    obj.insert("frame_files".into(), json!(owned_names));
+                }
+            }
+            "turnaround" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let raw = pipeline::decode(&raw_bytes)?;
+                let dirs = m_u32("directions", 4).max(2);
+                let size = req.size.unwrap_or_else(|| m_u32("size", 64)).clamp(8, 512);
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 24) as usize).clamp(2, 64);
+                let original_resolution = req
+                    .original_resolution
+                    .unwrap_or_else(|| m_bool("original_resolution", false));
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| m_str("dither_method", "none"));
+                let omode = if let Some(ref om) = req.outline_mode {
+                    om.clone()
+                } else if let Some(flag) = req.outline {
+                    if flag { "dark".into() } else { "none".into() }
+                } else {
+                    m_str("outline_mode", if m_bool("outline", false) { "dark" } else { "none" })
+                };
+                let outline_col = req.outline_color.clone().unwrap_or_else(|| m_str("outline_color", &s.outline_color));
+                let style = m_str("style", "character");
+                let raw_anchor = req.anchor.clone().unwrap_or_else(|| m_str("anchor", "bottom_center"));
+                let eff_anchor = prompt::resolve_anim_anchor(&raw_anchor, &style, "");
+                let stabilize = req.stabilize.unwrap_or_else(|| m_bool("stabilize", true));
+                let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance.max(48)));
+                let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
+                let keep_pal = req.keep_palette.unwrap_or_else(|| m_bool("keep_palette", true));
+
+                let mut fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
+                if fixed_pal.is_none() && keep_pal {
+                    if let Some(lp) = meta.get("locked_palette").and_then(|v| v.as_array()) {
+                        let cols: Vec<String> = lp.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect();
+                        if !cols.is_empty() {
+                            fixed_pal = Some(cols);
+                        }
+                    }
+                }
+                let bg_key = pipeline::dominant_border_color(&raw);
+                let work = pipeline::defringe_matte(
+                    &pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart"),
+                    bg_key,
+                    0.85,
+                );
+                let mut pieces = pipeline::frames_from_sheet(&work, dirs as usize);
+                let cleaned: Vec<RgbaImage> = pieces
+                    .iter()
+                    .map(|x| {
+                        let k = pipeline::keep_main(x, 0.12);
+                        let d = pipeline::drop_islands(&k, 0.004);
+                        let df = pipeline::defringe_matte(&d, bg_key, 0.85);
+                        pipeline::trim(&df, 0)
+                    })
+                    .filter(|x| x.width() > 2 && x.height() > 2)
+                    .collect();
+                if cleaned.len() >= 2 {
+                    pieces = cleaned;
+                }
+                pieces = pipeline::stabilize_frames(&pieces, stabilize, eff_anchor, 2);
+
+                let (out_frames, fixed) = finalize_anim_frames(
+                    pieces,
+                    size,
+                    colors,
+                    fixed_pal,
+                    &use_cs,
+                    &use_dm,
+                    &omode,
+                    &outline_col,
+                    bg_key,
+                    eff_anchor,
+                    original_resolution,
+                    false,
+                );
+                let fps = req.fps.unwrap_or_else(|| m_u32("fps", 4)).clamp(1, 30);
+                let sheet_img = pipeline::strip(&out_frames, 0);
+                let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
+                let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
+                let gif_scale = (128 / fw.max(fh).max(1)).max(1);
+                let gif = pipeline::make_gif(&out_frames, fps, gif_scale)?;
+
+                derived.push(("sheet.png".into(), pipeline::encode(&sheet_img)?));
+                derived.push(("anim.gif".into(), gif));
+                let mut owned_names = Vec::with_capacity(out_frames.len());
+                for (i, f) in out_frames.iter().enumerate() {
+                    let fnm = format!("frame_{i:02}.png");
+                    owned_names.push(fnm.clone());
+                    derived.push((fnm, pipeline::encode(f)?));
+                }
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("frames".into(), json!(out_frames.len()));
+                    obj.insert("fps".into(), json!(fps));
+                    obj.insert("size".into(), json!(size));
+                    obj.insert("frame_width".into(), json!(fw));
+                    obj.insert("frame_height".into(), json!(fh));
+                    obj.insert("original_resolution".into(), json!(original_resolution));
+                    obj.insert("anchor".into(), json!(eff_anchor));
+                    obj.insert("stabilize".into(), json!(stabilize));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("palette".into(), json!(fixed));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("keep_palette".into(), json!(keep_pal));
+                    obj.insert("key_tolerance".into(), json!(use_tol));
+                    obj.insert("erode_px".into(), json!(use_erode));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("outline".into(), json!(omode != "none"));
+                    obj.insert("outline_mode".into(), json!(omode));
+                    obj.insert("outline_color".into(), json!(outline_col));
+                    obj.insert("width".into(), json!(sheet_img.width()));
+                    obj.insert("height".into(), json!(sheet_img.height()));
+                    obj.insert("frame_files".into(), json!(owned_names));
+                }
+            }
+            "pixelate" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let mut img = pipeline::decode(&raw_bytes)?;
+                let remove_bg = req.remove_bg.unwrap_or_else(|| m_bool("remove_bg", false));
+                let bg = req.background.clone().or_else(|| {
+                    meta.get("background").and_then(|v| v.as_str()).map(|s| s.to_string())
+                });
+                let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
+                let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
+                let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
+                if remove_bg {
+                    let key = bg.as_deref().map(pipeline::hex_to_rgb);
+                    img = pipeline::chroma_key(&img, key, use_tol, use_erode, &key_mode);
+                    img = pipeline::trim(&img, 0);
+                }
+                let width = req.size.unwrap_or_else(|| m_u32("size", m_u32("width", 64))).clamp(8, 1024);
+                let height = req.height.map(|v| v.clamp(8, 1024));
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 24) as usize).clamp(2, 64);
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| m_str("dither_method", "none"));
+                let dither_flag = req.dither.unwrap_or_else(|| use_dm != "none");
+                let dither_strength = req.dither_strength.unwrap_or_else(|| m_f32("dither_strength", 1.0));
+                let omode = if let Some(ref om) = req.outline_mode {
+                    om.clone()
+                } else if let Some(flag) = req.outline {
+                    if flag { "dark".into() } else { "none".into() }
+                } else {
+                    m_str("outline_mode", if m_bool("outline", false) { "dark" } else { "none" })
+                };
+                let outline_flag = omode != "none";
+                let use_oc = req.outline_color.clone().unwrap_or_else(|| m_str("outline_color", &s.outline_color));
+                let outline_corners = req.outline_corners.unwrap_or_else(|| m_bool("outline_corners", false));
+                let snap_mode = req.snap_mode.clone().unwrap_or_else(|| m_str("snap_mode", "box"));
+                let desp = req.despeckle_strength.unwrap_or_else(|| m_u32("despeckle_strength", 1));
+                let sym = req.symmetry.clone().unwrap_or_else(|| m_str("symmetry", "none"));
+
+                let fixed = get_palette(&data_dir, Some(pal_name.as_str()));
+                let (art, pmeta) = pipeline::pixelate(
+                    &img,
+                    width,
+                    height,
+                    colors,
+                    fixed.as_deref(),
+                    dither_flag,
+                    outline_flag,
+                    &use_cs,
+                    Some(&use_dm),
+                    dither_strength,
+                    Some(&omode),
+                    &use_oc,
+                    outline_corners,
+                    &snap_mode,
+                    desp,
+                    &sym,
+                );
+                let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
+                derived.push(("sprite.png".into(), pipeline::encode(&art)?));
+                derived.push(("preview.png".into(), pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?));
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("size".into(), json!(width));
+                    obj.insert("width".into(), json!(art.width()));
+                    obj.insert("height".into(), json!(art.height()));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("palette".into(), json!(pmeta.palette));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("dither".into(), json!(dither_flag));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("dither_strength".into(), json!(dither_strength));
+                    obj.insert("outline".into(), json!(outline_flag));
+                    obj.insert("outline_mode".into(), json!(omode));
+                    obj.insert("outline_color".into(), json!(use_oc));
+                    obj.insert("outline_corners".into(), json!(outline_corners));
+                    obj.insert("remove_bg".into(), json!(remove_bg));
+                    obj.insert("background".into(), json!(bg));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("key_tolerance".into(), json!(use_tol));
+                    obj.insert("erode_px".into(), json!(use_erode));
+                    obj.insert("key_mode".into(), json!(key_mode));
+                    obj.insert("snap_mode".into(), json!(snap_mode));
+                    obj.insert("despeckle_strength".into(), json!(desp));
+                    obj.insert("symmetry".into(), json!(sym));
+                }
+            }
+            other => bail!("Asset kind '{other}' does not support raw reprocessing"),
+        }
+
+        commit_new_version(&dir, &mut meta, derived, req.label.as_deref())?;
+        Ok(to_public(&assets_dir, meta))
+    }
+
+    pub async fn activate_asset_version(&self, aid: &str, v: u32) -> Result<Value> {
+        validate_asset_id(aid)?;
+        let cfg = self.config.read().await.clone();
+        let assets_dir = cfg.assets_dir_path();
+        let dir = assets_dir.join(aid);
+        let meta_path = dir.join("meta.json");
+        let raw_meta = std::fs::read_to_string(&meta_path)
+            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
+        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+
+        let params = meta
+            .get("versions")
+            .and_then(|arr| arr.as_array())
+            .and_then(|arr| arr.iter().find(|item| item.get("v").and_then(|x| x.as_u64()) == Some(v as u64)))
+            .and_then(|item| item.get("params").cloned())
+            .ok_or_else(|| anyhow::anyhow!("Version v{v} not found for asset {aid}"))?;
+
+        let vdir = dir.join("versions").join(format!("v{v}"));
+        if !vdir.is_dir() {
+            bail!("Version directory v{v} missing on disk");
+        }
+        clear_derived_files(&dir)?;
+        copy_derived_files(&vdir, &dir)?;
+        apply_version_params(&mut meta, &params);
+        let next_rev = meta.get("rev").and_then(|x| x.as_u64()).unwrap_or(1) + 1;
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("active_version".into(), json!(v));
             obj.insert("rev".into(), json!(next_rev));
         }
+        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+        Ok(to_public(&assets_dir, meta))
+    }
+
+    pub async fn delete_asset_version(&self, aid: &str, v: u32) -> Result<Value> {
+        validate_asset_id(aid)?;
+        let cfg = self.config.read().await.clone();
+        let assets_dir = cfg.assets_dir_path();
+        let dir = assets_dir.join(aid);
+        let meta_path = dir.join("meta.json");
+        let raw_meta = std::fs::read_to_string(&meta_path)
+            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
+        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+
+        let cur_active = meta.get("active_version").and_then(|x| x.as_u64()).unwrap_or(1) as u32;
+        let versions_arr = meta
+            .get("versions")
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if versions_arr.len() <= 1 {
+            bail!("Cannot delete the only remaining version");
+        }
+        let pos = versions_arr
+            .iter()
+            .position(|item| item.get("v").and_then(|x| x.as_u64()) == Some(v as u64))
+            .ok_or_else(|| anyhow::anyhow!("Version v{v} not found"))?;
+
+        let mut remaining = versions_arr;
+        remaining.remove(pos);
+
+        let vdir = dir.join("versions").join(format!("v{v}"));
+        if vdir.is_dir() {
+            let _ = std::fs::remove_dir_all(&vdir);
+        }
+
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("versions".into(), Value::Array(remaining.clone()));
+        }
+
+        if cur_active == v {
+            let fallback_idx = pos.saturating_sub(1).min(remaining.len() - 1);
+            let fallback = &remaining[fallback_idx];
+            let fb_v = fallback.get("v").and_then(|x| x.as_u64()).unwrap_or(1) as u32;
+            let fb_params = fallback.get("params").cloned().unwrap_or_else(|| json!({}));
+            let fb_dir = dir.join("versions").join(format!("v{fb_v}"));
+            if fb_dir.is_dir() {
+                clear_derived_files(&dir)?;
+                copy_derived_files(&fb_dir, &dir)?;
+            }
+            apply_version_params(&mut meta, &fb_params);
+            let next_rev = meta.get("rev").and_then(|x| x.as_u64()).unwrap_or(1) + 1;
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert("active_version".into(), json!(fb_v));
+                obj.insert("rev".into(), json!(next_rev));
+            }
+        }
+
         std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
         Ok(to_public(&assets_dir, meta))
     }
@@ -2738,9 +3550,11 @@ impl StudioService {
             None => None,
         };
         let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        let mut locked_palette_vec: Option<Vec<String>> = None;
         if fixed_pal.is_none() && req.keep_palette {
             if let Some(ref im) = ref_img {
                 fixed_pal = palette_from_ref_image(im, colors, use_cs);
+                locked_palette_vec = fixed_pal.clone();
             }
         }
 
@@ -2933,6 +3747,16 @@ impl StudioService {
                 "palette": fixed,
                 "palette_name": req.palette.as_deref().unwrap_or("auto"),
                 "reference_locked": ref_img.is_some(),
+                "keep_palette": req.keep_palette,
+                "locked_palette": locked_palette_vec,
+                "style": req.style,
+                "key_tolerance": use_tol,
+                "erode_px": use_erode,
+                "color_space": use_cs,
+                "dither_method": use_dm,
+                "outline": omode != "none",
+                "outline_mode": omode,
+                "outline_color": outline_col,
                 "width": sheet_img.width(),
                 "height": sheet_img.height(),
                 "frame_files": owned_names,
@@ -2993,8 +3817,25 @@ impl StudioService {
             "",
             files,
             json!({
-                "width": art.width(), "height": art.height(), "palette": meta.palette,
+                "width": art.width(), "height": art.height(), "size": req.width.clamp(8, 1024),
+                "palette": meta.palette,
                 "palette_name": req.palette.as_deref().unwrap_or("auto"), "colors": req.colors,
+                "dither": req.dither,
+                "dither_method": req.dither_method.as_deref().unwrap_or(if req.dither { "bayer4" } else { "none" }),
+                "dither_strength": req.dither_strength,
+                "outline": req.outline,
+                "outline_mode": req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" }),
+                "outline_color": req.outline_color.as_deref().unwrap_or(&s.outline_color),
+                "outline_corners": req.outline_corners,
+                "remove_bg": req.remove_bg,
+                "background": req.background,
+                "color_space": req.color_space.as_deref().unwrap_or(&s.color_space),
+                "key_tolerance": req.key_tolerance.unwrap_or(s.key_tolerance),
+                "erode_px": req.erode_px.unwrap_or(s.erode_px),
+                "key_mode": req.key_mode,
+                "snap_mode": req.snap_mode,
+                "despeckle_strength": req.despeckle_strength,
+                "symmetry": req.symmetry,
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
         )
@@ -3260,6 +4101,9 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
     let mut files: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for e in entries.flatten() {
+            if !e.path().is_file() {
+                continue;
+            }
             if let Some(n) = e.file_name().to_str() {
                 files.push(n.to_string());
             }
@@ -3273,24 +4117,38 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
+    let raw_frame_files_present = meta
+        .get("raw_frame_files")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty());
+
+    let rev = meta.get("rev").and_then(|v| v.as_u64()).unwrap_or(1);
+    let q = if rev > 1 { format!("?v={rev}") } else { String::new() };
 
     let primary = if has("sprite.png") {
-        format!("/files/{aid}/sprite.png")
+        format!("/files/{aid}/sprite.png{q}")
     } else if has("tile.png") {
-        format!("/files/{aid}/tile.png")
+        format!("/files/{aid}/tile.png{q}")
     } else if has("sheet.png") {
-        format!("/files/{aid}/sheet.png")
+        format!("/files/{aid}/sheet.png{q}")
     } else if let Some(first) = frame_files.first() {
-        format!("/files/{aid}/{first}")
+        format!("/files/{aid}/{first}{q}")
     } else {
         String::new()
+    };
+
+    let kind = meta.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let can_reprocess = match kind.as_str() {
+        "sprite" | "tile" | "autotile" | "edit" | "turnaround" | "pixelate" => has("source.png"),
+        "animation" => has("source.png") || raw_frame_files_present,
+        "biome" => has("raw_ground.png"),
+        _ => false,
     };
 
     if let Some(obj) = meta.as_object_mut() {
         obj.insert("files".into(), json!(files));
         obj.insert("url".into(), json!(primary));
-        let rev = obj.get("rev").and_then(|v| v.as_u64()).unwrap_or(1);
-        let q = if rev > 1 { format!("?v={rev}") } else { String::new() };
+        obj.insert("can_reprocess".into(), json!(can_reprocess));
         let preview = if has("preview.png") {
             format!("/files/{aid}/preview.png{q}")
         } else {
@@ -3307,19 +4165,19 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
             obj.insert("source_url".into(), json!(format!("/files/{aid}/source.png")));
         }
         if has("tileset.png") {
-            obj.insert("tileset_url".into(), json!(format!("/files/{aid}/tileset.png")));
+            obj.insert("tileset_url".into(), json!(format!("/files/{aid}/tileset.png{q}")));
         }
         if has("autotile.json") {
-            obj.insert("autotile_json_url".into(), json!(format!("/files/{aid}/autotile.json")));
+            obj.insert("autotile_json_url".into(), json!(format!("/files/{aid}/autotile.json{q}")));
         }
         if has("biome.json") {
-            obj.insert("biome_json_url".into(), json!(format!("/files/{aid}/biome.json")));
+            obj.insert("biome_json_url".into(), json!(format!("/files/{aid}/biome.json{q}")));
         }
         if has("biome.tsx") {
-            obj.insert("tiled_tsx_url".into(), json!(format!("/files/{aid}/biome.tsx")));
+            obj.insert("tiled_tsx_url".into(), json!(format!("/files/{aid}/biome.tsx{q}")));
         }
         if has("biome_tileset.tres") {
-            obj.insert("godot_tileset_url".into(), json!(format!("/files/{aid}/biome_tileset.tres")));
+            obj.insert("godot_tileset_url".into(), json!(format!("/files/{aid}/biome_tileset.tres{q}")));
         }
         let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}{q}")).collect();
         obj.insert("frame_urls".into(), json!(frame_urls));
@@ -3333,6 +4191,647 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         }
     }
     meta
+}
+
+fn validate_asset_id(aid: &str) -> Result<()> {
+    if aid.is_empty() || aid.contains("..") || aid.contains('/') || aid.contains('\\') {
+        anyhow::bail!("Invalid asset id");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn postprocess_sprite_raw(
+    raw: &RgbaImage,
+    style: &str,
+    backdrop: &str,
+    w: u32,
+    h: u32,
+    colors: usize,
+    fixed_pal: Option<&[String]>,
+    dither: bool,
+    use_dm: &str,
+    dither_strength: f32,
+    omode: &str,
+    use_oc: &str,
+    outline_corners: bool,
+    snap_mode: &str,
+    use_cs: &str,
+    key_mode: &str,
+    use_tol: u32,
+    use_erode: u32,
+    majority_passes: u32,
+    despeckle_strength: u32,
+    symmetry: &str,
+    anchor: &str,
+    original_resolution: bool,
+) -> (RgbaImage, Vec<String>, Value) {
+    let outline_flag = omode != "none";
+    let is_keyed_bg = matches!(
+        backdrop,
+        "transparent" | "chroma_auto" | "chroma_green" | "chroma_magenta"
+    ) && style != "scene"
+        && style != "tile";
+    let is_chroma_bd = backdrop.starts_with("chroma_");
+    let key_sprite = |src_img: &RgbaImage| -> RgbaImage {
+        let bg = pipeline::dominant_border_color(src_img);
+        let bg_sat = bg[0].max(bg[1]).max(bg[2]).saturating_sub(bg[0].min(bg[1]).min(bg[2]));
+        if bg_sat >= 100 || (is_chroma_bd && bg_sat >= 40) {
+            let g = pipeline::chroma_key(src_img, Some(bg), use_tol.max(64), use_erode, "global");
+            pipeline::defringe_matte(&g, bg, 0.95)
+        } else {
+            pipeline::chroma_key(src_img, None, use_tol, use_erode, key_mode)
+        }
+    };
+
+    if original_resolution {
+        let mut art = raw.clone();
+        if is_keyed_bg {
+            art = key_sprite(&art);
+        }
+        let pal = if let Some(fp) = fixed_pal {
+            fp.to_vec()
+        } else {
+            let thumb = imageops::resize(&art, 64, 64, FilterType::Nearest);
+            let px = pipeline::opaque_pixels(&thumb);
+            if px.is_empty() {
+                vec![]
+            } else {
+                let k = colors.min(32).min(px.len()).max(2);
+                pipeline::kmeans_palette(&px, k, 10, 7, use_cs)
+                    .into_iter()
+                    .map(pipeline::rgb_to_hex)
+                    .collect()
+            }
+        };
+        (art, pal, Value::Null)
+    } else {
+        let mut work = raw.clone();
+        if is_keyed_bg {
+            work = key_sprite(&work);
+            work = pipeline::trim(&work, 0);
+        }
+        let (tw, th) = if style != "scene" && style != "tile" {
+            let pad = if omode != "none" && omode != "inline" && w >= 16 && h >= 16 {
+                2u32
+            } else {
+                0u32
+            };
+            let max_w = w.saturating_sub(pad).max(1);
+            let max_h = h.saturating_sub(pad).max(1);
+            let ww = work.width().max(1) as f32;
+            let wh = work.height().max(1) as f32;
+            let scale = (max_w as f32 / ww).min(max_h as f32 / wh);
+            (
+                ((ww * scale).round() as u32).clamp(1, max_w),
+                ((wh * scale).round() as u32).clamp(1, max_h),
+            )
+        } else {
+            (w, h)
+        };
+        let (mut art, meta) = pipeline::to_pixel_art(
+            &work,
+            Some(tw),
+            Some(th),
+            colors,
+            fixed_pal,
+            dither,
+            outline_flag,
+            snap_mode,
+            use_cs,
+            Some(use_dm),
+            dither_strength,
+            Some(omode),
+            use_oc,
+            outline_corners,
+            majority_passes,
+            despeckle_strength,
+            symmetry,
+        );
+        if style != "scene" && style != "tile" {
+            let use_anchor = if matches!(style, "item" | "prop" | "weapon" | "effect" | "ui")
+                && anchor == "bottom_center"
+            {
+                "center"
+            } else {
+                anchor
+            };
+            art = pipeline::fit_canvas(&art, w, h, use_anchor);
+        }
+        (art, meta.palette, json!(meta.grid))
+    }
+}
+
+struct ComposedBiome {
+    sheet: RgbaImage,
+    preview: RgbaImage,
+    biome_pal: Vec<String>,
+    atlas_json: Value,
+    tsx: String,
+    tres: String,
+    cols: u32,
+    rows: u32,
+    tile_count: usize,
+    props_actual: usize,
+    layout_str: String,
+    edge_style_str: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_biome_from_raw(
+    base_raw: &RgbaImage,
+    variant_raws: &[RgbaImage],
+    path_raw: &RgbaImage,
+    props_raw: Option<&RgbaImage>,
+    prop_count: u32,
+    size: u32,
+    colors: usize,
+    fixed_pal: Option<&[String]>,
+    mode: &str,
+    band: f32,
+    layout: crate::autotile::AutotileLayout,
+    edge_mode: crate::autotile::TerrainEdgeMode,
+    power_of_two: bool,
+    dither: bool,
+    use_dm: &str,
+    use_cs: &str,
+    slug: &str,
+    key_tolerance: u32,
+    outline_color: &str,
+) -> Result<ComposedBiome> {
+    let (base_ground, base_meta, _) = pipeline::pixelate_seamless_tile(
+        base_raw,
+        size,
+        colors,
+        fixed_pal,
+        dither,
+        use_cs,
+        Some(use_dm),
+        mode,
+        band,
+    );
+    let ground_pal: Vec<String> = fixed_pal
+        .map(|s| s.to_vec())
+        .unwrap_or_else(|| base_meta.palette.clone());
+
+    let mut packed_tiles: Vec<(String, String, Option<u8>, RgbaImage)> = vec![(
+        "ground_base".into(),
+        "ground_base".into(),
+        None,
+        base_ground.clone(),
+    )];
+
+    let mut variant_tiles = Vec::with_capacity(variant_raws.len());
+    for (vi, vraw) in variant_raws.iter().enumerate() {
+        let (vtile, _, _) = pipeline::pixelate_seamless_tile(
+            vraw,
+            size,
+            ground_pal.len().max(2),
+            Some(&ground_pal),
+            dither,
+            use_cs,
+            Some(use_dm),
+            mode,
+            band,
+        );
+        variant_tiles.push(vtile.clone());
+        packed_tiles.push((
+            format!("ground_var_{}", vi + 1),
+            "ground_variant".into(),
+            None,
+            vtile,
+        ));
+    }
+
+    let mut biome_pal = ground_pal;
+    if fixed_pal.is_none() {
+        let (_, p_meta, _) = pipeline::pixelate_seamless_tile(
+            path_raw,
+            size,
+            6,
+            None,
+            false,
+            use_cs,
+            Some("none"),
+            mode,
+            band,
+        );
+        for hex in p_meta.palette.into_iter().take(4) {
+            if !biome_pal.contains(&hex) {
+                biome_pal.push(hex);
+            }
+        }
+    }
+    let (path_tile, _, _) = pipeline::pixelate_seamless_tile(
+        path_raw,
+        size,
+        biome_pal.len().max(2),
+        Some(&biome_pal),
+        dither,
+        use_cs,
+        Some(use_dm),
+        mode,
+        band,
+    );
+
+    let auto_res = crate::autotile::synthesize_autotile_with_options(
+        &path_tile,
+        Some(&base_ground),
+        layout,
+        edge_mode,
+        "transparent",
+    )?;
+    for slot in &auto_res.mask_map {
+        let sub = imageops::crop_imm(&auto_res.sheet, slot.col * size, slot.row * size, size, size).to_image();
+        packed_tiles.push((
+            format!("path_mask_{}", slot.mask),
+            "autotile_transition".into(),
+            Some(slot.mask),
+            sub,
+        ));
+    }
+
+    let mut prop_tiles = Vec::new();
+    if prop_count > 0 {
+        if let Some(praw) = props_raw {
+            let keyed = pipeline::chroma_key(praw, None, key_tolerance, 1, "smart");
+            let mut sliced = pipeline::frames_from_sheet(&keyed, prop_count as usize);
+            if sliced.is_empty() {
+                let cell_w = (keyed.width() / prop_count).max(1);
+                for pi in 0..prop_count {
+                    sliced.push(imageops::crop_imm(&keyed, pi * cell_w, 0, cell_w, keyed.height()).to_image());
+                }
+            }
+            if fixed_pal.is_none() {
+                let (_, pr_meta) = pipeline::pixelate(
+                    &keyed,
+                    size,
+                    Some(size),
+                    6,
+                    None,
+                    false,
+                    false,
+                    use_cs,
+                    Some("none"),
+                    1.0,
+                    Some("none"),
+                    outline_color,
+                    false,
+                    "box",
+                    1,
+                    "none",
+                );
+                for hex in pr_meta.palette.into_iter().take(4) {
+                    if !biome_pal.contains(&hex) {
+                        biome_pal.push(hex);
+                    }
+                }
+            }
+            for (pi, slice) in sliced.into_iter().take(prop_count as usize).enumerate() {
+                let (ptile, _) = pipeline::pixelate(
+                    &slice,
+                    size,
+                    Some(size),
+                    biome_pal.len().max(2),
+                    Some(&biome_pal),
+                    false,
+                    false,
+                    use_cs,
+                    Some("none"),
+                    1.0,
+                    Some("none"),
+                    outline_color,
+                    false,
+                    "box",
+                    1,
+                    "none",
+                );
+                prop_tiles.push(ptile.clone());
+                packed_tiles.push((
+                    format!("prop_{}", pi + 1),
+                    "scatter_prop".into(),
+                    None,
+                    ptile,
+                ));
+            }
+        }
+    }
+
+    let (sheet, entries, cols, rows) =
+        crate::exporters::pack_biome_sheet(&packed_tiles, size, 0, power_of_two)?;
+
+    let mut preview = auto_res.preview.clone();
+    if !variant_tiles.is_empty() || !prop_tiles.is_empty() {
+        for gy in 0..7u32 {
+            for gx in 0..9u32 {
+                let idx = (gy * 9 + gx) as usize;
+                if !variant_tiles.is_empty()
+                    && auto_res.preview.get_pixel(gx * size + size / 2, gy * size + size / 2)
+                        == base_ground.get_pixel(size / 2, size / 2)
+                    && idx % 4 == 1
+                {
+                    let vt = &variant_tiles[idx % variant_tiles.len()];
+                    imageops::overlay(&mut preview, vt, (gx * size) as i64, (gy * size) as i64);
+                }
+                if !prop_tiles.is_empty() && ((gx == 0 && gy == 2) || (gx == 8 && gy == 4) || (gx == 4 && gy == 0)) {
+                    let pt = &prop_tiles[idx % prop_tiles.len()];
+                    imageops::overlay(&mut preview, pt, (gx * size) as i64, (gy * size) as i64);
+                }
+            }
+        }
+    }
+
+    let atlas_json = crate::exporters::make_biome_atlas_json(
+        slug,
+        "tileset.png",
+        sheet.dimensions(),
+        size,
+        cols,
+        rows,
+        auto_res.layout,
+        auto_res.edge_style,
+        &biome_pal,
+        &entries,
+    );
+    let tsx = crate::exporters::make_tiled_tsx(
+        slug,
+        "tileset.png",
+        sheet.dimensions(),
+        size,
+        cols,
+        auto_res.layout,
+        &entries,
+    );
+    let tres = crate::exporters::make_godot_tileset_tres(
+        slug,
+        "tileset.png",
+        size,
+        auto_res.layout,
+        &entries,
+    );
+
+    Ok(ComposedBiome {
+        sheet,
+        preview,
+        biome_pal,
+        atlas_json,
+        tsx,
+        tres,
+        cols,
+        rows,
+        tile_count: entries.len(),
+        props_actual: prop_tiles.len(),
+        layout_str: auto_res.layout.to_string(),
+        edge_style_str: auto_res.edge_style.to_string(),
+    })
+}
+
+fn is_raw_or_meta_file(name: &str) -> bool {
+    matches!(
+        name,
+        "meta.json" | "source.png" | "before.png" | "mask.png" | "start_plate.png"
+    ) || (name.starts_with("raw_") && name.ends_with(".png"))
+}
+
+const IMMUTABLE_META_KEYS: &[&str] = &[
+    "id",
+    "kind",
+    "title",
+    "created",
+    "provider",
+    "prompt",
+    "motion",
+    "motion_prompt",
+    "path_prompt",
+    "seed",
+    "style",
+    "view",
+    "era",
+    "shading",
+    "lighting",
+    "facing",
+    "extra",
+    "raw_prompt",
+    "instruction",
+    "strength",
+    "masked",
+    "from_canvas",
+    "reference_locked",
+    "locked_palette",
+    "directions",
+    "direction_labels",
+    "model",
+    "raw_frame_files",
+    "raw_frame_count",
+    "video_frames",
+    "raw_variant_files",
+    "has_raw_props",
+    "variants",
+    "backdrop",
+    "versions",
+    "active_version",
+    "next_version",
+    "rev",
+    "warnings",
+    "elapsed",
+    "files",
+    "url",
+    "preview_url",
+    "gif_url",
+    "sheet_url",
+    "source_url",
+    "tileset_url",
+    "autotile_json_url",
+    "biome_json_url",
+    "tiled_tsx_url",
+    "godot_tileset_url",
+    "frame_urls",
+    "raw_frame_urls",
+    "can_reprocess",
+];
+
+fn extract_version_params(meta: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = meta.as_object() {
+        for (k, v) in obj {
+            if !IMMUTABLE_META_KEYS.contains(&k.as_str()) {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+fn apply_version_params(meta: &mut Value, params: &Value) {
+    let Some(obj) = meta.as_object_mut() else {
+        return;
+    };
+    let to_remove: Vec<String> = obj
+        .keys()
+        .filter(|k| !IMMUTABLE_META_KEYS.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    for k in to_remove {
+        obj.remove(&k);
+    }
+    if let Some(pobj) = params.as_object() {
+        for (k, v) in pobj {
+            if !IMMUTABLE_META_KEYS.contains(&k.as_str()) {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+fn make_version_label(kind: &str, meta: &Value) -> String {
+    let orig = meta.get("original_resolution").and_then(|v| v.as_bool()).unwrap_or(false);
+    let size = meta.get("size").and_then(|v| v.as_u64()).unwrap_or(64);
+    let w = meta.get("width").and_then(|v| v.as_u64()).unwrap_or(size);
+    let h = meta.get("height").and_then(|v| v.as_u64()).unwrap_or(size);
+    let colors = meta.get("colors").and_then(|v| v.as_u64()).unwrap_or(24);
+    let dm = meta.get("dither_method").and_then(|v| v.as_str()).unwrap_or("none");
+    let pal = meta.get("palette_name").and_then(|v| v.as_str()).unwrap_or("auto");
+    let om = meta.get("outline_mode").and_then(|v| v.as_str()).unwrap_or("none");
+
+    let mut parts: Vec<String> = match kind {
+        "animation" | "turnaround" => {
+            let frames = meta.get("frames").and_then(|v| v.as_u64()).unwrap_or(4);
+            let fps = meta.get("fps").and_then(|v| v.as_u64()).unwrap_or(10);
+            let sz_txt = if orig { "orig".to_string() } else { format!("{size}px") };
+            vec![format!("{frames}f"), sz_txt, format!("{fps}fps")]
+        }
+        "tile" => {
+            let mode = meta.get("mode").and_then(|v| v.as_str()).unwrap_or("mirror");
+            vec![format!("{size}px"), format!("{colors}c"), mode.to_string()]
+        }
+        "autotile" | "biome" => {
+            let layout = meta.get("layout").and_then(|v| v.as_str()).unwrap_or("16");
+            let edge = meta.get("edge_style").and_then(|v| v.as_str()).unwrap_or("flat_blend");
+            let edge_short = if edge == "raised_ledge" { "ledge" } else { "flat" };
+            vec![format!("{size}px"), format!("{layout}t"), edge_short.to_string()]
+        }
+        _ => {
+            let sz_txt = if orig { "orig".to_string() } else { format!("{w}×{h}") };
+            vec![sz_txt, format!("{colors}c")]
+        }
+    };
+    if pal != "auto" {
+        parts.push(pal.to_string());
+    }
+    if dm != "none" && !dm.is_empty() {
+        parts.push(dm.to_string());
+    }
+    if om != "none" && om != "auto" && !om.is_empty() {
+        parts.push(om.to_string());
+    }
+    parts.join(" · ")
+}
+
+fn copy_derived_files(from_dir: &Path, to_dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(to_dir)?;
+    for entry in std::fs::read_dir(from_dir)?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            if !is_raw_or_meta_file(name) {
+                std::fs::copy(&path, to_dir.join(name))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clear_derived_files(dir: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            if !is_raw_or_meta_file(name) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_v1_snapshot(dir: &Path, meta: &mut Value) -> Result<()> {
+    let has_versions = meta
+        .get("versions")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty());
+    if has_versions {
+        return Ok(());
+    }
+    let v1_dir = dir.join("versions").join("v1");
+    copy_derived_files(dir, &v1_dir)?;
+    let kind = meta.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let label = make_version_label(&kind, meta);
+    let created = meta
+        .get("created")
+        .and_then(|v| v.as_f64())
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as f64 / 1000.0);
+    let params = extract_version_params(meta);
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert(
+            "versions".into(),
+            json!([{ "v": 1, "label": label, "created": created, "params": params }]),
+        );
+        obj.insert("active_version".into(), json!(1));
+        obj.insert("next_version".into(), json!(2));
+    }
+    Ok(())
+}
+
+fn commit_new_version(
+    dir: &Path,
+    meta: &mut Value,
+    derived_files: Vec<(String, Vec<u8>)>,
+    custom_label: Option<&str>,
+) -> Result<u32> {
+    ensure_v1_snapshot(dir, meta)?;
+    let new_v = meta.get("next_version").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+    let vdir = dir.join("versions").join(format!("v{new_v}"));
+    std::fs::create_dir_all(&vdir)?;
+    for (name, bytes) in &derived_files {
+        std::fs::write(vdir.join(name), bytes)?;
+    }
+    clear_derived_files(dir)?;
+    for (name, bytes) in &derived_files {
+        std::fs::write(dir.join(name), bytes)?;
+    }
+
+    let kind = meta.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let label = custom_label
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| make_version_label(&kind, meta));
+    let params = extract_version_params(meta);
+    let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+    let next_rev = meta.get("rev").and_then(|v| v.as_u64()).unwrap_or(1) + 1;
+
+    if let Some(obj) = meta.as_object_mut() {
+        let mut arr = obj
+            .get("versions")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        arr.push(json!({
+            "v": new_v,
+            "label": label,
+            "created": now,
+            "params": params,
+        }));
+        obj.insert("versions".into(), Value::Array(arr));
+        obj.insert("active_version".into(), json!(new_v));
+        obj.insert("next_version".into(), json!(new_v + 1));
+        obj.insert("rev".into(), json!(next_rev));
+    }
+    std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(meta)?)?;
+    Ok(new_v)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -52,14 +52,15 @@
       <option value="aseprite">Aseprite Slate</option>
       <option value="gameboy">Pocket Boy</option>
     </select>
-    <button class="btn ghost" id="btnOpen" title="Open saved project">Open</button>
-    <button class="btn ghost" id="btnGallery" title="Gallery (G)">Gallery</button>
-    <button class="btn ghost" id="btnImport" title="Import image">Import</button>
-    <button class="btn ghost" id="btnSave" title="Save project">Save</button>
-    <button class="btn" id="btnExport" title="Export">Export</button>
-    <button class="btn ghost panel-toggle" id="btnToggleRight" title="Toggle Palette &amp; Layers">Layers</button>
-    <button class="btn ghost" id="btnHelp" title="Cartridge Setup Wizard">Help</button>
-    <button class="btn ghost" id="btnSettings" title="Engine &amp; pipeline settings">⚙</button>
+    <button class="btn ghost" id="btnOpen" data-tip="Open Project|Browse saved projects or import .pp64 / .json">Open</button>
+    <button class="btn ghost" id="btnGallery" data-tip="Gallery|Browse, search, and remix generated assets">Gallery</button>
+    <button class="btn ghost" id="btnImport" data-tip="Import Image|Import and pixelate a local image file">Import</button>
+    <button class="btn ghost" id="btnSave" data-tip="Save Project|Save project locally and to server|Ctrl+S">Save</button>
+    <button class="btn" id="btnExport" data-tip="Export|Export PNG, sheet, GIF, WebP, APNG, Aseprite, Godot, or ZIP|Ctrl+Shift+E">Export</button>
+    <button class="btn ghost panel-toggle" id="btnToggleRight" data-tip="Layers &amp; Palette|Toggle right panel">Layers</button>
+    <button class="btn ghost" id="btnHelp" data-tip="Cartridge Setup Wizard|Configure ComfyUI, Cloud API, or download models">Setup</button>
+    <button class="btn ghost" id="btnShortcuts" data-tip="Keyboard Shortcuts &amp; Controls|View all hotkeys and mouse gestures|?">?</button>
+    <button class="btn ghost" id="btnSettings" data-tip="Settings|Engine, model defaults, and custom hotkeys">⚙</button>
     <input type="file" id="fileInput" accept="image/*" hidden />
   </div>
 </header>
@@ -76,6 +77,7 @@
     </div>
 
     <section class="tabpane active" data-pane="generate">
+      <div class="sec-head">Subject</div>
       <label class="field">
         <span class="label">Prompt</span>
         <textarea id="genPrompt" rows="3" spellcheck="false"
@@ -104,6 +106,7 @@
           <select id="genFacing"></select>
         </label>
       </div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row3">
         <label class="field"><span class="label">Width</span>
           <select id="genSize">
@@ -135,6 +138,7 @@
         <span class="label">Colours <b id="colorsVal">24</b></span>
         <input type="range" id="genColors" min="2" max="64" value="24" />
       </label>
+      <div class="sec-head">Post-Process</div>
       <div class="row2">
         <label class="field"><span class="label">Outline</span>
           <select id="genOutlineMode">
@@ -199,7 +203,8 @@
             <input type="range" id="genDitherStrength" min="0.1" max="1.5" step="0.1" value="1.0" />
           </label>
         </div>
-        <div class="row3">
+        <div class="sec-head">Pixel Output</div>
+      <div class="row3">
           <label class="field"><span class="label">Key mode</span>
             <select id="genKeyMode"><option value="smart" selected>Smart</option><option value="flood">Flood</option><option value="global">Global</option></select>
           </label>
@@ -223,7 +228,8 @@
         </div>
         <label class="field"><span class="label">Negative prompt</span>
           <input id="genNegative" placeholder="blurry, 3d render…" /></label>
-        <div class="row3">
+        <div class="sec-head">Pixel Output</div>
+      <div class="row3">
           <label class="field"><span class="label">Steps</span><input id="genSteps" placeholder="default" inputmode="numeric" /></label>
           <label class="field"><span class="label">CFG</span><input id="genCfg" placeholder="default" inputmode="decimal" /></label>
           <label class="field"><span class="label">LoRA</span><input id="genLoraStr" placeholder="default" inputmode="decimal" /></label>
@@ -238,11 +244,13 @@
         </button>
         <button class="btn ghost big cancel-btn" id="btnCancelGen" hidden>Cancel</button>
       </div>
+      <button class="btn ghost big reprocess-btn" id="btnReprocessGen" type="button" hidden title="Re-run pixel pipeline on saved raw image (instant, no GPU)">⚡ Re-process Raw</button>
       <div class="variants" id="variantStrip" hidden></div>
       <p class="hint" id="genHint">Z-Image-Turbo · local · first run loads weights (~20s)</p>
     </section>
 
     <section class="tabpane" data-pane="animate">
+      <div class="sec-head">Motion &amp; Framing</div>
       <label class="field">
         <span class="label">What is it?</span>
         <textarea id="animPrompt" rows="2" spellcheck="false"
@@ -261,6 +269,7 @@
           <select id="animFps"><option>6</option><option>8</option><option selected>10</option><option>12</option><option>16</option></select>
         </label>
       </div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row2">
         <label class="field"><span class="label">Size</span>
           <select id="animSize">
@@ -352,6 +361,7 @@
         <button class="btn ghost tiny" id="btnAnimPreviewPrompt" type="button">Preview compiled prompt</button>
         <p class="hint" id="animPromptPreviewText" hidden></p>
       </div>
+      <div class="sec-head">Mode</div>
       <label class="check"><input type="checkbox" id="animTurnaround" /> RPG character turnaround (4-dir / 8-dir)</label>
       <div class="video-opts" id="turnOpts" hidden>
         <div class="row2">
@@ -381,10 +391,12 @@
       <button class="btn primary big" id="btnAnimate">
         <span class="spinner"></span><span class="lbl">Animate Cart</span>
       </button>
+      <button class="btn ghost big reprocess-btn" id="btnReprocessAnim" type="button" hidden title="Re-process saved raw animation/video frames with current size, palette, dither &amp; timing (instant, no GPU)">⚡ Re-process Raw</button>
       <p class="hint" id="animHint">Sprite sheet: one image in, N aligned frames out — same palette on every frame.</p>
     </section>
 
     <section class="tabpane" data-pane="edit">
+      <div class="sec-head">Edit Instruction</div>
       <label class="field">
         <span class="label">Instruction — edits the sprite on the canvas</span>
         <textarea id="editPrompt" rows="3" spellcheck="false"
@@ -398,10 +410,21 @@
           <select id="editColors"><option>8</option><option>16</option><option selected>24</option><option>32</option></select>
         </label>
       </div>
+      <div class="sec-head">Post-Process &amp; Mask</div>
       <div class="row2">
         <label class="field"><span class="label">Palette</span><select id="editPalette"></select></label>
-        <label class="field"><span class="label">Seed</span><input id="editSeed" placeholder="random" inputmode="numeric" /></label>
+        <label class="field"><span class="label">Dither</span>
+          <select id="editDitherMethod">
+            <option value="none" selected>None</option>
+            <option value="bayer2">Bayer 2×2</option>
+            <option value="bayer4">Bayer 4×4</option>
+            <option value="bayer8">Bayer 8×8</option>
+            <option value="floyd">Floyd-Steinberg</option>
+            <option value="atkinson">Atkinson</option>
+          </select>
+        </label>
       </div>
+      <label class="field"><span class="label">Seed</span><input id="editSeed" placeholder="random" inputmode="numeric" /></label>
       <div class="toggles">
         <label class="check"><input type="checkbox" id="editKeepPalette" checked /> keep sprite palette</label>
         <label class="check" title="Keep sprite palette while allowing new colours for edited regions"><input type="checkbox" id="editBlendPalette" /> blend new colours</label>
@@ -414,11 +437,13 @@
       </div>
       <p class="hint" id="maskHint">Mask off — the whole sprite may change. Right-click erases mask pixels.</p>
       <button class="btn primary big" id="btnEdit"><span class="spinner"></span><span class="lbl">Patch ROM Sprite</span></button>
+      <button class="btn ghost big reprocess-btn" id="btnReprocessEdit" type="button" hidden title="Re-process saved raw edit output (instant, no GPU)">⚡ Re-process Raw</button>
       <button class="btn ghost tiny" id="btnCompareBefore" type="button" hidden>Hold / Toggle Before</button>
       <p class="hint">Low change = tweak pose. High change = redesign. Ctrl+Z reverts.</p>
     </section>
 
     <section class="tabpane" data-pane="tiles">
+      <div class="sec-head">Material &amp; Seamless</div>
       <label class="field">
         <span class="label">Material — a seamless, repeatable tile</span>
         <textarea id="tilePrompt" rows="2" spellcheck="false"
@@ -456,6 +481,7 @@
         <label class="field"><span class="label">Seed</span><input id="tileSeed" placeholder="random" inputmode="numeric" /></label>
       </div>
       <label class="check"><input type="checkbox" id="tileDither" /> dither</label>
+      <div class="sec-head">Tile Mode</div>
       <label class="field"><span class="label">Tile Mode</span>
         <select id="tileModeKind">
           <option value="single" selected>Single Seamless Tile</option>
@@ -503,6 +529,7 @@
         <button class="btn primary big" id="btnTile" style="flex:1"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
         <button type="button" class="btn ghost" id="btnTileCancel" hidden>Cancel</button>
       </div>
+      <button class="btn ghost big reprocess-btn" id="btnReprocessTile" type="button" hidden title="Re-process saved raw tile/biome plates with current size, palette, wrap &amp; layout (instant, no GPU)">⚡ Re-process Raw</button>
       <p class="hint" id="tileHint">Flat Ground Blend keeps terrain smooth; Raised Ledge adds cliff/wall depth.</p>
       <div id="biomeExportLinks" class="row3" style="margin-top:6px" hidden>
         <a class="btn ghost tiny" id="dlBiomeJson" download="biome.json">biome.json</a>
@@ -530,6 +557,7 @@
     </section>
 
     <section class="tabpane" data-pane="pixelate">
+      <div class="sec-head">Source &amp; Output</div>
       <label class="field">
         <span class="label">Image</span>
         <input type="file" id="pixelFile" accept="image/*" />
@@ -581,6 +609,7 @@
       </div>
       <button class="btn primary big" id="btnPixelate"><span class="spinner"></span><span class="lbl">Downgrade to 64-Bit</span></button>
       <button class="btn ghost big" id="btnPixelateCanvas" type="button">Pixelate Current Canvas</button>
+      <button class="btn ghost big reprocess-btn" id="btnReprocessPixel" type="button" hidden title="Re-pixelate original source image with current settings (instant)">⚡ Re-process Raw</button>
       <p class="hint">Turn any illustration or photo into grid-true pixel art.</p>
     </section>
 
@@ -593,57 +622,69 @@
   <!-- ------------------------------------------------ centre: canvas -->
   <section class="center">
     <div class="tools" id="tools">
-      <button class="tool active" data-tool="pencil" title="Pencil (B)">✎</button>
-      <button class="tool" data-tool="eraser" title="Eraser (E)">⌫</button>
-      <button class="tool" data-tool="fill" title="Fill (G)">◍</button>
-      <button class="tool" data-tool="replace" title="Color Replace (C)">⇄</button>
-      <button class="tool" data-tool="shade" title="Shade Lighten / Alt+Darken (S)">◐</button>
-      <button class="tool" data-tool="line" title="Line (L)">╱</button>
-      <button class="tool" data-tool="rect" title="Rectangle (R)">▭</button>
-      <button class="tool" data-tool="ellipse" title="Ellipse (O)">◯</button>
-      <button class="tool" data-tool="eyedropper" title="Eyedropper (I)">⌖</button>
-      <button class="tool" data-tool="pan" title="Pan (H / Space)">✥</button>
+      <button class="tool active" data-tool="pencil" data-hotkey-action="pencil" data-tip="Pencil|Paint pixels (Alt+Click to pick colour)">✎</button>
+      <button class="tool" data-tool="eraser" data-hotkey-action="eraser" data-tip="Eraser|Erase pixels to transparent">⌫</button>
+      <button class="tool" data-tool="fill" data-hotkey-action="fill" data-tip="Flood Fill|Fill connected matching pixels">◍</button>
+      <button class="tool" data-tool="replace" data-hotkey-action="replace" data-tip="Color Replace|Replace every pixel of clicked colour on layer">⇄</button>
+      <button class="tool" data-tool="shade" data-hotkey-action="shade" data-tip="Shade|LMB lightens pixels · Alt+LMB darkens">◐</button>
+      <button class="tool" data-tool="line" data-hotkey-action="line" data-tip="Line|Drag straight line (Shift snaps to 45°)">╱</button>
+      <button class="tool" data-tool="rect" data-hotkey-action="rect" data-tip="Rectangle|Drag rectangle (Shift locks square)">▭</button>
+      <button class="tool" data-tool="ellipse" data-hotkey-action="ellipse" data-tip="Ellipse|Drag ellipse (Shift locks circle)">◯</button>
+      <button class="tool" data-tool="eyedropper" data-hotkey-action="eyedropper" data-tip="Eyedropper|Pick colour from canvas">⌖</button>
+      <button class="tool" data-tool="pan" data-hotkey-action="pan" data-tip="Pan|Drag canvas (or hold Space / Middle-Click)">✥</button>
       <div class="toolsep"></div>
-      <button class="tool" data-tool="select" title="Marquee Select">⬚</button>
-      <button class="tool" data-tool="wand" title="Magic Wand">✦</button>
-      <button class="tool" data-tool="lasso" title="Lasso Select">◌</button>
-      <button class="tool small" id="btnSelToMask" title="Selection → Edit Mask">◧</button>
-      <button class="tool small" id="btnSelClear" title="Clear Selection (Esc)">⊘</button>
+      <button class="tool" data-tool="select" data-hotkey-action="select" data-tip="Marquee Select|Drag rectangular selection (Shift add · Alt sub)">⬚</button>
+      <button class="tool" data-tool="wand" data-hotkey-action="wand" data-tip="Magic Wand|Select contiguous matching pixels (Shift add)">✦</button>
+      <button class="tool" data-tool="lasso" data-hotkey-action="lasso" data-tip="Lasso Select|Draw freehand selection (Shift add · Alt sub)">◌</button>
+      <button class="tool small" id="btnSelToMask" data-tip="Selection → Edit Mask|Convert active selection into img2img edit mask">◧</button>
+      <button class="tool small" id="btnSelClear" data-tip="Clear Selection|Deselect active pixels|Esc">⊘</button>
       <div class="toolsep"></div>
-      <button class="tool small" id="btnShapeFill" title="Filled shapes toggle">■</button>
-      <button class="tool small" id="btnSymmetry" title="Symmetry: off">⋈</button>
-      <button class="tool small" id="btnFlipH" title="Flip Horizontal">⇆</button>
-      <button class="tool small" id="btnFlipV" title="Flip Vertical">⇅</button>
-      <button class="tool small" id="btnRotate90" title="Rotate 90°">⟳</button>
+      <button class="tool small" id="btnShapeFill" data-tip="Filled Shapes|Toggle filled vs outline for Rectangle &amp; Ellipse">■</button>
+      <button class="tool small" id="btnSymmetry" data-hotkey-action="symmetry" data-tip="Symmetry|Cycle mirror axes: None → H → V → HV">⋈</button>
+      <button class="tool small" id="btnFlipH" data-tip="Flip Horizontal|Mirror active layer horizontally">⇆</button>
+      <button class="tool small" id="btnFlipV" data-tip="Flip Vertical|Mirror active layer vertically">⇅</button>
+      <button class="tool small" id="btnRotate90" data-tip="Rotate 90°|Rotate square layer 90° clockwise">⟳</button>
       <div class="toolsep"></div>
-      <button class="tool" id="btnUndo" title="Undo (Ctrl+Z)">↶</button>
-      <button class="tool" id="btnRedo" title="Redo (Ctrl+Shift+Z)">↷</button>
+      <button class="tool" id="btnUndo" data-tip="Undo|Revert last edit|Ctrl+Z">↶</button>
+      <button class="tool" id="btnRedo" data-tip="Redo|Re-apply undone edit|Ctrl+Shift+Z">↷</button>
       <div class="toolsep"></div>
       <div class="brush-row">
-        <button class="tool small" id="sizeDown" title="Brush −">−</button>
+        <button class="tool small" id="sizeDown" data-hotkey-action="brushDown" data-tip="Smaller Brush|Decrease brush size">−</button>
         <span class="brushsize" id="brushSize">1</span>
-        <button class="tool small" id="sizeUp" title="Brush +">+</button>
+        <button class="tool small" id="sizeUp" data-hotkey-action="brushUp" data-tip="Larger Brush|Increase brush size">+</button>
       </div>
     </div>
 
-    <div class="viewport" id="viewport">
+    <div class="stage-col">
+      <div class="version-bar" id="versionBar" hidden></div>
+
+      <div class="viewport" id="viewport">
       <div class="canvas-wrap" id="canvasWrap">
         <canvas id="gridCanvas"></canvas>
         <canvas id="mainCanvas"></canvas>
         <canvas id="overlayCanvas"></canvas>
       </div>
       <div class="zoom">
-        <button class="tool small" id="zoomOut">−</button>
+        <button class="tool small" id="zoomOut" data-hotkey-action="zoomOut" data-tip="Zoom Out|Zoom out (or scroll wheel down)">−</button>
         <span id="zoomLabel">8×</span>
-        <button class="tool small" id="zoomIn">+</button>
-        <button class="tool small" id="zoomFit" title="Fit">⤢</button>
-        <button class="tool small active" id="gridToggle" title="Pixel grid">#</button>
-        <button class="tool small" id="onionToggle" title="Onion skin">◎</button>
+        <button class="tool small" id="zoomIn" data-hotkey-action="zoomIn" data-tip="Zoom In|Zoom in (or scroll wheel up)">+</button>
+        <button class="tool small" id="zoomFit" data-hotkey-action="fitZoom" data-tip="Fit Canvas|Center and fit sprite in viewport">⤢</button>
+        <button class="tool small active" id="gridToggle" data-hotkey-action="grid" data-tip="Pixel Grid|Toggle 1px / 8px grid overlay">#</button>
+        <button class="tool small" id="onionToggle" data-hotkey-action="onion" data-tip="Onion Skin|Show ghost of previous animation frame">◎</button>
       </div>
-      <div class="cursorinfo"><span id="cursorPos">—</span></div>
       <div class="empty" id="emptyState">
         <div class="empty-art">▚▞</div>
         <p><b>INSERT CARTRIDGE TO BEGIN.</b><br />Press Start on the left to flash a sprite, or import a ROM image.</p>
+      </div>
+      </div>
+
+      <div class="status-bar" id="statusBar">
+        <span class="st-tool" id="stTool">Pencil</span>
+        <span class="st-hint" id="stHint">LMB Paint · RMB Erase · Alt+Click Pick · Scroll Zoom · MMB Pan</span>
+        <span class="spacer"></span>
+        <button type="button" class="st-rmb" id="btnRmbMode" data-tip="Right-Click Action|Click to cycle canvas right-click: Erase → Eyedropper → Context Menu">RMB: Erase</button>
+        <span class="st-color" id="stColor" data-tip="Active Colour|Click palette swatch or Alt+Click canvas to pick"><i id="stColorDot"></i><span id="stColorHex">#a78bfa</span></span>
+        <span class="st-pos" id="cursorPos">—</span>
       </div>
     </div>
   </section>
@@ -841,6 +882,7 @@
     <div id="wizStep2" hidden>
       <p class="hint" id="wizStep2Hint">Querying ComfyUI nodes and installed models…</p>
       <div class="wiz-checklist" id="wizChecklist"></div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row3">
         <button class="btn ghost" id="wizBack" type="button">◀ Back</button>
         <button class="btn ghost" id="wizRescan" type="button">Re-scan</button>
@@ -947,11 +989,13 @@
         <label class="field"><span class="label">Text Encoder (CLIP)</span><select id="setClip"></select></label>
         <label class="field"><span class="label">VAE</span><select id="setVae"></select></label>
       </div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row3">
         <label class="field"><span class="label">LoRA str</span><input type="number" id="setLoraStr" step="0.05" min="-2" max="2" /></label>
         <label class="field"><span class="label">Steps</span><input type="number" id="setSteps" min="1" max="60" /></label>
         <label class="field"><span class="label">CFG</span><input type="number" id="setCfg" step="0.1" min="0.5" max="20" /></label>
       </div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row3">
         <label class="field"><span class="label">Sampler</span><select id="setSampler"></select></label>
         <label class="field"><span class="label">Scheduler</span><select id="setScheduler"></select></label>
@@ -995,11 +1039,13 @@
         <label class="field"><span class="label">Wan Text Encoder (CLIP)</span><select id="setWanClip"></select></label>
         <label class="field"><span class="label">Sprite Video LoRA</span><select id="setVideoLora"></select></label>
       </div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row3">
         <label class="field"><span class="label">Video Steps</span><input type="number" id="setVidSteps" min="1" max="60" /></label>
         <label class="field"><span class="label">Video CFG</span><input type="number" id="setVidCfg" step="0.5" min="0.5" max="20" /></label>
         <label class="field"><span class="label">Wan Shift</span><input type="number" id="setWanShift" step="0.5" min="0.5" max="15" /></label>
       </div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row3">
         <label class="field"><span class="label">Video Sampler</span><select id="setVidSampler"></select></label>
         <label class="field"><span class="label">Video Scheduler</span><select id="setVidScheduler"></select></label>
@@ -1009,6 +1055,7 @@
         <label class="field"><span class="label">Accel LoRA (High-Noise)</span><select id="setVidAccelHigh"></select></label>
         <label class="field"><span class="label">Accel LoRA (Low-Noise)</span><select id="setVidAccelLow"></select></label>
       </div>
+      <div class="sec-head">Pixel Output</div>
       <div class="row3">
         <label class="field"><span class="label">Color space</span>
           <select id="setColorSpace"><option value="oklab">Oklab</option><option value="rgb">RGB</option></select>
@@ -1125,7 +1172,20 @@
   </div>
 </div>
 
+<!-- ------------------------------------------------ shortcuts cheat sheet modal -->
+<div class="modal" id="shortcutsModal">
+  <div class="modal-card wide">
+    <h2>Keyboard Shortcuts &amp; Controls</h2>
+    <div class="shortcuts-grid" id="shortcutsGrid"></div>
+    <div class="row2">
+      <button class="btn ghost" id="btnOpenHotkeySettings" type="button">Customize Hotkeys…</button>
+      <button class="btn primary" id="shortcutsClose" type="button">Close</button>
+    </div>
+  </div>
+</div>
+
 <div class="ctx-menu" id="ctxMenu" role="menu"></div>
+<div class="ui-tooltip" id="uiTooltip" role="tooltip" hidden></div>
 <div class="toast" id="toast"></div>
 <script type="module" src="/web/js/app.js"></script>
 </body>

@@ -7,11 +7,20 @@ import {
 const $ = (id) => document.getElementById(id);
 let els = null;
 let ctxMain, ctxGrid, ctxOverlay;
-let drawing = false, lastCell = null, startCell = null, shape = null, pan = null, rmbErase = false;
-let spaceDown = false;
+let drawing = false, lastCell = null, startCell = null, shape = null, shapeCur = null, shapeConstrain = false, pan = null, rmbErase = false;
+let spaceDown = false, spaceDragged = false;
+let hoverCell = null;
 let offset = { x: 0, y: 0 };
 let raf = 0;
-export const hooks = { onChange: () => {}, onColor: () => {}, onStatus: () => {}, onContextMenu: () => {} };
+let overlayRaf = 0;
+export const hooks = {
+  onChange: () => {},
+  onColor: () => {},
+  onStatus: () => {},
+  onContextMenu: () => {},
+  onHover: () => {},
+  onSpaceTap: () => {},
+};
 
 // ---------------------------------------------------------------- mask (edit)
 // A mask is painted straight onto the overlay: white cells are the only ones
@@ -407,11 +416,58 @@ export function initEditor() {
 
   els.main.addEventListener('pointerdown', onDown);
   els.main.addEventListener('pointermove', onMove);
+  els.main.addEventListener('pointerleave', () => {
+    hoverCell = null;
+    hooks.onHover(null, null);
+    scheduleOverlay();
+  });
   els.main.addEventListener('contextmenu', (e) => e.preventDefault());
+  els.viewport.addEventListener('contextmenu', (e) => e.preventDefault());
+  els.viewport.addEventListener('pointerdown', (e) => {
+    if (!state.project) return;
+    if (e.button === 1 || (e.button === 0 && (state.tool === 'pan' || spaceDown) && e.target !== els.main)) {
+      e.preventDefault();
+      if (spaceDown) spaceDragged = true;
+      pan = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
+      els.viewport.classList.add('panning');
+      try { els.viewport.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+      return;
+    }
+    if (e.button === 2 && e.target !== els.main) {
+      e.preventDefault();
+      e.stopPropagation();
+      hooks.onContextMenu(e.clientX, e.clientY, cellFromEvent(e));
+    }
+  });
+  els.viewport.addEventListener('pointermove', (e) => {
+    if (pan && e.target !== els.main) {
+      offset = { x: pan.ox + (e.clientX - pan.x), y: pan.oy + (e.clientY - pan.y) };
+      els.wrap.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+    }
+  });
   window.addEventListener('pointerup', onUp);
   els.viewport.addEventListener('wheel', onWheel, { passive: false });
-  window.addEventListener('keydown', (e) => { if (e.code === 'Space') spaceDown = true; });
-  window.addEventListener('keyup', (e) => { if (e.code === 'Space') spaceDown = false; });
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'Space') return;
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
+    if (document.querySelector('.modal.open, .drawer.open')) return;
+    e.preventDefault();
+    if (!e.repeat && !spaceDown) {
+      spaceDown = true;
+      spaceDragged = false;
+      els.viewport.classList.add('space-pan');
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space' && spaceDown) {
+      const tapped = !spaceDragged;
+      spaceDown = false;
+      spaceDragged = false;
+      els.viewport.classList.remove('space-pan');
+      if (tapped) hooks.onSpaceTap();
+    }
+  });
 }
 
 // ---------------------------------------------------------------- geometry
@@ -489,6 +545,40 @@ export function render() {
     for (let y = 8; y < h; y += 8) { ctxGrid.moveTo(0, y * z + 0.5); ctxGrid.lineTo(cssW, y * z + 0.5); }
     ctxGrid.stroke();
   }
+  renderOverlay();
+  $('docSize').textContent = `${w} × ${h}`;
+  $('zoomLabel').textContent = z < 1 ? Math.round(z * 100) + '%' : z + '×';
+}
+
+function scheduleOverlay() {
+  if (overlayRaf) return;
+  overlayRaf = requestAnimationFrame(() => {
+    overlayRaf = 0;
+    renderOverlay();
+  });
+}
+
+function drawBrushOutline(x, y, size, z, strokeOuter, strokeInner) {
+  const half = Math.floor(size / 2);
+  const rx = (x - half) * z;
+  const ry = (y - half) * z;
+  const rw = size * z;
+  const rh = size * z;
+  ctxOverlay.strokeStyle = strokeOuter;
+  ctxOverlay.lineWidth = 2;
+  ctxOverlay.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
+  ctxOverlay.strokeStyle = strokeInner;
+  ctxOverlay.lineWidth = 1;
+  ctxOverlay.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
+}
+
+function renderOverlay() {
+  const p = state.project;
+  if (!p || !els || !ctxOverlay) return;
+  const { w, h } = p;
+  const z = state.zoom;
+  const cssW = els.overlay.width;
+  const cssH = els.overlay.height;
   ctxOverlay.clearRect(0, 0, cssW, cssH);
   if (compareImg) {
     ctxOverlay.imageSmoothingEnabled = false;
@@ -509,7 +599,7 @@ export function render() {
     }
     ctxOverlay.restore();
   }
-  if (shape) drawShapePreview();
+  if (shape) drawShapePreview(shapeCur);
   if (selection || selDrag) drawSelectionOverlay();
   if (maskMode) {
     drawMaskOverlay();
@@ -523,8 +613,23 @@ export function render() {
       ctxOverlay.strokeRect(x0 + 0.5, y0 + 0.5, rw, rh);
     }
   }
-  $('docSize').textContent = `${w} × ${h}`;
-  $('zoomLabel').textContent = z < 1 ? Math.round(z * 100) + '%' : z + '×';
+  if (hoverCell && !pan && !drawing && !spaceDown && (maskMode || ['pencil', 'eraser', 'shade'].includes(state.tool))) {
+    ctxOverlay.save();
+    const inner = maskMode ? '#ff4056' : '#ffffff';
+    drawBrushOutline(hoverCell.x, hoverCell.y, state.brush, z, 'rgba(0,0,0,0.75)', inner);
+    if (!maskMode && state.symmetry !== 'none') {
+      if (state.symmetry === 'h' || state.symmetry === 'hv') {
+        drawBrushOutline(p.w - 1 - hoverCell.x, hoverCell.y, state.brush, z, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
+      }
+      if (state.symmetry === 'v' || state.symmetry === 'hv') {
+        drawBrushOutline(hoverCell.x, p.h - 1 - hoverCell.y, state.brush, z, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
+      }
+      if (state.symmetry === 'hv') {
+        drawBrushOutline(p.w - 1 - hoverCell.x, p.h - 1 - hoverCell.y, state.brush, z, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
+      }
+    }
+    ctxOverlay.restore();
+  }
 }
 
 export function setZoom(z, anchor) {
@@ -674,6 +779,15 @@ function shapePixels(a, b, kind, size, rgba) {
   }
 }
 
+function sampleCanvasColor(c) {
+  const p = state.project;
+  if (!p || !inBounds(c)) return null;
+  const data = composite(frame(p), p.w, p.h);
+  const i = (c.y * p.w + c.x) * 4;
+  if (data[i + 3] > 0) return rgbaToHex([data[i], data[i + 1], data[i + 2]]);
+  return null;
+}
+
 // ---------------------------------------------------------------- events
 function onDown(e) {
   e.preventDefault();
@@ -681,32 +795,16 @@ function onDown(e) {
   if (!p) return;
   const c = cellFromEvent(e);
 
-  if (state.tool === 'pan' || spaceDown) {
+  if (e.button === 1 || state.tool === 'pan' || spaceDown) {
+    if (spaceDown) spaceDragged = true;
     pan = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
+    els.viewport.classList.add('panning');
     try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
     return;
   }
   if (maskMode) {
     ensureMask();
-    if (state.tool === 'wand') {
-    if (inBounds(c)) {
-      magicWandSelect(c.x, c.y, e.shiftKey);
-      render();
-    }
-    return;
-  }
-  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
-    drawing = true;
-    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
-    selDrag = state.tool === 'select'
-      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
-      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
-    render();
-    return;
-  }
-
-  if (!inBounds(c)) return;
     drawing = true;
     maskPainting = true;
     maskEraseNow = (e.button === 2) || state.maskErase;
@@ -729,32 +827,11 @@ function onDown(e) {
       return;
     }
     if (state.rightClickMode === 'eyedropper') {
-      const data = composite(frame(p), p.w, p.h);
-      const i = (c.y * p.w + c.x) * 4;
-      if (inBounds(c) && data[i + 3] > 0) {
-        hooks.onColor(rgbaToHex([data[i], data[i + 1], data[i + 2]]));
-      }
+      const hex = sampleCanvasColor(c);
+      if (hex) hooks.onColor(hex);
       return;
     }
-    if (state.tool === 'wand') {
-    if (inBounds(c)) {
-      magicWandSelect(c.x, c.y, e.shiftKey);
-      render();
-    }
-    return;
-  }
-  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
-    drawing = true;
-    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
-    selDrag = state.tool === 'select'
-      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
-      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
-    render();
-    return;
-  }
-
-  if (!inBounds(c)) return;
     pushUndo();
     drawing = true;
     rmbErase = true;
@@ -765,13 +842,15 @@ function onDown(e) {
     return;
   }
 
+  if (e.altKey && ['pencil', 'eraser', 'fill', 'replace', 'line', 'rect', 'ellipse'].includes(state.tool)) {
+    const hex = sampleCanvasColor(c);
+    if (hex) hooks.onColor(hex);
+    return;
+  }
+
   if (state.tool === 'eyedropper') {
-    const data = composite(frame(p), p.w, p.h);
-    const i = (c.y * p.w + c.x) * 4;
-    if (c.x >= 0 && c.y >= 0 && c.x < p.w && c.y < p.h && data[i + 3] > 0) {
-      const hex = rgbaToHex([data[i], data[i + 1], data[i + 2]]);
-      hooks.onColor(hex);
-    }
+    const hex = sampleCanvasColor(c);
+    if (hex) hooks.onColor(hex);
     return;
   }
 
@@ -805,7 +884,7 @@ function onDown(e) {
   else if (state.tool === 'fill') { floodFill(c.x, c.y, rgba); drawing = false; }
   else if (state.tool === 'replace') { colorReplace(c.x, c.y, rgba); drawing = false; }
   else if (state.tool === 'shade') { shadePixel(c.x, c.y, state.brush, e.altKey); lastCell = c; }
-  else { startCell = c; shape = state.tool; }
+  else { startCell = c; shape = state.tool; shapeCur = c; shapeConstrain = e.shiftKey; }
   afterEdit();
 }
 
@@ -818,8 +897,13 @@ function onMove(e) {
     return;
   }
   const c = cellFromEvent(e);
-  els.cursor.textContent = inBounds(c) ? `${c.x}, ${c.y}` : '—';
-  if (!drawing) return;
+  hoverCell = inBounds(c) ? c : null;
+  const hoveredHex = hoverCell ? sampleCanvasColor(hoverCell) : null;
+  hooks.onHover(hoverCell, hoveredHex);
+  if (!drawing) {
+    scheduleOverlay();
+    return;
+  }
   if (selDrag) {
     const cx = Math.max(0, Math.min(p.w - 1, c.x));
     const cy = Math.max(0, Math.min(p.h - 1, c.y));
@@ -833,25 +917,7 @@ function onMove(e) {
     return;
   }
   if (maskPainting) {
-    if (state.tool === 'wand') {
-    if (inBounds(c)) {
-      magicWandSelect(c.x, c.y, e.shiftKey);
-      render();
-    }
-    return;
-  }
-  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
-    drawing = true;
-    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
-    selDrag = state.tool === 'select'
-      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
-      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
-    render();
-    return;
-  }
-
-  if (!inBounds(c)) return;
     if (maskRectStart) {
       maskRectCur = c;
     } else {
@@ -865,25 +931,7 @@ function onMove(e) {
   const rgba = hexToRgba(state.color, 255);
   const clear = [0, 0, 0, 0];
   if (rmbErase || state.tool === 'pencil' || state.tool === 'eraser') {
-    if (state.tool === 'wand') {
-    if (inBounds(c)) {
-      magicWandSelect(c.x, c.y, e.shiftKey);
-      render();
-    }
-    return;
-  }
-  if (state.tool === 'select' || state.tool === 'lasso') {
     if (!inBounds(c)) return;
-    drawing = true;
-    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic events */ }
-    selDrag = state.tool === 'select'
-      ? { mode: 'rect', start: c, cur: c, add: e.shiftKey, sub: e.altKey }
-      : { mode: 'lasso', pts: [c], add: e.shiftKey, sub: e.altKey };
-    render();
-    return;
-  }
-
-  if (!inBounds(c)) return;
     const isPencil = !rmbErase && state.tool === 'pencil';
     lineTo(lastCell || c, c, state.brush, isPencil ? rgba : clear);
     lastCell = c;
@@ -894,14 +942,18 @@ function onMove(e) {
     lastCell = c;
     afterEdit(true);
   } else if (shape) {
-    ctxOverlay.clearRect(0, 0, els.overlay.width, els.overlay.height);
-    drawShapePreview(c);
-    els.cursor.textContent = `${c.x}, ${c.y}`;
+    shapeCur = c;
+    shapeConstrain = e.shiftKey;
+    renderOverlay();
   }
 }
 
 function onUp(e) {
-  if (pan) { pan = null; return; }
+  if (pan) {
+    pan = null;
+    els?.viewport?.classList.remove('panning');
+    return;
+  }
   if (selDrag) {
     const p = state.project;
     if (selDrag.mode === 'rect') {
@@ -940,22 +992,42 @@ function onUp(e) {
     return;
   }
   if (!drawing) return;
-  const p = state.project;
   if (shape && startCell) {
-    const c = cellFromEvent(e);
+    let c = cellFromEvent(e);
+    if (e.shiftKey || shapeConstrain) c = constrainShapeEnd(startCell, c, shape);
     shapePixels(startCell, c, shape, state.brush, hexToRgba(state.color, 255));
     shape = null;
-    ctxOverlay.clearRect(0, 0, els.overlay.width, els.overlay.height);
+    shapeCur = null;
+    shapeConstrain = false;
   }
   drawing = false; rmbErase = false; lastCell = null; startCell = null;
   afterEdit();
 }
 
+function constrainShapeEnd(a, b, kind) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (kind === 'line') {
+    const ax = Math.abs(dx), ay = Math.abs(dy);
+    if (ax > ay * 2) return { x: b.x, y: a.y };
+    if (ay > ax * 2) return { x: a.x, y: b.y };
+    const d = Math.max(ax, ay);
+    return { x: a.x + Math.sign(dx) * d, y: a.y + Math.sign(dy) * d };
+  }
+  const d = Math.max(Math.abs(dx), Math.abs(dy));
+  return {
+    x: a.x + (dx >= 0 ? d : -d),
+    y: a.y + (dy >= 0 ? d : -d),
+  };
+}
+
 function drawShapePreview(cur) {
   if (!shape || !startCell) return;
   const z = state.zoom;
-  const a = startCell, b = cur || startCell;
-  ctxOverlay.clearRect(0, 0, els.overlay.width, els.overlay.height);
+  const a = startCell;
+  let b = cur || startCell;
+  if (shapeConstrain) b = constrainShapeEnd(a, b, shape);
+  ctxOverlay.save();
   ctxOverlay.strokeStyle = state.color;
   ctxOverlay.lineWidth = 1;
   if (shape === 'line') {
@@ -963,6 +1035,7 @@ function drawShapePreview(cur) {
     ctxOverlay.moveTo((a.x + 0.5) * z, (a.y + 0.5) * z);
     ctxOverlay.lineTo((b.x + 0.5) * z, (b.y + 0.5) * z);
     ctxOverlay.stroke();
+    ctxOverlay.restore();
     return;
   }
   const x0 = Math.min(a.x, b.x) * z, y0 = Math.min(a.y, b.y) * z;
@@ -973,14 +1046,23 @@ function drawShapePreview(cur) {
     ctxOverlay.ellipse(x0 + w / 2, y0 + h / 2, Math.abs(w / 2), Math.abs(h / 2), 0, 0, Math.PI * 2);
     ctxOverlay.stroke();
   }
+  ctxOverlay.restore();
 }
 
 function onWheel(e) {
-  if (e.ctrlKey || e.metaKey) {
-    e.preventDefault();
-    const step = (state.zoom < 1 || (state.zoom === 1 && e.deltaY > 0)) ? 0.25 : 1;
-    setZoom(state.zoom + (e.deltaY < 0 ? step : -step));
+  if (!state.project) return;
+  e.preventDefault();
+  const dir = e.deltaY < 0 ? 1 : -1;
+  const z = state.zoom;
+  let next;
+  if (z < 1 || (z === 1 && dir < 0)) {
+    next = z + dir * 0.25;
+  } else if (z > 8 || (z === 8 && dir > 0)) {
+    next = z + dir * 2;
+  } else {
+    next = z + dir;
   }
+  setZoom(next);
 }
 
 function afterEdit(light = false) {

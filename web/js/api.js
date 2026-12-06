@@ -86,6 +86,9 @@ export const api = {
   projects: () => req('/api/projects'),
   project: (id) => req(`/api/projects/${id}`),
   repackAsset: (id, body) => req(`/api/assets/${id}/repack`, { method: 'POST', body: JSON.stringify(body) }),
+  reprocessAsset: (id, body) => req(`/api/assets/${id}/reprocess`, { method: 'POST', body: JSON.stringify(body) }),
+  activateAssetVersion: (id, v) => req(`/api/assets/${id}/versions/${v}/activate`, { method: 'POST' }),
+  deleteAssetVersion: (id, v) => req(`/api/assets/${id}/versions/${v}`, { method: 'DELETE' }),
   exportAnim: (body) => req('/api/export', { method: 'POST', body: JSON.stringify(body) }),
 };
 

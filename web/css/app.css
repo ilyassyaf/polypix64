@@ -621,6 +621,9 @@ input[type=checkbox]:checked::before {
 .mini-sel { padding: 2px 24px 2px 7px; font-size: 12px; width: auto; height: 28px; background-color: var(--bg2); }
 .btn-row { display: flex; gap: 8px; align-items: center; }
 .cancel-btn { flex: 0 0 auto; width: auto !important; margin-top: 10px; }
+.input-action-row { display: flex; gap: 6px; align-items: stretch; }
+.input-action-row input { flex: 1; min-width: 0; }
+.input-action-row button { flex: 0 0 auto; white-space: nowrap; }
 
 .variants {
   display: grid;
@@ -629,12 +632,26 @@ input[type=checkbox]:checked::before {
   margin-top: 4px;
 }
 .variant-thumb {
+  position: relative;
   aspect-ratio: 1;
   border: 2px solid var(--line2);
   overflow: hidden;
   cursor: pointer;
   background: var(--bg);
   box-shadow: 2px 2px 0 var(--shadow);
+}
+.variant-thumb .take-badge {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  padding: 1px 4px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.1;
+  background: rgba(16, 14, 24, 0.82);
+  color: var(--text);
+  border: 1px solid var(--line2);
+  pointer-events: none;
 }
 .variant-thumb.active {
   border-color: var(--accent2);

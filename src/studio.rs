@@ -155,6 +155,7 @@ pub struct AnimateReq {
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
     pub keep_palette: bool,
+    pub count: u32,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
 }
@@ -193,6 +194,7 @@ impl Default for AnimateReq {
             key_tolerance: None,
             erode_px: None,
             keep_palette: false,
+            count: 1,
             ref_image_bytes: None,
         }
     }
@@ -451,6 +453,8 @@ pub struct VideoReq {
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
     pub keep_palette: bool,
+    pub count: u32,
+    pub loop_lock: bool,
 }
 
 impl Default for VideoReq {
@@ -488,6 +492,8 @@ impl Default for VideoReq {
             key_tolerance: None,
             erode_px: None,
             keep_palette: false,
+            count: 1,
+            loop_lock: true,
         }
     }
 }
@@ -1803,145 +1809,177 @@ impl StudioService {
                 &s.prompt_suffix,
             )
         };
+        let count = req.count.clamp(1, 4);
         let cw = ((frames * 256).clamp(1536, 2048) / 16) * 16;
-        let seed = random_seed(req.seed);
+        let base_seed = random_seed(req.seed);
 
-        let raw = if cfg.comfy.mode == ConnectionMode::Mock {
-            mock::generate_sheet(&p, frames, cw, 768, Some(seed))
-        } else {
-            let raws = self
-                .run_image_gen(
-                    &cfg,
-                    WorkflowParams {
-                        prompt: p.clone(),
-                        width: cw,
-                        height: 768,
-                        seed,
-                        steps: req.steps,
-                        cfg: req.cfg,
-                        batch: 1,
-                        init_image: None,
-                        mask_image: None,
-                        denoise: 1.0,
-                        unet: None,
-                        clip: None,
-                        vae: None,
-                        lora: None,
-                        lora_strength: req.lora_strength,
-                        sampler: None,
-                        scheduler: None,
-                        shift: None,
-                        negative_prompt: req.negative_prompt.clone(),
-                    },
-                )
-                .await?;
-            raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No sheet generated"))?
-        };
-
-        let bg_key = pipeline::dominant_border_color(&raw);
-        let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
-        let no_floor = pipeline::strip_floor_line(&keyed);
-        let work = pipeline::defringe_matte(&no_floor, bg_key, 0.85);
-        let mut pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames as usize);
-        let cleaned_pos: Vec<(RgbaImage, u32)> = pieces_pos
-            .iter()
-            .map(|(x, elev)| {
-                let k = pipeline::keep_main(x, 0.12);
-                let d = pipeline::drop_islands(&k, 0.004);
-                let df = pipeline::defringe_matte(&d, bg_key, 0.85);
-                (pipeline::trim(&df, 0), *elev)
-            })
-            .filter(|(x, _)| x.width() > 2 && x.height() > 2)
-            .collect();
-        if cleaned_pos.len() >= 2 {
-            pieces_pos = cleaned_pos;
-        }
-        let m_low = req.motion.to_ascii_lowercase();
-        let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
-        let is_death = m_low.contains("death");
-        let norm_h = req.stabilize && !is_jump && !is_death;
-        let preserve_elev = is_jump;
-        let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, preserve_elev, 2);
-
-        let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        let mut base_fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut palette_locked = false;
         let mut locked_palette_vec: Option<Vec<String>> = None;
-        if fixed_pal.is_none() && req.keep_palette {
+        if base_fixed_pal.is_none() && req.keep_palette {
             if let Some(ref bytes) = req.ref_image_bytes {
                 if let Ok(ref_im) = pipeline::decode(bytes) {
                     if let Some(pal) = palette_from_ref_image(&ref_im, colors, use_cs) {
                         locked_palette_vec = Some(pal.clone());
-                        fixed_pal = Some(pal);
+                        base_fixed_pal = Some(pal);
                         palette_locked = true;
                     }
                 }
             }
         }
 
+        let m_low = req.motion.to_ascii_lowercase();
+        let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
+        let is_death = m_low.contains("death");
+        let norm_h = req.stabilize && !is_jump && !is_death;
+        let preserve_elev = is_jump;
         let omode = req
             .outline_mode
             .as_deref()
             .unwrap_or(if req.outline { "dark" } else { "none" });
         let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
-        let (out_frames, fixed) = finalize_anim_frames(
-            pieces,
-            size,
-            colors,
-            fixed_pal,
-            use_cs,
-            use_dm,
-            omode,
-            outline_col,
-            bg_key,
-            eff_anchor,
-            req.original_resolution,
-            false,
-        );
 
-        let beat_durations = prompt::compute_beat_durations(&req.motion, out_frames.len(), req.fps, req.impact);
-        let sheet_img = pipeline::strip(&out_frames, 0);
-        let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
-        let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
-        let gif_scale = (128 / fw.max(fh).max(1)).max(1);
-        let gif = pipeline::make_gif_with_durations(&out_frames, req.fps, Some(&beat_durations), gif_scale)?;
+        self.comfy.reset_cancel();
+        let mut records = Vec::new();
+        for idx in 0..count {
+            if idx > 0 && self.comfy.is_cancelled() {
+                break;
+            }
+            if count > 1 {
+                self.comfy
+                    .set_batch_stage(idx + 1, count, &format!("Take {}", idx + 1))
+                    .await;
+            }
+            let take_seed = base_seed.wrapping_add(idx as u64);
 
-        let aid = new_id();
-        let mut owned_names = Vec::new();
-        let mut files = vec![
-            ("source.png".to_string(), pipeline::encode(&raw)?),
-            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
-            ("anim.gif".to_string(), gif),
-        ];
-        for (i, f) in out_frames.iter().enumerate() {
-            let fnm = format!("frame_{i:02}.png");
-            owned_names.push(fnm.clone());
-            files.push((fnm, pipeline::encode(f)?));
+            let raw = if cfg.comfy.mode == ConnectionMode::Mock {
+                mock::generate_sheet(&p, frames, cw, 768, Some(take_seed))
+            } else {
+                let raws = self
+                    .run_image_gen(
+                        &cfg,
+                        WorkflowParams {
+                            prompt: p.clone(),
+                            width: cw,
+                            height: 768,
+                            seed: take_seed,
+                            steps: req.steps,
+                            cfg: req.cfg,
+                            batch: 1,
+                            init_image: None,
+                            mask_image: None,
+                            denoise: 1.0,
+                            unet: None,
+                            clip: None,
+                            vae: None,
+                            lora: None,
+                            lora_strength: req.lora_strength,
+                            sampler: None,
+                            scheduler: None,
+                            shift: None,
+                            negative_prompt: req.negative_prompt.clone(),
+                        },
+                    )
+                    .await?;
+                raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No sheet generated"))?
+            };
+
+            let bg_key = pipeline::dominant_border_color(&raw);
+            let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
+            let no_floor = pipeline::strip_floor_line(&keyed);
+            let work = pipeline::defringe_matte(&no_floor, bg_key, 0.85);
+            let mut pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames as usize);
+            let cleaned_pos: Vec<(RgbaImage, u32)> = pieces_pos
+                .iter()
+                .map(|(x, elev)| {
+                    let k = pipeline::keep_main(x, 0.12);
+                    let d = pipeline::drop_islands(&k, 0.004);
+                    let df = pipeline::defringe_matte(&d, bg_key, 0.85);
+                    (pipeline::trim(&df, 0), *elev)
+                })
+                .filter(|(x, _)| x.width() > 2 && x.height() > 2)
+                .collect();
+            if cleaned_pos.len() >= 2 {
+                pieces_pos = cleaned_pos;
+            }
+            let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, preserve_elev, 2);
+
+            let (out_frames, fixed) = finalize_anim_frames(
+                pieces,
+                size,
+                colors,
+                base_fixed_pal.clone(),
+                use_cs,
+                use_dm,
+                omode,
+                outline_col,
+                bg_key,
+                eff_anchor,
+                req.original_resolution,
+                false,
+            );
+
+            let beat_durations = prompt::compute_beat_durations(&req.motion, out_frames.len(), req.fps, req.impact);
+            let sheet_img = pipeline::strip(&out_frames, 0);
+            let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
+            let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
+            let gif_scale = (128 / fw.max(fh).max(1)).max(1);
+            let gif = pipeline::make_gif_with_durations(&out_frames, req.fps, Some(&beat_durations), gif_scale)?;
+
+            let aid = new_id();
+            let mut owned_names = Vec::new();
+            let mut files = vec![
+                ("source.png".to_string(), pipeline::encode(&raw)?),
+                ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+                ("anim.gif".to_string(), gif),
+            ];
+            for (i, f) in out_frames.iter().enumerate() {
+                let fnm = format!("frame_{i:02}.png");
+                owned_names.push(fnm.clone());
+                files.push((fnm, pipeline::encode(f)?));
+            }
+
+            let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let rec = self.store(
+                &cfg,
+                &aid,
+                "animation",
+                &req.prompt,
+                file_refs,
+                json!({
+                    "prompt": p, "motion": req.motion, "style": req.style, "view": req.view, "era": req.era,
+                    "frames": out_frames.len(), "fps": req.fps, "size": size, "colors": colors,
+                    "frame_width": fw, "frame_height": fh,
+                    "original_resolution": req.original_resolution,
+                    "anchor": eff_anchor, "impact": req.impact, "stabilize": req.stabilize,
+                    "frame_durations": beat_durations,
+                    "palette": fixed, "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                    "palette_locked": palette_locked, "locked_palette": locked_palette_vec,
+                    "key_tolerance": use_tol, "erode_px": use_erode,
+                    "color_space": use_cs, "dither_method": use_dm,
+                    "outline": omode != "none", "outline_mode": omode, "outline_color": outline_col,
+                    "seed": take_seed, "width": sheet_img.width(), "height": sheet_img.height(),
+                    "frame_files": owned_names,
+                    "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                }),
+            )?;
+            records.push(rec);
         }
-
-        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        self.store(
-            &cfg,
-            &aid,
-            "animation",
-            &req.prompt,
-            file_refs,
-            json!({
-                "prompt": p, "motion": req.motion, "style": req.style, "view": req.view, "era": req.era,
-                "frames": out_frames.len(), "fps": req.fps, "size": size, "colors": colors,
-                "frame_width": fw, "frame_height": fh,
-                "original_resolution": req.original_resolution,
-                "anchor": eff_anchor, "impact": req.impact, "stabilize": req.stabilize,
-                "frame_durations": beat_durations,
-                "palette": fixed, "palette_name": req.palette.as_deref().unwrap_or("auto"),
-                "palette_locked": palette_locked, "locked_palette": locked_palette_vec,
-                "key_tolerance": use_tol, "erode_px": use_erode,
-                "color_space": use_cs, "dither_method": use_dm,
-                "outline": omode != "none", "outline_mode": omode, "outline_color": outline_col,
-                "seed": req.seed, "width": sheet_img.width(), "height": sheet_img.height(),
-                "frame_files": owned_names,
-                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-            }),
-        )
+        if count > 1 {
+            self.comfy
+                .set_progress(crate::comfy::JobProgress::default())
+                .await;
+        }
+        if records.is_empty() {
+            bail!("Animation cancelled");
+        }
+        let mut primary = records[0].clone();
+        if records.len() > 1 {
+            if let Some(obj) = primary.as_object_mut() {
+                obj.insert("variants".into(), Value::Array(records));
+            }
+        }
+        Ok(primary)
     }
 
     pub async fn animate_video(&self, req: VideoReq) -> Result<Value> {
@@ -2184,49 +2222,15 @@ impl StudioService {
             }
         }
         let cond_img = start_plate.as_ref().or(init.as_ref());
-        let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
-            mock::generate_video(&p, video_size, video_size, length, Some(seed), cond_img)
-        } else if cfg.comfy.mode == ConnectionMode::Cloud {
-            let neg = req.negative_prompt.as_deref().unwrap_or(&s.video_negative_prompt);
-            self.cloud
-                .generate_video_frames(&cfg.cloud, &p, neg, video_size, video_size, length, seed, cond_img)
-                .await?
-        } else {
-            let _g = self.gpu_lock.lock().await;
-            let init_name = if let Some(im) = cond_img {
-                Some(self.comfy.upload_image(pipeline::encode(im)?, None).await?)
-            } else {
-                None
-            };
-            let wf = build_wan_workflow(
-                &cfg,
-                &p,
-                video_size,
-                video_size,
-                length,
-                seed,
-                init_name.as_deref(),
-                req.steps,
-                req.video_cfg,
-                Some(eff_shift),
-                req.negative_prompt.as_deref(),
-            );
-            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
-            let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
-            let mut v = Vec::with_capacity(bytes.len());
-            for b in bytes {
-                v.push(pipeline::decode(&b)?);
-            }
-            v
-        };
+        let count = req.count.clamp(1, 4);
+        let use_end_lock = is_moe && req.loop_lock && eff_loop && !is_destroy && cond_img.is_some();
 
-        let selected_indices = pipeline::pick_video_keyframe_indices(&raw_frames, frames as usize, eff_loop, is_cyclic);
-        let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        let mut base_fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut palette_locked = false;
-        if fixed_pal.is_none() && req.keep_palette && !is_destroy {
+        if base_fixed_pal.is_none() && req.keep_palette && !is_destroy {
             if let Some(ref im) = start_hero.as_ref().or(init.as_ref()) {
                 if let Some(pal) = palette_from_ref_image(im, colors, use_cs) {
-                    fixed_pal = Some(pal);
+                    base_fixed_pal = Some(pal);
                     palette_locked = true;
                 }
             }
@@ -2237,83 +2241,158 @@ impl StudioService {
             .unwrap_or(if req.outline { "dark" } else { "none" });
         let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
 
-        let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection(
-            &raw_frames,
-            &selected_indices,
-            &req.motion,
-            fps,
-            size,
-            colors,
-            fixed_pal,
-            use_cs,
-            use_dm,
-            omode,
-            outline_col,
-            eff_anchor,
-            req.original_resolution,
-            req.stabilize,
-            req.impact,
-            is_jump,
-            is_destroy,
-            use_tol,
-            use_erode,
-        )?;
-        let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
-        let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
+        let uploaded_init_name = if cfg.comfy.mode != ConnectionMode::Mock && cfg.comfy.mode != ConnectionMode::Cloud {
+            if let Some(im) = cond_img {
+                Some(self.comfy.upload_image(pipeline::encode(im)?, None).await?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
-        let aid = new_id();
-        let mut owned_names = Vec::new();
-        let mut raw_names = Vec::new();
-        let mut files = vec![
-            ("source.png".to_string(), pipeline::encode(&raw_frames[0])?),
-            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
-            ("anim.gif".to_string(), gif),
-        ];
-        if let Some(ref sp) = start_plate {
-            files.push(("start_plate.png".to_string(), pipeline::encode(sp)?));
+        self.comfy.reset_cancel();
+        let mut records = Vec::new();
+        for idx in 0..count {
+            if idx > 0 && self.comfy.is_cancelled() {
+                break;
+            }
+            if count > 1 {
+                self.comfy
+                    .set_batch_stage(idx + 1, count, &format!("Take {}", idx + 1))
+                    .await;
+            }
+            let take_seed = seed.wrapping_add(idx as u64);
+
+            let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
+                mock::generate_video(&p, video_size, video_size, length, Some(take_seed), cond_img)
+            } else if cfg.comfy.mode == ConnectionMode::Cloud {
+                let neg = req.negative_prompt.as_deref().unwrap_or(&s.video_negative_prompt);
+                self.cloud
+                    .generate_video_frames(&cfg.cloud, &p, neg, video_size, video_size, length, take_seed, cond_img)
+                    .await?
+            } else {
+                let _g = self.gpu_lock.lock().await;
+                let wf = build_wan_workflow(
+                    &cfg,
+                    &p,
+                    video_size,
+                    video_size,
+                    length,
+                    take_seed,
+                    uploaded_init_name.as_deref(),
+                    req.steps,
+                    req.video_cfg,
+                    Some(eff_shift),
+                    req.negative_prompt.as_deref(),
+                    use_end_lock,
+                );
+                let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
+                let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
+                let mut v = Vec::with_capacity(bytes.len());
+                for b in bytes {
+                    v.push(pipeline::decode(&b)?);
+                }
+                v
+            };
+
+            let selected_indices = pipeline::pick_video_keyframe_indices(&raw_frames, frames as usize, eff_loop, is_cyclic);
+            let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection(
+                &raw_frames,
+                &selected_indices,
+                &req.motion,
+                fps,
+                size,
+                colors,
+                base_fixed_pal.clone(),
+                use_cs,
+                use_dm,
+                omode,
+                outline_col,
+                eff_anchor,
+                req.original_resolution,
+                req.stabilize,
+                req.impact,
+                is_jump,
+                is_destroy,
+                use_tol,
+                use_erode,
+            )?;
+            let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
+            let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
+
+            let aid = new_id();
+            let mut owned_names = Vec::new();
+            let mut raw_names = Vec::new();
+            let mut files = vec![
+                ("source.png".to_string(), pipeline::encode(&raw_frames[0])?),
+                ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+                ("anim.gif".to_string(), gif),
+            ];
+            if let Some(ref sp) = start_plate {
+                files.push(("start_plate.png".to_string(), pipeline::encode(sp)?));
+            }
+            for (i, rf) in raw_frames.iter().enumerate() {
+                let rfn = format!("raw_{i:02}.png");
+                raw_names.push(rfn.clone());
+                files.push((rfn, pipeline::encode(rf)?));
+            }
+            for (i, f) in out_frames.iter().enumerate() {
+                let fnm = format!("frame_{i:02}.png");
+                owned_names.push(fnm.clone());
+                files.push((fnm, pipeline::encode(f)?));
+            }
+            let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let rec = self.store(
+                &cfg,
+                &aid,
+                "animation",
+                &req.prompt,
+                file_refs,
+                json!({
+                    "prompt": p, "motion_prompt": req.motion, "frames": out_frames.len(), "fps": fps,
+                    "size": size, "colors": colors, "palette": fixed,
+                    "frame_width": fw, "frame_height": fh,
+                    "original_resolution": req.original_resolution,
+                    "anchor": eff_anchor, "impact": req.impact, "stabilize": req.stabilize,
+                    "style": req.style, "view": req.view,
+                    "loop": req.loop_anim,
+                    "loop_lock": use_end_lock,
+                    "seed": take_seed,
+                    "key_tolerance": use_tol, "erode_px": use_erode,
+                    "color_space": use_cs, "dither_method": use_dm,
+                    "outline_mode": omode, "outline_color": outline_col,
+                    "frame_durations": beat_durations,
+                    "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                    "palette_locked": palette_locked,
+                    "width": sheet_img.width(), "height": sheet_img.height(),
+                    "model": if is_custom_vid { "custom-video-workflow" } else if is_moe { "wan2.2-i2v-14b-moe" } else { "wan2.2-ti2v-5b" },
+                    "frame_files": owned_names,
+                    "raw_frame_files": raw_names,
+                    "raw_frame_count": raw_frames.len(),
+                    "selected_indices": selected_indices,
+                    "rev": 1,
+                    "video_frames": raw_frames.len(), "warnings": Vec::<String>::new(),
+                    "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                }),
+            )?;
+            records.push(rec);
         }
-        for (i, rf) in raw_frames.iter().enumerate() {
-            let rfn = format!("raw_{i:02}.png");
-            raw_names.push(rfn.clone());
-            files.push((rfn, pipeline::encode(rf)?));
+        if count > 1 {
+            self.comfy
+                .set_progress(crate::comfy::JobProgress::default())
+                .await;
         }
-        for (i, f) in out_frames.iter().enumerate() {
-            let fnm = format!("frame_{i:02}.png");
-            owned_names.push(fnm.clone());
-            files.push((fnm, pipeline::encode(f)?));
+        if records.is_empty() {
+            bail!("Video animation cancelled");
         }
-        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-        self.store(
-            &cfg,
-            &aid,
-            "animation",
-            &req.prompt,
-            file_refs,
-            json!({
-                "prompt": p, "motion_prompt": req.motion, "frames": out_frames.len(), "fps": fps,
-                "size": size, "colors": colors, "palette": fixed,
-                "frame_width": fw, "frame_height": fh,
-                "original_resolution": req.original_resolution,
-                "anchor": eff_anchor, "impact": req.impact, "stabilize": req.stabilize,
-                "style": req.style, "view": req.view,
-                "loop": req.loop_anim,
-                "key_tolerance": use_tol, "erode_px": use_erode,
-                "color_space": use_cs, "dither_method": use_dm,
-                "outline_mode": omode, "outline_color": outline_col,
-                "frame_durations": beat_durations,
-                "palette_name": req.palette.as_deref().unwrap_or("auto"),
-                "palette_locked": palette_locked,
-                "width": sheet_img.width(), "height": sheet_img.height(),
-                "model": if is_custom_vid { "custom-video-workflow" } else if is_moe { "wan2.2-i2v-14b-moe" } else { "wan2.2-ti2v-5b" },
-                "frame_files": owned_names,
-                "raw_frame_files": raw_names,
-                "raw_frame_count": raw_frames.len(),
-                "selected_indices": selected_indices,
-                "rev": 1,
-                "video_frames": raw_frames.len(), "warnings": Vec::<String>::new(),
-                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-            }),
-        )
+        let mut primary = records[0].clone();
+        if records.len() > 1 {
+            if let Some(obj) = primary.as_object_mut() {
+                obj.insert("variants".into(), Value::Array(records));
+            }
+        }
+        Ok(primary)
     }
 
     pub async fn repack_video_asset(&self, aid: &str, req: RepackVideoReq) -> Result<Value> {
@@ -4641,6 +4720,7 @@ const IMMUTABLE_META_KEYS: &[&str] = &[
     "raw_variant_files",
     "has_raw_props",
     "variants",
+    "loop_lock",
     "backdrop",
     "versions",
     "active_version",

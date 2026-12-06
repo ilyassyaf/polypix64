@@ -1076,6 +1076,7 @@ pub fn build_wan_workflow(
     cfg_override: Option<f64>,
     shift_override: Option<f64>,
     negative_prompt: Option<&str>,
+    lock_end_frame: bool,
 ) -> Value {
     let s = &cfg.pipeline;
     let use_steps = steps.unwrap_or(s.video_steps).max(1);
@@ -1096,6 +1097,7 @@ pub fn build_wan_workflow(
                 ("{{height}}", json!(height)),
                 ("{{length}}", json!(length)),
                 ("{{image}}", json!(init_image.unwrap_or(""))),
+                ("{{end_image}}", json!(if lock_end_frame { init_image.unwrap_or("") } else { "" })),
                 ("{{steps}}", json!(use_steps)),
                 ("{{cfg}}", json!(use_cfg)),
                 ("{{shift}}", json!(use_shift)),
@@ -1121,6 +1123,8 @@ pub fn build_wan_workflow(
             s.wan_unet.as_str()
         };
         let split_step = (use_steps / 2).max(1).min(use_steps.saturating_sub(1).max(1));
+        let valid_init = init_image.filter(|x| !x.is_empty());
+        let use_first_last = lock_end_frame && valid_init.is_some();
         let mut wf = json!({
             "1": unet_loader_node(&s.wan_unet),
             "1b": unet_loader_node(low_unet),
@@ -1129,7 +1133,7 @@ pub fn build_wan_workflow(
             "4": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
             "5": { "class_type": "CLIPTextEncode", "inputs": { "text": use_neg, "clip": ["2", 0] } },
             "7": {
-                "class_type": "WanImageToVideo",
+                "class_type": if use_first_last { "WanFirstLastFrameToVideo" } else { "WanImageToVideo" },
                 "inputs": {
                     "positive": ["4", 0],
                     "negative": ["5", 0],
@@ -1141,9 +1145,12 @@ pub fn build_wan_workflow(
                 }
             }
         });
-        if let Some(init_img) = init_image.filter(|x| !x.is_empty()) {
+        if let Some(init_img) = valid_init {
             wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
             wf["7"]["inputs"]["start_image"] = json!(["20", 0]);
+            if use_first_last {
+                wf["7"]["inputs"]["end_image"] = json!(["20", 0]);
+            }
         }
 
         let mut hi_ref = json!(["1", 0]);
@@ -1669,7 +1676,7 @@ mod tests {
         cfg.pipeline.video_workflow_profile = "wan22_ti2v_5b".into();
         cfg.pipeline.video_lora = "wan2.2_4step.safetensors".into();
         cfg.pipeline.video_lora_strength = 0.85;
-        let wf = build_wan_workflow(&cfg, "walk", 480, 480, 17, 99, None, Some(12), Some(3.5), Some(5.5), Some("no blur"));
+        let wf = build_wan_workflow(&cfg, "walk", 480, 480, 17, 99, None, Some(12), Some(3.5), Some(5.5), Some("no blur"), false);
         assert_eq!(wf["8"]["inputs"]["steps"], json!(12));
         assert_eq!(wf["8"]["inputs"]["cfg"], json!(3.5));
         assert_eq!(wf["6"]["inputs"]["shift"], json!(5.5));
@@ -1693,7 +1700,7 @@ mod tests {
         cfg.pipeline.video_accel_lora_low = "lightx2v_low.safetensors".into();
         cfg.pipeline.video_lora = "wan2.2_animate_adapter_model.safetensors".into();
 
-        let wf = build_wan_workflow(&cfg, "slash", 512, 512, 33, 42, Some("plate.png"), None, None, None, None);
+        let wf = build_wan_workflow(&cfg, "slash", 512, 512, 33, 42, Some("plate.png"), None, None, None, None, false);
         assert_eq!(wf["1"]["class_type"], "UnetLoaderGGUF");
         assert_eq!(wf["1b"]["class_type"], "UnetLoaderGGUF");
         assert_eq!(wf["7"]["class_type"], "WanImageToVideo");
@@ -1778,7 +1785,7 @@ mod tests {
         assert_eq!(cfg.pipeline.workflow_profile, "z_image_turbo");
         assert_eq!(cfg.pipeline.video_workflow_profile, "wan22_i2v_14b_moe");
 
-        let wf_def = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("hero.png"), None, None, None, None);
+        let wf_def = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("hero.png"), None, None, None, None, false);
         assert_eq!(wf_def["1"]["class_type"], "UnetLoaderGGUF");
         assert_eq!(wf_def["1b"]["class_type"], "UnetLoaderGGUF");
         assert_eq!(wf_def["7"]["class_type"], "WanImageToVideo");
@@ -1786,7 +1793,7 @@ mod tests {
         assert_eq!(wf_def["8"]["inputs"]["steps"], json!(4));
 
         cfg.pipeline.video_workflow_profile = "wan22_ti2v_5b".into();
-        let wf_5b = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("hero.png"), None, None, None, None);
+        let wf_5b = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("hero.png"), None, None, None, None, false);
         assert_eq!(wf_5b["7"]["class_type"], "Wan22ImageToVideoLatent");
         assert_eq!(wf_5b["8"]["class_type"], "KSampler");
 
@@ -1798,12 +1805,32 @@ mod tests {
             "42": { "class_type": "SaveImage", "inputs": { "images": ["8", 0] } }
         })
         .to_string();
-        let wf_cust = build_wan_workflow(&cfg, "jump", 512, 512, 33, 555, Some("ninja.png"), Some(6), None, None, None);
+        let wf_cust = build_wan_workflow(&cfg, "jump", 512, 512, 33, 555, Some("ninja.png"), Some(6), None, None, None, false);
         assert_eq!(wf_cust["5"]["inputs"]["text"], json!("jump"));
         assert_eq!(wf_cust["7"]["inputs"]["image"], json!("ninja.png"));
         assert_eq!(wf_cust["8"]["inputs"]["seed"], json!(555));
         assert_eq!(wf_cust["8"]["inputs"]["steps"], json!(6));
         assert_eq!(wf_cust["8"]["inputs"]["length"], json!(33));
         assert_eq!(detect_save_node(&wf_cust, ""), "42");
+    }
+
+    #[test]
+    fn test_build_wan_moe_loop_lock_uses_first_last_frame_node() {
+        let mut cfg = AppConfig::default();
+        cfg.pipeline.video_workflow_profile = "wan22_i2v_14b_moe".into();
+
+        let wf_locked = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("start.png"), None, None, None, None, true);
+        assert_eq!(wf_locked["7"]["class_type"], "WanFirstLastFrameToVideo");
+        assert_eq!(wf_locked["7"]["inputs"]["start_image"], json!(["20", 0]));
+        assert_eq!(wf_locked["7"]["inputs"]["end_image"], json!(["20", 0]));
+
+        let wf_unlocked = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("start.png"), None, None, None, None, false);
+        assert_eq!(wf_unlocked["7"]["class_type"], "WanImageToVideo");
+        assert_eq!(wf_unlocked["7"]["inputs"]["start_image"], json!(["20", 0]));
+        assert!(wf_unlocked["7"]["inputs"].get("end_image").is_none());
+
+        let wf_no_init = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, None, None, None, None, None, true);
+        assert_eq!(wf_no_init["7"]["class_type"], "WanImageToVideo");
+        assert!(wf_no_init["7"]["inputs"].get("end_image").is_none());
     }
 }

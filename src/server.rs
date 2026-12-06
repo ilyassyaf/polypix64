@@ -342,6 +342,8 @@ pub struct VideoIn {
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
     pub keep_palette: bool,
+    pub count: u32,
+    pub loop_lock: bool,
 }
 
 impl Default for VideoIn {
@@ -379,6 +381,8 @@ impl Default for VideoIn {
             key_tolerance: None,
             erode_px: None,
             keep_palette: false,
+            count: 1,
+            loop_lock: true,
         }
     }
 }
@@ -417,6 +421,7 @@ pub struct AnimateIn {
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
     pub keep_palette: bool,
+    pub count: u32,
     pub image_b64: Option<String>,
 }
 
@@ -454,6 +459,7 @@ impl Default for AnimateIn {
             key_tolerance: None,
             erode_px: None,
             keep_palette: false,
+            count: 1,
             image_b64: None,
         }
     }
@@ -566,6 +572,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/engine/progress", get(api_engine_progress))
         .route("/api/engine/cancel", post(api_cancel_engine))
         .route("/api/prompt/preview", post(api_prompt_preview))
+        .route("/api/prompt/enhance-motion", post(api_enhance_motion))
         .route("/api/palettes", post(api_create_palette))
         .route("/api/palettes/{pid}", delete(api_delete_palette))
         .route("/api/palettes/import", post(api_import_palette))
@@ -878,6 +885,40 @@ async fn api_prompt_preview(State(st): State<AppState>, Json(body): Json<PromptP
     Json(json!({ "prompt": p }))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+struct EnhanceMotionIn {
+    prompt: String,
+    motion: String,
+    style: String,
+    view: String,
+    #[serde(rename = "loop")]
+    loop_anim: bool,
+}
+
+impl Default for EnhanceMotionIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            motion: String::new(),
+            style: "character".into(),
+            view: "side".into(),
+            loop_anim: true,
+        }
+    }
+}
+
+async fn api_enhance_motion(Json(body): Json<EnhanceMotionIn>) -> Json<Value> {
+    let expanded = prompt::expand_motion_description(
+        &body.prompt,
+        &body.motion,
+        &body.style,
+        &body.view,
+        body.loop_anim,
+    );
+    Json(json!({ "motion": expanded }))
+}
+
 async fn api_create_palette(
     State(st): State<AppState>,
     Json(body): Json<PaletteSaveIn>,
@@ -983,6 +1024,7 @@ async fn api_animate(
             key_tolerance: body.key_tolerance,
             erode_px: body.erode_px,
             keep_palette: body.keep_palette,
+            count: body.count,
             ref_image_bytes,
         })
         .await
@@ -1032,6 +1074,8 @@ async fn api_animate_video(
             key_tolerance: body.key_tolerance,
             erode_px: body.erode_px,
             keep_palette: body.keep_palette,
+            count: body.count,
+            loop_lock: body.loop_lock,
         })
         .await
         .map(Json)
@@ -2033,5 +2077,66 @@ mod tests {
         assert_eq!(sc, StatusCode::OK);
         assert_eq!(tr_v2["size"], 48);
         assert_eq!(tr_v2["versions"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn enhance_motion_and_multi_take_animate_work() {
+        let (st, _dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+
+        let (sc, enh) = post_json(
+            &app,
+            "/api/prompt/enhance-motion",
+            json!({
+                "prompt": "silver knight",
+                "motion": "walk",
+                "style": "character",
+                "view": "side",
+                "loop": true
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        let m = enh["motion"].as_str().unwrap();
+        assert!(m.len() > 40);
+        assert!(m.contains("walking cycle"));
+        assert!(m.contains("seamless loop"));
+
+        let (sc, sheet_multi) = post_json(
+            &app,
+            "/api/animate",
+            json!({"prompt": "silver knight", "motion": "walk", "frames": 4, "size": 32, "count": 2, "seed": 42}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        let vars = sheet_multi["variants"].as_array().unwrap();
+        assert_eq!(vars.len(), 2);
+        assert_ne!(vars[0]["id"], vars[1]["id"]);
+        assert_eq!(vars[0]["seed"], 42);
+        assert_eq!(vars[1]["seed"], 43);
+
+        let (sc, vid_multi) = post_json(
+            &app,
+            "/api/animate-video",
+            json!({
+                "prompt": "silver knight",
+                "motion": "walk",
+                "frames": 6,
+                "size": 32,
+                "video_size": 256,
+                "count": 2,
+                "loop": true,
+                "loop_lock": true,
+                "seed": 100
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        let vvars = vid_multi["variants"].as_array().unwrap();
+        assert_eq!(vvars.len(), 2);
+        assert_ne!(vvars[0]["id"], vvars[1]["id"]);
+        assert_eq!(vvars[0]["seed"], 100);
+        assert_eq!(vvars[1]["seed"], 101);
+        assert!(vvars[0].get("loop_lock").is_some());
     }
 }

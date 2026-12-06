@@ -868,6 +868,40 @@ function wireLeft() {
 
   $('btnAnimate').dataset.label = 'Animate Cart';
   $('btnAnimate').onclick = animate;
+  if ($('btnCancelAnim')) {
+    $('btnCancelAnim').onclick = async () => {
+      await api.cancelEngine();
+      await api.interrupt();
+      toast('Animation cancel requested');
+    };
+  }
+  if ($('btnEnhanceMotion')) {
+    $('btnEnhanceMotion').onclick = async () => {
+      try {
+        const res = await api.enhanceMotion({
+          prompt: $('animPrompt').value.trim() || $('genPrompt').value.trim(),
+          motion: $('animMotion').value.trim(),
+          style: $('animStyle').value,
+          view: $('animView').value,
+          loop: $('animLoop')?.checked ?? true,
+        });
+        if (res && res.motion) {
+          $('animMotion').value = res.motion;
+          $('animMotion').focus();
+          toast('Motion prompt enhanced');
+        }
+      } catch (e) {
+        toast('Enhance failed: ' + (e.message || e), true);
+      }
+    };
+  }
+  if ($('animLoop') && $('animLoopLock')) {
+    const syncLoopLock = () => {
+      $('animLoopLock').disabled = !$('animLoop').checked;
+    };
+    $('animLoop').onchange = syncLoopLock;
+    syncLoopLock();
+  }
   if ($('btnReprocessAnim')) $('btnReprocessAnim').onclick = () => runReprocess($('btnReprocessAnim'), buildAnimReprocessPayload);
   $('btnEdit').dataset.label = 'Patch ROM Sprite';
   $('btnEdit').onclick = editSprite;
@@ -1423,6 +1457,30 @@ function initTilePaintGrid() {
   cv.onpointercancel = () => { tilePaint.painting = false; };
 }
 
+function renderAnimVariants(variants) {
+  const strip = $('animVariantStrip');
+  if (!strip) return;
+  if (!variants || variants.length <= 1) {
+    strip.hidden = true;
+    strip.innerHTML = '';
+    return;
+  }
+  strip.hidden = false;
+  strip.innerHTML = '';
+  variants.forEach((v, i) => {
+    const d = document.createElement('div');
+    d.className = 'variant-thumb' + (i === 0 ? ' active' : '');
+    d.title = `Take ${i + 1}${v.seed != null ? ` · seed ${v.seed}` : ''}`;
+    const imgSrc = v.gif_url || v.sheet_url || v.url;
+    d.innerHTML = `<span class="take-badge">#${i + 1}</span><img src="${imgSrc}" alt="take ${i + 1}" />`;
+    d.onclick = async () => {
+      [...strip.children].forEach((c) => c.classList.toggle('active', c === d));
+      await useAnimation(v);
+    };
+    strip.appendChild(d);
+  });
+}
+
 async function animate() {
   const useTurn = $('animTurnaround')?.checked;
   const useVideo = !useTurn && $('animVideo').checked;
@@ -1438,6 +1496,7 @@ async function animate() {
 
   await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (useVideo ? 'Rendering video' : 'Animating'), async () => {
     if (useTurn) {
+      renderAnimVariants([]);
       const rec = await api.turnaround({
         prompt: prompt || 'character sprite',
         directions: parseInt($('animTurnDirs')?.value, 10) || 4,
@@ -1469,11 +1528,13 @@ async function animate() {
       loadHistory();
       return;
     }
+    const loopOn = $('animLoop')?.checked ?? true;
     const body = {
       prompt: prompt || 'character sprite',
       motion: $('animMotion').value,
       frames: parseInt($('animFrames').value, 10),
       fps: parseInt($('animFps').value, 10),
+      count: parseInt($('animCount')?.value, 10) || 1,
       size,
       original_resolution,
       colors: parseInt($('animColors').value, 10),
@@ -1503,19 +1564,22 @@ async function animate() {
       ? await api.animateVideo({
           ...body,
           image_b64: ($('animFromCanvas').checked || lockPal) ? frameDataURL() : null,
-          loop: $('animLoop').checked,
+          loop: loopOn,
+          loop_lock: loopOn && ($('animLoopLock')?.checked ?? true),
           motion_gain: parseFloat($('animGain').value),
           video_size: parseInt($('animVideoSize').value, 10),
           steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
         })
       : await api.animate(body);
     await useAnimation(rec);
+    renderAnimVariants(rec.variants || []);
+    const takeNote = rec.variants && rec.variants.length > 1 ? ` · ${rec.variants.length} takes` : '';
     toast(useVideo
-      ? `${rec.frames} frames from a ${rec.video_frames}-frame Wan clip · ${rec.elapsed}s`
+      ? `${rec.frames} frames from a ${rec.video_frames}-frame Wan clip${takeNote} · ${rec.elapsed}s`
         + (rec.warnings && rec.warnings.length ? ` · ⚠ ${rec.warnings[0]}` : '')
-      : `${rec.frames} frames · ${rec.fps} fps${rec.original_resolution ? ' · original' : ''}`);
+      : `${rec.frames} frames · ${rec.fps} fps${rec.original_resolution ? ' · original' : ''}${takeNote}`);
     loadHistory();
-  });
+  }, $('btnCancelAnim'));
 }
 
 async function pixelate() {

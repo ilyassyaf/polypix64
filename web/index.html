@@ -258,16 +258,22 @@
           placeholder="a knight in silver armour with a round shield"></textarea>
       </label>
       <div class="chips" id="motionPresets"></div>
-      <label class="field">
+      <div class="field">
         <span class="label">Motion</span>
-        <input id="animMotion" value="walking to the right, smooth loop" />
-      </label>
-      <div class="row2">
+        <div class="input-action-row">
+          <input id="animMotion" value="walking to the right, smooth loop" />
+          <button class="btn ghost tiny" id="btnEnhanceMotion" type="button" title="Expand short motion cue into detailed biomechanics, secondary motion &amp; loop timing">✨ Enhance</button>
+        </div>
+      </div>
+      <div class="row3">
         <label class="field"><span class="label">Frames</span>
           <select id="animFrames"><option>4</option><option selected>6</option><option>8</option><option>10</option><option>12</option></select>
         </label>
         <label class="field"><span class="label">FPS</span>
           <select id="animFps"><option>6</option><option>8</option><option selected>10</option><option>12</option><option>16</option></select>
+        </label>
+        <label class="field"><span class="label">Takes</span>
+          <select id="animCount" title="Generate multiple animation takes with incremented seeds to pick the cleanest motion"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
         </label>
       </div>
       <div class="sec-head">Pixel Output</div>
@@ -379,6 +385,9 @@
       <div class="video-opts" id="videoOpts" hidden>
         <label class="check"><input type="checkbox" id="animFromCanvas" checked /> start from the sprite on the canvas</label>
         <label class="check"><input type="checkbox" id="animLoop" checked /> seamless loop (matches start &amp; end)</label>
+        <label class="check" title="Locks both start &amp; end frames to your starting sprite using WanFirstLastFrameToVideo (Wan 2.2 14B MoE) for a true seamless loop">
+          <input type="checkbox" id="animLoopLock" checked /> first+last frame loop lock (14B MoE)
+        </label>
         <label class="field"><span class="label">Motion gain <b id="animGainVal">1.4</b>×</span>
           <input type="range" id="animGain" min="1" max="2.0" step="0.1" value="1.4" />
         </label>
@@ -390,11 +399,15 @@
         </div>
       </div>
       <div class="tab-actions">
-        <button class="btn primary big" id="btnAnimate">
-          <span class="spinner"></span><span class="lbl">Animate Cart</span>
-        </button>
+        <div class="btn-row">
+          <button class="btn primary big" id="btnAnimate">
+            <span class="spinner"></span><span class="lbl">Animate Cart</span>
+          </button>
+          <button class="btn ghost big cancel-btn" id="btnCancelAnim" type="button" hidden>Cancel</button>
+        </div>
         <button class="btn ghost big reprocess-btn" id="btnReprocessAnim" type="button" hidden title="Re-process saved raw animation/video frames with current size, palette, dither &amp; timing (instant, no GPU)">⚡ Re-process Raw</button>
       </div>
+      <div class="variants" id="animVariantStrip" hidden></div>
       <p class="hint" id="animHint">Sprite sheet: one image in, N aligned frames out — same palette on every frame.</p>
     </section>
 

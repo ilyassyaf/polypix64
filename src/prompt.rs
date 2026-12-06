@@ -905,7 +905,7 @@ pub fn build_video_prompt_ex(
     };
 
     let cam = format!(
-        "fixed locked {view_lbl} camera, plain solid pure white #FFFFFF background, no scenery, no floor line, no ground shadow, no text, no watermark"
+        "fixed locked {view_lbl} camera, crisp nearest-neighbor pixel art blocks, quantized stepped sprite animation cadence, zero motion blur, zero anti-aliasing, strictly locked sprite scale and camera framing, plain solid pure white #FFFFFF background, no scenery, no floor line, no ground shadow, no text, no watermark"
     );
     [
         "2D pixel art sprite animation,".to_string(),
@@ -916,6 +916,124 @@ pub fn build_video_prompt_ex(
         cam,
     ]
     .join(", ")
+}
+
+/// Deterministically expands a short motion cue into detailed biomechanics,
+/// secondary follow-through, stepped sprite timing, and loop return phrasing.
+pub fn expand_motion_description(
+    subject: &str,
+    motion: &str,
+    style: &str,
+    view: &str,
+    loop_anim: bool,
+) -> String {
+    let trimmed = motion.trim().trim_end_matches('.');
+    let m_low = trimmed.to_ascii_lowercase();
+    let is_destroy = has_word(
+        &m_low,
+        &[
+            "death", "die", "defeat", "collapse", "explode", "explosion", "blast",
+            "destroy", "crumble", "shatter",
+        ],
+    );
+    let is_non_char = matches!(style, "building" | "prop" | "vehicle" | "effect" | "item" | "ui");
+    let view_lbl = VIEWS
+        .iter()
+        .find(|(k, _)| *k == view)
+        .map(|(_, n)| *n)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("side view");
+
+    let secondary = if is_non_char {
+        "with subtle surface detail recoil, crisp silhouette readability, and locked pivot alignment"
+    } else {
+        "with subtle secondary follow-through on cloak, hair, or gear and crisp silhouette readability"
+    };
+
+    if trimmed.len() > 140 && trimmed.contains(',') {
+        let mut out = trimmed.to_string();
+        if !m_low.contains("secondary") && !m_low.contains("follow-through") {
+            out.push_str(", ");
+            out.push_str(secondary);
+        }
+        if !m_low.contains("stepped") && !m_low.contains("sprite") {
+            out.push_str(", quantized stepped 2D sprite timing");
+        }
+        if loop_anim && !is_destroy && !m_low.contains("loop") && !m_low.contains("return") {
+            out.push_str(", returning cleanly to the exact starting pose for a seamless loop");
+        }
+        return out;
+    }
+
+    let subj_hint = strip_backdrop(subject);
+    let has_subj = !subj_hint.is_empty() && trimmed.len() < 48;
+    let body = if is_destroy && has_word(&m_low, &["explode", "explosion", "blast", "destroy", "crumble", "shatter"]) {
+        format!(
+            "anticipation crack and bright core flash in {view_lbl}, explosive outward burst with flying pixel debris and billowing smoke, then settling into smoldering rubble, quantized stepped 2D sprite timing, no loop"
+        )
+    } else if is_destroy {
+        format!(
+            "sudden impact flinch and weight collapse in {view_lbl}, knees buckling downward into a crisp defeated sprawl {secondary}, quantized stepped 2D sprite timing, final pose held"
+        )
+    } else if has_word(&m_low, &["walk", "walking", "stride", "march"]) {
+        format!(
+            "steady two-step walking cycle in place in {view_lbl}, crisp contact-passing-stride footwork, subtle vertical torso bob, counter-swinging arms {secondary}"
+        )
+    } else if has_word(&m_low, &["run", "running", "sprint", "sprinting", "dash"]) {
+        format!(
+            "energetic forward-leaning running cycle in {view_lbl}, high knee drive, pumping arms, brisk weight shift {secondary}"
+        )
+    } else if has_word(&m_low, &["idle", "breathing", "stance", "breathe", "stand"]) {
+        format!(
+            "calm breathing idle stance in {view_lbl}, gentle chest rise and shoulder settle, slight weapon or hand sway, planted feet {secondary}"
+        )
+    } else if has_word(&m_low, &["slash", "attack", "swing", "strike", "punch", "kick", "sword", "blade"]) {
+        format!(
+            "crisp wind-up anticipation pulling weapon back in {view_lbl}, fast decisive forward strike arc with clear smear silhouette, brief impact settle {secondary}"
+        )
+    } else if has_word(&m_low, &["jump", "leap", "hop", "bounce"]) {
+        format!(
+            "deep knee crouch anticipation in {view_lbl}, explosive upward spring with tucked limbs at apex, clean cushioned landing compression {secondary}"
+        )
+    } else if has_word(&m_low, &["cast", "spell", "magic", "charge", "burst"]) {
+        format!(
+            "focused stance gathering energy in {view_lbl}, raising staff or hands with bright spark buildup, crisp forward spell release and recoil {secondary}"
+        )
+    } else if has_word(&m_low, &["shoot", "fire", "bow", "arrow", "laser", "cannon", "beam"]) {
+        format!(
+            "steady aim lock in {view_lbl}, crisp muzzle or bowstring release with bright flash and sharp kickback recoil {secondary}"
+        )
+    } else if has_word(&m_low, &["fly", "flying", "hover", "hovering", "float", "floating", "flap"]) {
+        format!(
+            "buoyant hovering motion in {view_lbl}, rhythmic wing or thruster beats with gentle vertical bob {secondary}"
+        )
+    } else if has_word(&m_low, &["hurt", "hit", "recoil", "stagger", "damage"]) {
+        format!(
+            "sharp knockback flinch in {view_lbl}, torso snapping backward briefly on impact before bracing upright {secondary}"
+        )
+    } else if has_word(&m_low, &["spin", "spinning", "rotate", "rotating", "roll", "dodge"]) {
+        format!(
+            "tight centered 360-degree turn or evasive roll in {view_lbl}, readable key silhouettes through every quarter turn {secondary}"
+        )
+    } else if trimmed.is_empty() {
+        format!(
+            "readable key-pose action in {view_lbl}, clear anticipation, decisive main beat, and crisp silhouette {secondary}"
+        )
+    } else {
+        format!(
+            "{trimmed} in {view_lbl} with clear anticipation wind-up, decisive action arc, and {secondary}"
+        )
+    };
+
+    let mut result = if has_subj && !m_low.contains(&subj_hint.to_ascii_lowercase()) {
+        format!("{body}, tailored to {subj_hint}")
+    } else {
+        body
+    };
+    if loop_anim && !is_destroy {
+        result.push_str(", quantized stepped 2D sprite timing, returning cleanly to the exact starting pose for a seamless loop");
+    }
+    result
 }
 
 pub fn build_edit_prompt(
@@ -1221,5 +1339,33 @@ mod tests {
         assert!(!ui.contains("legs and arms"));
         assert!(!ui.contains("no frame, no border"));
         assert!(!ui.contains("pose looking"));
+    }
+
+    #[test]
+    fn test_expand_motion_description_covers_common_and_custom_motions() {
+        let walk = expand_motion_description("silver knight", "walk", "character", "side", true);
+        assert!(walk.contains("two-step walking cycle"));
+        assert!(walk.contains("seamless loop"));
+        assert!(walk.contains("silver knight"));
+
+        let slash = expand_motion_description("samurai", "sword slash", "character", "side", true);
+        assert!(slash.contains("wind-up anticipation"));
+        assert!(slash.contains("seamless loop"));
+
+        let death = expand_motion_description("goblin", "death", "creature", "side", true);
+        assert!(death.contains("final pose held"));
+        assert!(!death.contains("seamless loop"));
+
+        let custom = expand_motion_description("jester", "juggling fireballs", "character", "front", true);
+        assert!(custom.contains("juggling fireballs"));
+        assert!(custom.contains("anticipation"));
+        assert!(custom.contains("seamless loop"));
+    }
+
+    #[test]
+    fn test_video_prompt_includes_stepped_pixel_cadence() {
+        let vp = build_video_prompt_ex("a knight", "walk", 24, "16bit", "character", "side", true, "auto", "");
+        assert!(vp.contains("quantized stepped sprite animation cadence"));
+        assert!(vp.contains("zero motion blur"));
     }
 }

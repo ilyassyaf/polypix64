@@ -1,6 +1,6 @@
 # PolyPix64
 
-> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 20-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI backend.
+> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 20-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI / Cloud BYOK backends.
 
 [![Release v1.2.0](https://img.shields.io/badge/release-v1.2.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
@@ -13,37 +13,62 @@
 
 ---
 
-## Highlights
-
-| Surface | What it does |
-|---|---|
-| **Studio UI (`/`)** | 12 sprite styles, 10 retro eras, shading/lighting/facing controls, non-square grids, 1–4 variants, pixel editor (pencil, eraser, fill, colour replace, shade, line, rect, ellipse, symmetry, flip/rotate, onion skin), layers, frame timeline, 25+ palettes + `.gpl`/`.hex` import, and 5 console themes (**PolyPix 64**, **Fami Light**, **9999-in-1 Brick**, **Aseprite Slate**, **Pocket Boy**). |
-| **Pixel Pipeline (`src/pipeline.rs`)** | Oklab & RGB k-means++ quantization, Bayer 2×2/4×4/8×8 + Floyd-Steinberg + Atkinson dithering, `smart` / `flood` / `global` chroma-key with enclosed-pocket removal, autocorrelation grid snapping, 5 outline modes (`dark`, `selective`, `custom`, `inline`, `none`), seamless tile wrapping + seam scoring, and valley-split sprite sheet slicing. |
-| **Game Exports (`src/exporters.rs`)** | Animated GIF, lossless animated WebP, APNG, spec-compliant binary Aseprite (`.ase`), Phaser / Godot / generic Atlas JSON, and `.zip` game bundles. |
-| **Decoupled ComfyUI (`src/comfy.rs`)** | Connect to any **External** ComfyUI URL (`http://127.0.0.1:8188`), let PolyPix64 launch a **Managed** local ComfyUI folder on demand, or run offline with the built-in **9999-in-1 Demo Chip** (`--mock`). |
-| **CLI & 17-Tool MCP (`src/mcp.rs`)** | Full CLI subcommands (`serve`, `generate`, `animate`, `edit`, `tileset`, `pixelate`, `repalette`, `export`, `mcp`, …) and line-delimited JSON-RPC 2.0 MCP stdio server with `polypix64://guide`. |
-
----
-
 ## Real GPU Output Gallery
 
-Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU** via **ComfyUI + Z-Image-Turbo fp8 + Pixel Art LoRA**:
+Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via **ComfyUI + Z-Image-Turbo + Wan 2.2 I2V-A14B MoE (Q4_K_S GGUF + LightX2V 4-step + Pixel-Animate LoRA)**:
 
-| Sprite (`64×64`) | Sprite Sheet (`6 frames, 384×64`) | Seamless Tile (`32×32`, 3×3) | Pixelate (`48×50`, PICO-8 + Floyd) |
-| :---: | :---: | :---: | :---: |
-| ![Wizard Sprite](docs/screenshots/sample-wizard.png) | ![Knight Walk Sheet](docs/screenshots/sample-knight-sheet.png) | ![Mossy Dungeon Tile](docs/screenshots/sample-tile.png) | ![Pixelate PICO-8](docs/screenshots/sample-pixelate-pico8.png) |
+| Knight Walk (Wan 2.2 14B) | Knight Slash (Wan 2.2 14B) | Ninja Jump (Repacked 8f @ 12 FPS) |
+| :---: | :---: | :---: |
+| ![Knight Walk Animation](docs/screenshots/anim-knight-walk.gif) | ![Knight Slash Animation](docs/screenshots/anim-knight-slash.gif) | ![Ninja Jump Animation](docs/screenshots/anim-ninja-jump.gif) |
+
+| Sprite (`64×64`) | Seamless Tile (`32×32`, 3×3) | Pixelate (`48×50`, PICO-8 + Floyd) |
+| :---: | :---: | :---: |
+| ![Wizard Sprite](docs/screenshots/sample-wizard.png) | ![Mossy Dungeon Tile](docs/screenshots/sample-tile.png) | ![Pixelate PICO-8](docs/screenshots/sample-pixelate-pico8.png) |
 
 ---
 
-## Themes, Setup Wizard & Settings
+## Studio Highlights
 
-| Fami Light Theme | Cartridge Setup Wizard | Tabbed Settings Modal |
-| :---: | :---: | :---: |
-| ![Fami Light Theme](docs/screenshots/studio-light.png) | ![Cartridge Setup Wizard](docs/screenshots/wizard-setup.png) | ![Settings Modal](docs/screenshots/settings-modal.png) |
+| Interactive Clip Frame Picker (`POST /api/assets/{id}/repack`) | Fami Light Theme |
+| :---: | :---: |
+| ![Clip Frame Picker Modal](docs/screenshots/clip-picker.png) | ![Fami Light Theme](docs/screenshots/studio-light.png) |
 
-- **Cartridge Setup Wizard** (`Help` button in the topbar): Auto-probes `127.0.0.1:8188` on first boot, lets you pick **Connect to Running ComfyUI URL**, **Point to Existing ComfyUI Folder**, or **Guided Setup / Offline Demo Chip**, and queries ComfyUI's `/object_info` API to verify required nodes and model folders (`diffusion_models/`, `text_encoders/`, `vae/`, `loras/`).
-- **Settings Modal** (`⚙` button): **Engine Connection** tab (mode, URL, managed folder, Python executable, launch flags, **Test Connection**) and **Models & Defaults** tab (live UNet/GGUF, CLIP, VAE, LoRA, Sampler, and Scheduler selectors fetched from ComfyUI).
-- Configuration persists to `polypix64.json` (checked beside `polypix64.exe` first for portable setups, otherwise `%APPDATA%\polypix64\polypix64.json`, or `POLYPIX_CONFIG`).
+| Cartridge Setup Wizard | Tabbed Settings Modal |
+| :---: | :---: |
+| ![Cartridge Setup Wizard](docs/screenshots/wizard-setup.png) | ![Settings Modal](docs/screenshots/settings-modal.png) |
+
+---
+
+## Features
+
+### AI Generation & Wan 2.2 Video Animation
+- **Prompted Sprite Generation**: 12 sprite styles, 10 retro eras, shading/lighting/facing/view controls (`side`, `top`, `iso`, `front`, `three_quarter`, `back`), arbitrary `W×H` resolutions up to `1024×1024`, **Original (AI)** passthrough mode, 1–4 batch variants, editable prompt templates/presets, and `raw prompt` bypass.
+- **Wan 2.2 I2V-A14B MoE 4-Step Video Animation**: Dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step distilled LoRAs + `Wan2-2-pixel-animate` LoRA with cyclic loop period locking (`21f`) and multi-view action/destruction choreography (`walk`, `slash`, `jump`, `fly`, `shoot`, `explode`).
+- **Character Turnarounds & Masked Edit**: Reference-locked 4-direction and 8-direction RPG character turnarounds, plus in-place masked img2img editing (`blend new colours` option) from brush masks or selections.
+
+### Interactive Post-Generation Clip Frame Picker
+- **Zero-GPU Re-Packing**: Raw Wan 2.2 clip frames (`raw_00..png`) are persisted per animated asset so you can open **Clip (`N/M`)** in the timeline and change frame count (`4`, `6`, `8`, `12`, or custom frame picks), FPS, and loop/impact timing in ~200–300 ms without re-running GPU generation.
+
+### Pro Pixel-Art Editor & Animation Timeline
+- **Full Pixel Toolset**: Pencil, eraser, flood fill, colour replace, shade/darken-lighten, line/rectangle/ellipse (outline & filled), horizontal/vertical/quad symmetry guides, flip/rotate/nudge, and right-click erase/eyedropper/context menus.
+- **Selection & Masking**: Marquee, magic wand, and freehand lasso selection with Cut/Copy/Paste (`Ctrl+X/C/V`), arrow nudge, and **Selection → Edit Mask**.
+- **Multi-Layer Timeline**: Layer opacity/visibility/reordering/merge-down, named animation tags (`idle`, `walk`, `attack`), per-frame `duration_ms`, dual onion skinning, ping-pong playback, customizable hotkeys (`Settings → Hotkeys & Input`), and 5 retro console themes (**PolyPix 64**, **Fami Light**, **9999-in-1 Brick**, **Aseprite Slate**, **Pocket Boy**).
+
+### Seamless Tilesets, Auto-Tiling & Biome Sheets
+- **16-Tile & 47-Tile Blob Auto-Tiles**: Generate connected terrain tilesets from a prompt or the active canvas with **Flat Ground Blend** (organic pixel-cluster transitions without dark bevels) or **Raised Ledge / Wall** styling, plus pre-quantization seamless blending (`offset_blend`).
+- **Multi-Tile Biome Sheet Generator**: Generate cohesive ground variants, 2-texture path auto-tile transitions, and transparent scatter props on a locked palette (`POST /api/tiles/biome`, `polypix64 tileset --biome`, `make_biome_tileset`), and test live on the interactive **9×7 Multi-Brush Paint Grid** (`Path (Auto)`, `Ground`, `Prop`).
+
+### Precision Pixel Pipeline & Chroma Keying
+- **Chroma Greenscreen & Hue-Band Keying**: Create defaults to `chroma_auto` (`#00FF00` / `#FF00FF` contrasting backdrop) paired with `smart` / `flood` / `global` chroma-keying, hue-band green/magenta shadow removal, edge spill suppression, and enclosed-pocket cleanup.
+- **Quantization, Dithering & Grids**: Perceptual Oklab & RGB k-means++ quantization, Bayer 2×2/4×4/8×8 + Floyd-Steinberg + Atkinson dithering, autocorrelation grid snapping, 5 outline modes (`dark`, `selective`, `custom`, `inline`, `none`), and 25+ built-in palettes + `.gpl`/`.hex` import/export.
+
+### Game-Engine & Project Exports
+- **Portable `.pp64` Projects**: Single-file `.pp64` archives storing lossless per-layer PNGs, palette, animation tags, per-frame durations, and undo history, alongside shareable `.json` settings profiles (with cloud API keys stripped).
+- **Engine-Ready Exports**: Binary Aseprite (`.ase` with `0x2018` Tags chunk), **Godot 4** `SpriteFrames` & `TileSet` `.tres` (`terrains_peering_bit/*`), **Tiled** `.tsx` (`<wangsets>`), Phaser JSON, Unity Slices, animated GIF, lossless animated WebP, APNG, and `.zip` game bundles.
+
+### Flexible Engine Backends
+- **Local ComfyUI**: Connect to any **External** ComfyUI URL (`http://127.0.0.1:8188`) or let PolyPix64 launch a **Managed** local ComfyUI folder with live WebSocket step progress, batch cancel, and a built-in resumable HuggingFace model downloader in the **Cartridge Setup Wizard**.
+- **Cloud APIs (BYOK) & Offline Demo Chip**: Run against **Seedance**, **Kling**, **Wan Cloud**, **fal.ai**, **Replicate**, or custom OpenAI/HTTP endpoints, or run 100% offline with the built-in **9999-in-1 Demo Chip** (`--mock`).
 
 ---
 
@@ -83,7 +108,8 @@ polypix64 generate "a blue wizard holding a glowing staff" --size 64 --colors 24
 polypix64 animate "a knight in silver armour" --motion "walking cycle" --frames 6 -o knight.gif
 polypix64 edit wizard.png "give him a red cloak" --strength 0.55 -o wizard_red.png
 polypix64 tileset "mossy dungeon stone floor" --size 32 --mode offset_blend -o tile.png
-polypix64 pixelate photo.png --width 48 --palette pico8 --dither --outline -o sprite.png
+polypix64 tileset "mossy stone" --biome --size 32 -o biome.png
+polypix64 pixelate ./raw/*.png --out-dir ./out --size 48 --palette pico8 --dither-method floyd
 polypix64 repalette sprite.png --palette gameboy -o gb.png
 polypix64 export frame_00.png frame_01.png --format ase --fps 10 -o hero.ase
 polypix64 palettes | styles | models | settings | gallery | health
@@ -92,7 +118,7 @@ polypix64 mcp [--mock]
 
 ---
 
-## MCP Server (17 Tools + `polypix64://guide`)
+## MCP Server (20 Tools + `polypix64://guide`)
 
 Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) at the binary:
 
@@ -107,7 +133,7 @@ Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) 
 }
 ```
 
-Exposed tools: `generate_sprite`, `make_tileset`, `animate_sprite`, `animate_with_video`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_styles`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, plus resource `polypix64://guide`.
+Exposed tools: `generate_sprite`, `make_tileset`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, plus resource `polypix64://guide`.
 
 ---
 
@@ -115,60 +141,26 @@ Exposed tools: `generate_sprite`, `make_tileset`, `animate_sprite`, `animate_wit
 
 ```text
 src/
-  main.rs       clap CLI entrypoint & subcommands
-  config.rs     polypix64.json persistence & External/Managed/Mock modes
-  comfy.rs      ComfyUI /system_stats, /object_info, process manager & WS runner
-  meta.rs       Studio metadata payload builder
-  palettes.rs   25 built-in palettes + custom palettes.json + .gpl/.hex
-  prompt.rs     Sprite, sheet, tile, video, and edit prompt builders
-  pipeline.rs   Chroma key, grid snap, Oklab quantization, dithering, outlines, tiles, GIF
-  exporters.rs  Sheet packer, Atlas JSON, WebP, APNG, Aseprite (.ase), ZIP
-  mock.rs       Offline 9999-in-1 procedural demo chip provider
-  studio.rs     Shared Studio service & asset storage
-  server.rs     Axum REST API (29 routes) + embedded web/ static assets
-  mcp.rs        Line-delimited JSON-RPC 2.0 MCP stdio server
-web/            Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas)
-docs/           Overhaul progress log & screenshots
-Cargo.toml      Rust crate manifest
+  main.rs        clap CLI entrypoint & subcommands
+  config.rs      polypix64.json persistence & External/Managed/Cloud/Mock modes
+  comfy.rs       ComfyUI /system_stats, /object_info, process manager & WS runner
+  cloud.rs       BYOK Cloud API client (Seedance, Kling, Wan, fal, Replicate, HTTP)
+  downloader.rs  Resumable HuggingFace model downloader
+  meta.rs        Studio metadata payload builder
+  palettes.rs    25 built-in palettes + custom palettes.json + .gpl/.hex
+  prompt.rs      Sprite, sheet, tile, turnaround, video & chroma prompt builders
+  pipeline.rs    Hue-band chroma key, grid snap, Oklab quantization, dithering, outlines, GIF
+  autotile.rs    16-tile & 47-tile Blob auto-tile synthesis (FlatBlend & RaisedLedge)
+  exporters.rs   Sheet packer, Atlas JSON, Godot .tres, Tiled .tsx, WebP, APNG, .ase, ZIP
+  pp64.rs        Single-file .pp64 project archive encoder/decoder
+  mock.rs        Offline 9999-in-1 procedural demo chip provider
+  studio.rs      Shared Studio service, video repack & asset storage
+  server.rs      Axum REST API + embedded web/ static assets
+  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (20 tools)
+web/             Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas)
+docs/            Overhaul progress log & screenshots
+Cargo.toml       Rust crate manifest
 ```
-
----
-
-## Roadmap
-
-### `v0.65.0` — Shipped (User Freedom, Advanced Settings & Editor Ergonomics)
-- [x] **Prompt Customization & Raw Override**: Full editable prompt templates (prefix/suffix/style/era clauses), saved custom prompt presets, and one-click raw prompt mode for complete control.
-- [x] **Export / Import Settings Profiles**: Shareable `.json` setup bundles (pipeline defaults, prompt templates, custom palettes, hotkeys, and workflow configs — with API keys stripped on export).
-- [x] **Higher & Custom Resolutions**: Arbitrary `W×H` canvas & output sizing up to `1024×1024` (HD-2D sprites, portraits, tilesets, scenes) plus an **"Original (AI)"** passthrough mode (skip downscaling when full-res output is wanted).
-- [x] **Right-Click Functionality**: Right-click erase / eyedropper / menu on canvas (`Shift+Right-Click` for menu), plus context menus on layers, timeline frames, and palette swatches.
-- [x] **Customizable Hotkeys**: Full keyboard shortcut system (`B`, `E`, `G`, `L`, `I`, `Ctrl+Z/Y`, `[` / `]`, `Space` play/pause, frame step, `Ctrl+Enter` run tab) with remappable keybindings.
-- [x] **Custom Pixel-Styled Scrollbars**: Theme-matched retro pixel scrollbars across side panels, tab strips, and modals.
-- [x] **Live ComfyUI Progress & Polish**: Stream WebSocket step progress (`Step 4/9`) into the Studio UI, `"blend new colours"` option on Edit, full `animate_video` options in Rust, and `"Pixelate Current Canvas"` on the Pixelate tab.
-
-### `v0.70.0` — Shipped (Cloud API Providers (BYOK) & Multi-Model Workflows)
-- [x] **Pluggable Cloud APIs (BYOK)**: Run generation & animation against external cloud APIs alongside local ComfyUI — **Seedance**, **Kling**, **Wan (Cloud)**, fal.ai, Replicate, and custom OpenAI/HTTP endpoints configured in **Settings → Engine Connection**.
-- [x] **Multi-Model ComfyUI Workflows**: Built-in profiles for **GGUF** (`UnetLoaderGGUF`), **SDXL + Pixel-Art LoRA**, **Flux**, and user-imported custom ComfyUI API workflow `.json` templates (`{{prompt}}`, `{{seed}}`, `{{width}}`, `{{height}}`).
-- [x] **Character Turnarounds & Consistency**: Reference-locked multi-direction spritesheets (4-dir / 8-dir RPG sheets) and 4-step distilled video LoRA support.
-- [x] **Guided Model Downloader**: Resumable HuggingFace downloads directly into your ComfyUI `models/` folders from the Cartridge Setup Wizard.
-
-### `v0.80.0` — Shipped (Pro Pixel Editor & Game-Engine Pipeline)
-- [x] **Selection & Masking Tools**: Marquee select, magic wand, freehand lasso mask selection, cut/copy/paste, and transform/nudge.
-- [x] **Animation Tags & Frame Durations**: Named clip tags (`idle`, `walk`, `attack`) with per-frame timings exported to Aseprite `.ase` tags, Godot `SpriteFrames` (`.tres`), Phaser JSON, and Unity slices.
-- [x] **Auto-Tile Sets (16-tile / 47-tile Blob)**: Generate full connected terrain tilesets from a single prompt.
-
-### `v1.0.0` — Shipped (Cross-Platform CI & Packaging)
-- [x] **GitHub Actions Release Pipeline**: Automated `cargo test` + prebuilt binaries for **Windows (`x86_64`)**, **macOS (`arm64` / `x86_64`)**, and **Linux (`x86_64`)**.
-- [x] **Single-File Project Format (`.pp64`) & Batch CLI**: Portable project archives with embedded palette/layers/history and batch folder pixelation (`polypix64 pixelate ./raw/*.png --out-dir ./out`).
-
-### `v1.1.0` — Shipped (Biome Tileset Sheets & Flat Terrain Auto-Tiling)
-- [x] **Flat Ground Blend vs. Raised Ledge Auto-Tiling**: `FlatBlend` pixel-cluster terrain transitions without dark wall bevels, plus pre-quantization seamless blending & fixed `offset_blend`.
-- [x] **Multi-Tile Biome Sheet Generator**: Single-workflow cohesive ground variants, 2-texture path auto-tile transitions, and scatter props with shared palette, batch progress/cancel (`POST /api/engine/cancel`), `polypix64 tileset --biome`, `make_biome_tileset` (20th MCP tool), `biome.json`, **Tiled `.tsx`**, and **Godot 4 `TileSet` `.tres`**.
-- [x] **Interactive Multi-Brush Paint Grid**: Paint live ground, auto-tiled paths, and scatter props directly in the Studio `Tiles` tab.
-
-### `v1.2.0` — Shipped (Wan 2.2 14B MoE Animation, Clip Frame Picker & Chroma Keying)
-- [x] **Wan 2.2 I2V-A14B MoE 4-Step Pipeline & Multi-View Choreography**: Dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step LoRAs + `Wan2-2-pixel-animate` LoRA with cyclic loop period locking (`21f`) and `style` / `view` (`side`, `top`, `iso`, `front`, `three_quarter`, `back`) choreography for character and destruction (`explode`, `shoot`, `fly`, `jump`, `walk`) animations.
-- [x] **Interactive Post-Generation Clip Frame Picker**: Persists raw Wan clip frames (`raw_00..png`) per animated asset and adds `POST /api/assets/{aid}/repack` + `#clipPickerModal` in Studio to re-pick frames, change frame count (`4/6/8/12`), FPS, and loop/impact timing in ~200–300 ms without GPU re-generation.
-- [x] **Chroma Greenscreen Auto-Backdrop & Hue-Band Keying**: Defaults Create to `chroma_auto` (`#00FF00` / `#FF00FF` contrasting backdrop), adds hue-band green/magenta shadow removal in `chroma_key`, spill suppression in `defringe_matte`, and a dark near-monochrome rubble guard in `strip_floor_line`.
 
 ---
 

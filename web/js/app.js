@@ -2377,12 +2377,26 @@ function wireModals() {
   if ($('btnHelp')) $('btnHelp').onclick = () => openWizard();
   if ($('wizClose')) $('wizClose').onclick = () => $('wizardModal').classList.remove('open');
 
+  const selectWizMode = (mode) => {
+    const m = mode || 'external';
+    document.querySelectorAll('input[name="wizMode"]').forEach((r) => {
+      r.checked = r.value === m;
+    });
+    document.querySelectorAll('.wiz-choice').forEach((c) => {
+      c.classList.toggle('active', c.dataset.wmode === m);
+    });
+  };
+
   document.querySelectorAll('input[name="wizMode"]').forEach((r) => {
-    r.onchange = () => {
-      document.querySelectorAll('.wiz-choice').forEach((c) => {
-        c.classList.toggle('active', c.dataset.wmode === r.value);
-      });
+    r.onchange = () => selectWizMode(r.value);
+  });
+
+  document.querySelectorAll('.wiz-choice').forEach((card) => {
+    const pick = () => {
+      if (card.dataset.wmode) selectWizMode(card.dataset.wmode);
     };
+    card.addEventListener('click', pick);
+    card.addEventListener('focusin', pick);
   });
 
   if ($('wizProbeBtn')) {
@@ -2417,14 +2431,24 @@ function wireModals() {
   if ($('wizFinish')) {
     $('wizFinish').onclick = async () => {
       const modeVal = document.querySelector('input[name="wizMode"]:checked')?.value || 'external';
+      const managedDir = $('wizComfyDir')?.value.trim() || '';
+      const managedPy = $('wizPythonPath')?.value.trim() || '';
+      const useManaged = modeVal === 'managed' || (modeVal === 'guided' && !!managedDir);
       let comfyPatch;
-      if (modeVal === 'managed') {
+      if (useManaged) {
+        if (!managedDir || !managedPy) {
+          toast('Enter both ComfyUI Folder and Python Executable path first', true);
+          $('wizStep2').hidden = true;
+          $('wizStep1').hidden = false;
+          $('wizStepLabel').textContent = 'STEP 1/2 · CONNECT ENGINE';
+          return;
+        }
         const flags = ($('wizExtraArgs')?.value.trim() || '').split(/\s+/).filter(Boolean);
         comfyPatch = {
           mode: 'managed',
           url: $('wizManagedUrl')?.value.trim() || 'http://127.0.0.1:8188',
-          comfy_dir: $('wizComfyDir')?.value.trim() || '',
-          python_path: $('wizPythonPath')?.value.trim() || '',
+          comfy_dir: managedDir,
+          python_path: managedPy,
           extra_args: flags,
           auto_start: true,
           configured: true,
@@ -2436,10 +2460,32 @@ function wireModals() {
           configured: true,
         };
       }
-      await api.saveSettings({ comfy: comfyPatch });
-      $('wizardModal').classList.remove('open');
-      refreshHealth();
-      toast('Cartridge configured!');
+      try {
+        const saved = await api.saveSettings({ comfy: comfyPatch });
+        applySettingsToUI(saved);
+        $('wizardModal').classList.remove('open');
+        refreshHealth();
+        if (comfyPatch.mode === 'managed') {
+          toast('Managed ComfyUI saved — starting engine…');
+          api.startEngine()
+            .then((res) => {
+              refreshHealth();
+              if (res && res.ok) {
+                toast('ComfyUI engine ready!');
+              } else {
+                toast((res && res.error) || 'Failed to start ComfyUI', true);
+              }
+            })
+            .catch((err) => {
+              refreshHealth();
+              toast('Failed to start ComfyUI: ' + err.message, true);
+            });
+        } else {
+          toast('Cartridge configured!');
+        }
+      } catch (e) {
+        toast('Failed to save settings: ' + e.message, true);
+      }
     };
   }
 }
@@ -2473,10 +2519,13 @@ async function scanWizardModels() {
   const url = modeVal === 'managed'
     ? ($('wizManagedUrl')?.value.trim() || 'http://127.0.0.1:8188')
     : ($('wizUrl')?.value.trim() || 'http://127.0.0.1:8188');
+  const comfyDir = modeVal === 'managed'
+    ? ($('wizComfyDir')?.value.trim() || '')
+    : ($('wizDownloadDir')?.value.trim() || '');
   hint.textContent = `Checking ComfyUI API & models at ${url}…`;
   list.innerHTML = '';
   try {
-    const m = await api.comfyModels(url);
+    const m = await api.comfyModels(url, comfyDir);
     const checks = m.checks || [];
     hint.textContent = m.ok
       ? `Connected via ${m.source}. Ready to insert cartridge.`
@@ -2558,11 +2607,30 @@ async function renderDownloadsList() {
 
 if ($('btnRefreshDownloads')) $('btnRefreshDownloads').onclick = renderDownloadsList;
 
-function openWizard() {
+async function openWizard() {
   if (!$('wizardModal')) return;
   $('wizStep1').hidden = false;
   $('wizStep2').hidden = true;
   $('wizStepLabel').textContent = 'STEP 1/2 · CONNECT ENGINE';
+  try {
+    const s = await api.settings();
+    const c = s.comfy || {};
+    if ($('wizUrl') && c.url) $('wizUrl').value = c.url;
+    if ($('wizManagedUrl') && c.url) $('wizManagedUrl').value = c.url;
+    if ($('wizComfyDir') && c.comfy_dir != null) $('wizComfyDir').value = c.comfy_dir;
+    if ($('wizPythonPath') && c.python_path != null) $('wizPythonPath').value = c.python_path;
+    if ($('wizExtraArgs')) {
+      $('wizExtraArgs').value = Array.isArray(c.extra_args) ? c.extra_args.join(' ') : (c.extra_args || '--disable-auto-launch');
+    }
+    if ($('wizDownloadDir') && c.comfy_dir) $('wizDownloadDir').value = c.comfy_dir;
+    const wmode = c.mode === 'managed' ? 'managed' : 'external';
+    document.querySelectorAll('input[name="wizMode"]').forEach((r) => {
+      r.checked = r.value === wmode;
+    });
+    document.querySelectorAll('.wiz-choice').forEach((card) => {
+      card.classList.toggle('active', card.dataset.wmode === wmode);
+    });
+  } catch { /* fallback to current DOM values */ }
   $('wizardModal').classList.add('open');
   probeWizardUrl($('wizUrl')?.value.trim() || 'http://127.0.0.1:8188');
   renderDownloadsList();

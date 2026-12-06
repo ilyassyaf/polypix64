@@ -38,6 +38,7 @@ pub struct AppState {
 #[derive(Debug, Deserialize)]
 pub struct UrlQuery {
     pub url: Option<String>,
+    pub comfy_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -684,8 +685,7 @@ async fn api_health(State(st): State<AppState>) -> Json<Value> {
         let has_unet = |target: &str| -> bool {
             has_m(&models.diffusion_models, target) || has_m(&models.gguf_models, target)
         };
-        let is_moe = cfg.pipeline.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe")
-            || !cfg.pipeline.wan_unet_low.trim().is_empty();
+        let is_moe = cfg.pipeline.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe");
         let low_ok = if is_moe {
             let low_name = if cfg.pipeline.wan_unet_low.trim().is_empty() {
                 &cfg.pipeline.wan_unet
@@ -818,7 +818,10 @@ async fn api_comfy_health(State(st): State<AppState>, Query(q): Query<UrlQuery>)
 async fn api_comfy_models(State(st): State<AppState>, Query(q): Query<UrlQuery>) -> Json<Value> {
     let res = st
         .comfy
-        .probe_models(q.url.as_deref().filter(|s| !s.trim().is_empty()))
+        .probe_models_with_dir(
+            q.url.as_deref().filter(|s| !s.trim().is_empty()),
+            q.comfy_dir.as_deref().filter(|s| !s.trim().is_empty()),
+        )
         .await;
     Json(serde_json::to_value(res).unwrap_or_else(|_| json!({})))
 }
@@ -1808,5 +1811,61 @@ mod tests {
         assert_eq!(imp_val["data"]["name"], "dungeon_hero");
         assert_eq!(imp_val["data"]["frames"][0]["duration_ms"], 150);
         assert_eq!(imp_val["data"]["tags"][0]["name"], "run");
+    }
+
+    #[tokio::test]
+    async fn settings_wizard_managed_patch_persists_and_probes_dir() {
+        let (st, dir) = test_state(ConnectionMode::External);
+        let comfy_dir = dir.path().join("ComfyUI");
+        std::fs::create_dir_all(comfy_dir.join("models/diffusion_models")).unwrap();
+        std::fs::create_dir_all(comfy_dir.join("models/text_encoders")).unwrap();
+        std::fs::create_dir_all(comfy_dir.join("models/vae")).unwrap();
+        std::fs::write(comfy_dir.join("models/diffusion_models/z_image_turbo_fp8_e4m3fn.safetensors"), b"x").unwrap();
+        std::fs::write(comfy_dir.join("models/text_encoders/qwen_3_4b_fp8_mixed.safetensors"), b"x").unwrap();
+        std::fs::write(comfy_dir.join("models/vae/ae.safetensors"), b"x").unwrap();
+
+        let app = build_router(st);
+
+        let patch = json!({
+            "comfy": {
+                "mode": "managed",
+                "url": "http://127.0.0.1:8199",
+                "comfy_dir": comfy_dir.to_string_lossy(),
+                "python_path": "E:\\ComfyUI\\venv\\Scripts\\python.exe",
+                "extra_args": ["--lowvram"],
+                "auto_start": true,
+                "configured": true
+            }
+        });
+        let save_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/settings")
+                    .header("content-type", "application/json")
+                    .body(Body::from(patch.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(save_resp.status(), StatusCode::OK);
+        let save_val: Value = serde_json::from_slice(&axum::body::to_bytes(save_resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(save_val["provider"], "managed");
+        assert_eq!(save_val["comfy"]["mode"], "managed");
+        assert_eq!(save_val["comfy"]["auto_start"], true);
+
+        let probe_uri = format!(
+            "/api/comfy/models?url=http://127.0.0.1:1&comfy_dir={}",
+            comfy_dir.to_string_lossy()
+        );
+        let probe_resp = app
+            .oneshot(Request::builder().uri(&probe_uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(probe_resp.status(), StatusCode::OK);
+        let probe_val: Value = serde_json::from_slice(&axum::body::to_bytes(probe_resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(probe_val["source"], "disk_scan");
+        assert_eq!(probe_val["diffusion_models"][0], "z_image_turbo_fp8_e4m3fn.safetensors");
     }
 }

@@ -789,23 +789,23 @@
       </div>
 
       <div class="wiz-choices">
-        <label class="wiz-choice active" data-wmode="external">
-          <div class="wiz-choice-head">
+        <div class="wiz-choice active" data-wmode="external">
+          <label class="wiz-choice-head">
             <input type="radio" name="wizMode" value="external" checked />
             <b>Connect to Running ComfyUI URL</b>
-          </div>
+          </label>
           <p class="hint">Use an external ComfyUI instance you start yourself (local or LAN).</p>
           <div class="row-inline">
             <input id="wizUrl" value="http://127.0.0.1:8188" placeholder="http://127.0.0.1:8188" />
             <button class="btn ghost tiny" id="wizProbeBtn" type="button">Probe URL</button>
           </div>
-        </label>
+        </div>
 
-        <label class="wiz-choice" data-wmode="managed">
-          <div class="wiz-choice-head">
+        <div class="wiz-choice" data-wmode="managed">
+          <label class="wiz-choice-head">
             <input type="radio" name="wizMode" value="managed" />
             <b>Point to Existing ComfyUI Folder</b>
-          </div>
+          </label>
           <p class="hint">PolyPix64 launches your ComfyUI folder on demand and shuts it down cleanly on exit.</p>
           <div class="row2">
             <label class="field"><span class="label">ComfyUI Folder</span><input id="wizComfyDir" placeholder="E:\ComfyUI" /></label>
@@ -815,13 +815,13 @@
             <label class="field"><span class="label">ComfyUI URL</span><input id="wizManagedUrl" value="http://127.0.0.1:8188" /></label>
             <label class="field"><span class="label">Launch Flags</span><input id="wizExtraArgs" value="--disable-auto-launch" placeholder="--lowvram --disable-auto-launch" /></label>
           </div>
-        </label>
+        </div>
 
-        <label class="wiz-choice" data-wmode="guided">
-          <div class="wiz-choice-head">
+        <div class="wiz-choice" data-wmode="guided">
+          <label class="wiz-choice-head">
             <input type="radio" name="wizMode" value="guided" />
             <b>Guided Setup / Download Models</b>
-          </div>
+          </label>
           <p class="hint">Need ComfyUI or weights? Install ComfyUI anywhere, set its folder below, and download weights directly from HuggingFace (resumable):</p>
           <div class="row-inline" style="margin-top:4px">
             <input id="wizDownloadDir" placeholder="E:\ComfyUI" style="flex:1" />
@@ -829,7 +829,7 @@
           </div>
           <div class="dl-list" id="wizDownloadsList"></div>
           <button class="btn ghost tiny" id="wizUseMock" type="button" style="margin-top:6px">Use 9999-in-1 Demo Chip (Offline Mock)</button>
-        </label>
+        </div>
       </div>
 
       <div class="row2">

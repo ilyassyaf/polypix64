@@ -298,6 +298,14 @@ impl ComfyManager {
     }
 
     pub async fn probe_models(&self, override_url: Option<&str>) -> ComfyModels {
+        self.probe_models_with_dir(override_url, None).await
+    }
+
+    pub async fn probe_models_with_dir(
+        &self,
+        override_url: Option<&str>,
+        override_dir: Option<&str>,
+    ) -> ComfyModels {
         let cfg = self.config.read().await.clone();
         if cfg.comfy.mode == ConnectionMode::Mock && override_url.is_none() {
             return ComfyModels {
@@ -347,9 +355,13 @@ impl ComfyManager {
             }
         }
 
-        // Offline fallback: if user provided comfy_dir, scan models folder directly.
-        if !cfg.comfy.comfy_dir.trim().is_empty() {
-            let dir = PathBuf::from(&cfg.comfy.comfy_dir);
+        // Offline fallback: if user provided comfy_dir (or override_dir from wizard), scan models folder directly.
+        let scan_dir = override_dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| cfg.comfy.comfy_dir.trim());
+        if !scan_dir.is_empty() {
+            let dir = PathBuf::from(scan_dir);
             if dir.exists() {
                 return scan_comfy_dir_models(&dir, &cfg);
             }
@@ -381,53 +393,65 @@ impl ComfyManager {
                 if self.probe_health(None).await.running {
                     return Ok(());
                 }
-                if cfg.comfy.comfy_dir.trim().is_empty() || cfg.comfy.python_path.trim().is_empty() {
-                    bail!("Managed mode requires both ComfyUI folder and Python executable path in Settings.");
-                }
-                let comfy_dir = PathBuf::from(&cfg.comfy.comfy_dir);
-                let main_py = comfy_dir.join("main.py");
-                let python_bin = PathBuf::from(&cfg.comfy.python_path);
-                if !main_py.exists() {
-                    bail!("ComfyUI main.py not found at {}", main_py.display());
-                }
-                if !python_bin.exists() {
-                    bail!("Python executable not found at {}", python_bin.display());
-                }
-                if !cfg.comfy.auto_start {
-                    bail!("ComfyUI is asleep and auto_start is disabled.");
-                }
+                let already_booting = match guard.as_mut() {
+                    Some(ch) => match ch.try_wait() {
+                        Ok(None) => true,
+                        _ => {
+                            *guard = None;
+                            false
+                        }
+                    },
+                    None => false,
+                };
+                if !already_booting {
+                    if cfg.comfy.comfy_dir.trim().is_empty() || cfg.comfy.python_path.trim().is_empty() {
+                        bail!("Managed mode requires both ComfyUI folder and Python executable path in Settings.");
+                    }
+                    let comfy_dir = PathBuf::from(&cfg.comfy.comfy_dir);
+                    let main_py = comfy_dir.join("main.py");
+                    let python_bin = PathBuf::from(&cfg.comfy.python_path);
+                    if !main_py.exists() {
+                        bail!("ComfyUI main.py not found at {}", main_py.display());
+                    }
+                    if !python_bin.exists() {
+                        bail!("Python executable not found at {}", python_bin.display());
+                    }
+                    if !cfg.comfy.auto_start {
+                        bail!("ComfyUI is asleep and auto_start is disabled.");
+                    }
 
-                let data_dir = cfg.data_dir_path();
-                std::fs::create_dir_all(&data_dir)?;
-                let log_file = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(data_dir.join("comfy.log"))?;
-                let log_err = log_file.try_clone()?;
+                    let data_dir = cfg.data_dir_path();
+                    std::fs::create_dir_all(&data_dir)?;
+                    let log_file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(data_dir.join("comfy.log"))?;
+                    let log_err = log_file.try_clone()?;
 
-                let (host, port) = parse_host_port(&cfg.comfy.url);
-                let mut cmd = Command::new(&python_bin);
-                cmd.arg(&main_py)
-                    .arg("--listen")
-                    .arg(&host)
-                    .arg("--port")
-                    .arg(port.to_string())
-                    .args(&cfg.comfy.extra_args)
-                    .current_dir(&comfy_dir)
-                    .stdout(Stdio::from(log_file))
-                    .stderr(Stdio::from(log_err))
-                    .kill_on_drop(true);
+                    let (host, port) = parse_host_port(&cfg.comfy.url);
+                    let mut cmd = Command::new(&python_bin);
+                    cmd.arg(&main_py)
+                        .arg("--listen")
+                        .arg(&host)
+                        .arg("--port")
+                        .arg(port.to_string())
+                        .args(&cfg.comfy.extra_args)
+                        .current_dir(&comfy_dir)
+                        .stdout(Stdio::from(log_file))
+                        .stderr(Stdio::from(log_err))
+                        .kill_on_drop(true);
 
-                #[cfg(windows)]
-                {
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    cmd.creation_flags(CREATE_NO_WINDOW);
+                    #[cfg(windows)]
+                    {
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                    }
+
+                    let child = cmd
+                        .spawn()
+                        .with_context(|| format!("Failed to launch {}", python_bin.display()))?;
+                    *guard = Some(child);
                 }
-
-                let child = cmd
-                    .spawn()
-                    .with_context(|| format!("Failed to launch {}", python_bin.display()))?;
-                *guard = Some(child);
                 drop(guard);
 
                 let deadline = Instant::now() + Duration::from_secs(cfg.comfy.boot_timeout_secs);
@@ -499,6 +523,7 @@ impl ComfyManager {
     }
 
     pub async fn upload_image(&self, png_bytes: Vec<u8>, name: Option<&str>) -> Result<String> {
+        self.ensure_running().await?;
         let cfg = self.config.read().await.clone();
         let url = format!("{}/upload/image", cfg.comfy.url.trim_end_matches('/'));
         let fname = name

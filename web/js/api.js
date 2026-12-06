@@ -30,7 +30,13 @@ export const api = {
   importSettings: (body) => req('/api/settings/import', { method: 'POST', body: JSON.stringify(body) }),
   models: () => req('/api/models'),
   comfyHealth: (url = '') => req('/api/comfy/health' + (url ? `?url=${encodeURIComponent(url)}` : '')),
-  comfyModels: (url = '') => req('/api/comfy/models' + (url ? `?url=${encodeURIComponent(url)}` : '')),
+  comfyModels: (url = '', comfyDir = '') => {
+    const qs = new URLSearchParams();
+    if (url) qs.set('url', url);
+    if (comfyDir) qs.set('comfy_dir', comfyDir);
+    const s = qs.toString();
+    return req('/api/comfy/models' + (s ? `?${s}` : ''));
+  },
   startEngine: () => req('/api/engine/start', { method: 'POST' }),
   interrupt: () => req('/api/engine/interrupt', { method: 'POST' }),
   cancelEngine: () => req('/api/engine/cancel', { method: 'POST' }),

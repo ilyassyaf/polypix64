@@ -2317,17 +2317,18 @@ impl StudioService {
     }
 
     pub async fn repack_video_asset(&self, aid: &str, req: RepackVideoReq) -> Result<Value> {
-        if aid.contains("..") || aid.contains('/') || aid.contains('\\') || aid.is_empty() {
-            anyhow::bail!("Invalid asset id");
-        }
+        validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
-        let data_dir = cfg.data_dir_path();
-        let assets_dir = cfg.assets_dir_path();
-        let dir = assets_dir.join(aid);
-        let meta_path = dir.join("meta.json");
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+        let aid_owned = aid.to_string();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let aid = aid_owned.as_str();
+            let data_dir = cfg.data_dir_path();
+            let assets_dir = cfg.assets_dir_path();
+            let dir = assets_dir.join(aid);
+            let meta_path = dir.join("meta.json");
+            let raw_meta = std::fs::read_to_string(&meta_path)
+                .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
+            let mut meta: Value = serde_json::from_str(&raw_meta)?;
         let raw_files: Vec<String> = meta
             .get("raw_frame_files")
             .and_then(|v| v.as_array())
@@ -2542,27 +2543,26 @@ impl StudioService {
         }
         commit_new_version(&dir, &mut meta, derived, req.label.as_deref())?;
         Ok(to_public(&assets_dir, meta))
+        })
+        .await?
     }
 
     pub async fn reprocess_asset(&self, aid: &str, req: ReprocessReq) -> Result<Value> {
         validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
-        let data_dir = cfg.data_dir_path();
         let assets_dir = cfg.assets_dir_path();
-        let dir = assets_dir.join(aid);
-        let meta_path = dir.join("meta.json");
+        let meta_path = assets_dir.join(aid).join("meta.json");
         let raw_meta = std::fs::read_to_string(&meta_path)
             .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
-        let kind = meta
+        let pre_meta: Value = serde_json::from_str(&raw_meta)?;
+        let kind = pre_meta
             .get("kind")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let s = &cfg.pipeline;
 
         if kind == "animation"
-            && meta
+            && pre_meta
                 .get("raw_frame_files")
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| !a.is_empty())
@@ -2595,6 +2595,14 @@ impl StudioService {
                 )
                 .await;
         }
+
+        let aid_owned = aid.to_string();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let aid = aid_owned.as_str();
+            let data_dir = cfg.data_dir_path();
+            let dir = assets_dir.join(aid);
+            let mut meta = pre_meta;
+            let s = &cfg.pipeline;
 
         let m_str = |k: &str, def: &str| -> String {
             meta.get(k).and_then(|v| v.as_str()).unwrap_or(def).to_string()
@@ -3407,6 +3415,8 @@ impl StudioService {
 
         commit_new_version(&dir, &mut meta, derived, req.label.as_deref())?;
         Ok(to_public(&assets_dir, meta))
+        })
+        .await?
     }
 
     pub async fn activate_asset_version(&self, aid: &str, v: u32) -> Result<Value> {
@@ -3768,77 +3778,81 @@ impl StudioService {
     pub async fn pixelate(&self, req: PixelateReq) -> Result<Value> {
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
-        let data_dir = cfg.data_dir_path();
-        let s = &cfg.pipeline;
+        let svc = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let data_dir = cfg.data_dir_path();
+            let s = &cfg.pipeline;
 
-        let mut img = pipeline::decode(&req.image_bytes)?;
-        if req.remove_bg {
-            let key = req.background.as_deref().map(pipeline::hex_to_rgb);
-            img = pipeline::chroma_key(
+            let mut img = pipeline::decode(&req.image_bytes)?;
+            if req.remove_bg {
+                let key = req.background.as_deref().map(pipeline::hex_to_rgb);
+                img = pipeline::chroma_key(
+                    &img,
+                    key,
+                    req.key_tolerance.unwrap_or(s.key_tolerance),
+                    req.erode_px.unwrap_or(s.erode_px),
+                    &req.key_mode,
+                );
+                img = pipeline::trim(&img, 0);
+            }
+            let fixed = get_palette(&data_dir, req.palette.as_deref());
+            let (art, meta) = pipeline::pixelate(
                 &img,
-                key,
-                req.key_tolerance.unwrap_or(s.key_tolerance),
-                req.erode_px.unwrap_or(s.erode_px),
-                &req.key_mode,
+                req.width.clamp(8, 1024),
+                req.height.map(|v| v.clamp(8, 1024)),
+                req.colors,
+                fixed.as_deref(),
+                req.dither,
+                req.outline,
+                req.color_space.as_deref().unwrap_or(&s.color_space),
+                req.dither_method.as_deref(),
+                req.dither_strength,
+                req.outline_mode.as_deref(),
+                req.outline_color.as_deref().unwrap_or(&s.outline_color),
+                req.outline_corners,
+                &req.snap_mode,
+                req.despeckle_strength,
+                &req.symmetry,
             );
-            img = pipeline::trim(&img, 0);
-        }
-        let fixed = get_palette(&data_dir, req.palette.as_deref());
-        let (art, meta) = pipeline::pixelate(
-            &img,
-            req.width.clamp(8, 1024),
-            req.height.map(|v| v.clamp(8, 1024)),
-            req.colors,
-            fixed.as_deref(),
-            req.dither,
-            req.outline,
-            req.color_space.as_deref().unwrap_or(&s.color_space),
-            req.dither_method.as_deref(),
-            req.dither_strength,
-            req.outline_mode.as_deref(),
-            req.outline_color.as_deref().unwrap_or(&s.outline_color),
-            req.outline_corners,
-            &req.snap_mode,
-            req.despeckle_strength,
-            &req.symmetry,
-        );
 
-        let aid = new_id();
-        let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
-        let files = vec![
-            ("sprite.png", pipeline::encode(&art)?),
-            ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?),
-            ("source.png", req.image_bytes),
-        ];
-        self.store(
-            &cfg,
-            &aid,
-            "pixelate",
-            "",
-            files,
-            json!({
-                "width": art.width(), "height": art.height(), "size": req.width.clamp(8, 1024),
-                "palette": meta.palette,
-                "palette_name": req.palette.as_deref().unwrap_or("auto"), "colors": req.colors,
-                "dither": req.dither,
-                "dither_method": req.dither_method.as_deref().unwrap_or(if req.dither { "bayer4" } else { "none" }),
-                "dither_strength": req.dither_strength,
-                "outline": req.outline,
-                "outline_mode": req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" }),
-                "outline_color": req.outline_color.as_deref().unwrap_or(&s.outline_color),
-                "outline_corners": req.outline_corners,
-                "remove_bg": req.remove_bg,
-                "background": req.background,
-                "color_space": req.color_space.as_deref().unwrap_or(&s.color_space),
-                "key_tolerance": req.key_tolerance.unwrap_or(s.key_tolerance),
-                "erode_px": req.erode_px.unwrap_or(s.erode_px),
-                "key_mode": req.key_mode,
-                "snap_mode": req.snap_mode,
-                "despeckle_strength": req.despeckle_strength,
-                "symmetry": req.symmetry,
-                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-            }),
-        )
+            let aid = new_id();
+            let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
+            let files = vec![
+                ("sprite.png", pipeline::encode(&art)?),
+                ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?),
+                ("source.png", req.image_bytes),
+            ];
+            svc.store(
+                &cfg,
+                &aid,
+                "pixelate",
+                "",
+                files,
+                json!({
+                    "width": art.width(), "height": art.height(), "size": req.width.clamp(8, 1024),
+                    "palette": meta.palette,
+                    "palette_name": req.palette.as_deref().unwrap_or("auto"), "colors": req.colors,
+                    "dither": req.dither,
+                    "dither_method": req.dither_method.as_deref().unwrap_or(if req.dither { "bayer4" } else { "none" }),
+                    "dither_strength": req.dither_strength,
+                    "outline": req.outline,
+                    "outline_mode": req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" }),
+                    "outline_color": req.outline_color.as_deref().unwrap_or(&s.outline_color),
+                    "outline_corners": req.outline_corners,
+                    "remove_bg": req.remove_bg,
+                    "background": req.background,
+                    "color_space": req.color_space.as_deref().unwrap_or(&s.color_space),
+                    "key_tolerance": req.key_tolerance.unwrap_or(s.key_tolerance),
+                    "erode_px": req.erode_px.unwrap_or(s.erode_px),
+                    "key_mode": req.key_mode,
+                    "snap_mode": req.snap_mode,
+                    "despeckle_strength": req.despeckle_strength,
+                    "symmetry": req.symmetry,
+                    "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                }),
+            )
+        })
+        .await?
     }
 
     pub async fn repalette(

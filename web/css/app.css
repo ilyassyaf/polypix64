@@ -1697,3 +1697,52 @@ input[type=checkbox]:checked::before {
   padding: 1px 6px;
   white-space: nowrap;
 }
+
+.tab-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+  border-top: 2px solid var(--line);
+  padding: 8px 0 4px;
+  margin-top: 4px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(18, 16, 28, 0.86);
+  border: 3px dashed var(--accent2);
+  color: var(--accent2);
+  font: 700 13px var(--hd-font);
+  pointer-events: none;
+  text-align: center;
+  padding: 16px;
+}
+
+.st-peek {
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  color: var(--dim);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.st-peek:hover {
+  border-color: var(--accent2);
+  color: var(--accent2);
+}
+.st-peek.active {
+  background: var(--accent-lo);
+  border-color: var(--accent);
+  color: var(--accent-hi);
+}

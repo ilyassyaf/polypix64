@@ -54,7 +54,7 @@
     </select>
     <button class="btn ghost" id="btnOpen" data-tip="Open Project|Browse saved projects or import .pp64 / .json">Open</button>
     <button class="btn ghost" id="btnGallery" data-tip="Gallery|Browse, search, and remix generated assets">Gallery</button>
-    <button class="btn ghost" id="btnImport" data-tip="Import Image|Import and pixelate a local image file">Import</button>
+    <button class="btn ghost" id="btnImport" data-tip="Import &amp; Pixelate|Import or drag-drop an image to convert to pixel art">Import</button>
     <button class="btn ghost" id="btnSave" data-tip="Save Project|Save project locally and to server|Ctrl+S">Save</button>
     <button class="btn" id="btnExport" data-tip="Export|Export PNG, sheet, GIF, WebP, APNG, Aseprite, Godot, or ZIP|Ctrl+Shift+E">Export</button>
     <button class="btn ghost panel-toggle" id="btnToggleRight" data-tip="Layers &amp; Palette|Toggle right panel">Layers</button>
@@ -73,7 +73,6 @@
       <button class="tab" data-tab="animate">Animate</button>
       <button class="tab" data-tab="edit">Edit</button>
       <button class="tab" data-tab="tiles">Tiles</button>
-      <button class="tab" data-tab="pixelate">Pixelate</button>
     </div>
 
     <section class="tabpane active" data-pane="generate">
@@ -238,13 +237,15 @@
         <p class="hint" id="promptPreviewText" hidden></p>
       </div>
 
-      <div class="btn-row">
-        <button class="btn primary big" id="btnGenerate">
-          <span class="spinner"></span><span class="lbl">Press Start: Generate</span>
-        </button>
-        <button class="btn ghost big cancel-btn" id="btnCancelGen" hidden>Cancel</button>
+      <div class="tab-actions">
+        <div class="btn-row">
+          <button class="btn primary big" id="btnGenerate">
+            <span class="spinner"></span><span class="lbl">Press Start: Generate</span>
+          </button>
+          <button class="btn ghost big cancel-btn" id="btnCancelGen" hidden>Cancel</button>
+        </div>
+        <button class="btn ghost big reprocess-btn" id="btnReprocessGen" type="button" hidden title="Re-run pixel pipeline on saved raw image (instant, no GPU)">⚡ Re-process Raw</button>
       </div>
-      <button class="btn ghost big reprocess-btn" id="btnReprocessGen" type="button" hidden title="Re-run pixel pipeline on saved raw image (instant, no GPU)">⚡ Re-process Raw</button>
       <div class="variants" id="variantStrip" hidden></div>
       <p class="hint" id="genHint">Z-Image-Turbo · local · first run loads weights (~20s)</p>
     </section>
@@ -388,10 +389,12 @@
           <label class="field"><span class="label">Steps</span><input id="animVideoSteps" placeholder="20" inputmode="numeric" /></label>
         </div>
       </div>
-      <button class="btn primary big" id="btnAnimate">
-        <span class="spinner"></span><span class="lbl">Animate Cart</span>
-      </button>
-      <button class="btn ghost big reprocess-btn" id="btnReprocessAnim" type="button" hidden title="Re-process saved raw animation/video frames with current size, palette, dither &amp; timing (instant, no GPU)">⚡ Re-process Raw</button>
+      <div class="tab-actions">
+        <button class="btn primary big" id="btnAnimate">
+          <span class="spinner"></span><span class="lbl">Animate Cart</span>
+        </button>
+        <button class="btn ghost big reprocess-btn" id="btnReprocessAnim" type="button" hidden title="Re-process saved raw animation/video frames with current size, palette, dither &amp; timing (instant, no GPU)">⚡ Re-process Raw</button>
+      </div>
       <p class="hint" id="animHint">Sprite sheet: one image in, N aligned frames out — same palette on every frame.</p>
     </section>
 
@@ -436,9 +439,11 @@
         <button class="btn ghost tiny" id="btnMaskClear" type="button">Clear</button>
       </div>
       <p class="hint" id="maskHint">Mask off — the whole sprite may change. Right-click erases mask pixels.</p>
-      <button class="btn primary big" id="btnEdit"><span class="spinner"></span><span class="lbl">Patch ROM Sprite</span></button>
-      <button class="btn ghost big reprocess-btn" id="btnReprocessEdit" type="button" hidden title="Re-process saved raw edit output (instant, no GPU)">⚡ Re-process Raw</button>
-      <button class="btn ghost tiny" id="btnCompareBefore" type="button" hidden>Hold / Toggle Before</button>
+      <div class="tab-actions">
+        <button class="btn primary big" id="btnEdit"><span class="spinner"></span><span class="lbl">Patch ROM Sprite</span></button>
+        <button class="btn ghost big reprocess-btn" id="btnReprocessEdit" type="button" hidden title="Re-process saved raw edit output (instant, no GPU)">⚡ Re-process Raw</button>
+        <button class="btn ghost tiny" id="btnCompareBefore" type="button" hidden>Hold / Toggle Before</button>
+      </div>
       <p class="hint">Low change = tweak pose. High change = redesign. Ctrl+Z reverts.</p>
     </section>
 
@@ -525,11 +530,13 @@
         </label>
         <label class="check" style="grid-column:1/-1"><input type="checkbox" id="biomePot" /> Power-of-two atlas dimensions</label>
       </div>
-      <div style="display:flex;gap:6px;align-items:center">
-        <button class="btn primary big" id="btnTile" style="flex:1"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
-        <button type="button" class="btn ghost" id="btnTileCancel" hidden>Cancel</button>
+      <div class="tab-actions">
+        <div style="display:flex;gap:6px;align-items:center">
+          <button class="btn primary big" id="btnTile" style="flex:1"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
+          <button type="button" class="btn ghost" id="btnTileCancel" hidden>Cancel</button>
+        </div>
+        <button class="btn ghost big reprocess-btn" id="btnReprocessTile" type="button" hidden title="Re-process saved raw tile/biome plates with current size, palette, wrap &amp; layout (instant, no GPU)">⚡ Re-process Raw</button>
       </div>
-      <button class="btn ghost big reprocess-btn" id="btnReprocessTile" type="button" hidden title="Re-process saved raw tile/biome plates with current size, palette, wrap &amp; layout (instant, no GPU)">⚡ Re-process Raw</button>
       <p class="hint" id="tileHint">Flat Ground Blend keeps terrain smooth; Raised Ledge adds cliff/wall depth.</p>
       <div id="biomeExportLinks" class="row3" style="margin-top:6px" hidden>
         <a class="btn ghost tiny" id="dlBiomeJson" download="biome.json">biome.json</a>
@@ -554,63 +561,6 @@
         </div>
         <p class="hint">Left-drag paints terrain · Right-drag erases</p>
       </div>
-    </section>
-
-    <section class="tabpane" data-pane="pixelate">
-      <div class="sec-head">Source &amp; Output</div>
-      <label class="field">
-        <span class="label">Image</span>
-        <input type="file" id="pixelFile" accept="image/*" />
-      </label>
-      <div class="row2">
-        <label class="field"><span class="label">Width (px)</span>
-          <select id="pixelWidth"><option>16</option><option>24</option><option>32</option><option>48</option><option selected>64</option><option>96</option><option>128</option><option>192</option><option>256</option><option>512</option><option value="custom">Custom…</option></select>
-        </label>
-        <label class="field"><span class="label">Colours <b id="pixelColorsVal">24</b></span>
-          <input type="range" id="pixelColors" min="2" max="64" value="24" />
-        </label>
-      </div>
-      <div class="row2" id="pixelCustomRow" hidden>
-        <label class="field"><span class="label">Custom Width (px)</span>
-          <input type="number" id="pixelCustomW" min="8" max="1024" value="256" />
-        </label>
-      </div>
-      <div class="row2">
-        <label class="field"><span class="label">Palette</span><select id="pixelPalette"></select></label>
-        <label class="field"><span class="label">Snap</span>
-          <select id="pixelSnap"><option value="box" selected>Box</option><option value="auto">Auto grid</option><option value="nearest">Nearest</option></select>
-        </label>
-      </div>
-      <div class="row2">
-        <label class="field"><span class="label">Dither</span>
-          <select id="pixelDitherMethod">
-            <option value="none" selected>None</option>
-            <option value="bayer2">Bayer 2×2</option>
-            <option value="bayer4">Bayer 4×4</option>
-            <option value="bayer8">Bayer 8×8</option>
-            <option value="floyd">Floyd-Steinberg</option>
-            <option value="atkinson">Atkinson</option>
-          </select>
-        </label>
-        <label class="field"><span class="label">Outline</span>
-          <select id="pixelOutlineMode">
-            <option value="none" selected>None</option>
-            <option value="dark">Dark</option>
-            <option value="selective">Selective</option>
-            <option value="inline">Inline</option>
-          </select>
-        </label>
-      </div>
-      <div class="row2">
-        <label class="check"><input type="checkbox" id="pixelBg" /> remove bg</label>
-        <label class="field"><span class="label">Symmetry</span>
-          <select id="pixelSymmetry"><option value="none">None</option><option value="horizontal">H</option><option value="vertical">V</option></select>
-        </label>
-      </div>
-      <button class="btn primary big" id="btnPixelate"><span class="spinner"></span><span class="lbl">Downgrade to 64-Bit</span></button>
-      <button class="btn ghost big" id="btnPixelateCanvas" type="button">Pixelate Current Canvas</button>
-      <button class="btn ghost big reprocess-btn" id="btnReprocessPixel" type="button" hidden title="Re-pixelate original source image with current settings (instant)">⚡ Re-process Raw</button>
-      <p class="hint">Turn any illustration or photo into grid-true pixel art.</p>
     </section>
 
     <div class="history">
@@ -674,14 +624,16 @@
       </div>
       <div class="empty" id="emptyState">
         <div class="empty-art">▚▞</div>
-        <p><b>INSERT CARTRIDGE TO BEGIN.</b><br />Press Start on the left to flash a sprite, or import a ROM image.</p>
+        <p><b>INSERT CARTRIDGE TO BEGIN.</b><br />Press Start on the left to flash a sprite, or drag &amp; drop an image here.</p>
       </div>
+      <div class="drop-overlay" id="dropOverlay" hidden><span>Drop Image, .pp64, or .json to Import</span></div>
       </div>
 
       <div class="status-bar" id="statusBar">
         <span class="st-tool" id="stTool">Pencil</span>
         <span class="st-hint" id="stHint">LMB Paint · RMB Erase · Alt+Click Pick · Scroll Zoom · MMB Pan</span>
         <span class="spacer"></span>
+        <button type="button" class="st-peek" id="btnPeekRaw" hidden data-tip="Peek Raw AI Output|Toggle raw un-pixelated source image overlay to compare against pixel art">👁 Raw</button>
         <button type="button" class="st-rmb" id="btnRmbMode" data-tip="Right-Click Action|Click to cycle canvas right-click: Erase → Eyedropper → Context Menu">RMB: Erase</button>
         <span class="st-color" id="stColor" data-tip="Active Colour|Click palette swatch or Alt+Click canvas to pick"><i id="stColorDot"></i><span id="stColorHex">#a78bfa</span></span>
         <span class="st-pos" id="cursorPos">—</span>
@@ -1169,6 +1121,67 @@
       <button class="btn primary" id="clipApply" type="button">Apply Selection</button>
       <button class="btn ghost" id="clipClose" type="button">Close</button>
     </div>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ import & pixelate modal -->
+<div class="modal" id="importModal">
+  <div class="modal-card">
+    <h2>Import &amp; Pixelate Image</h2>
+    <label class="field">
+      <span class="label">Image File (or drag &amp; drop onto canvas)</span>
+      <input type="file" id="pixelFile" accept="image/*" />
+    </label>
+    <p class="hint" id="importFileHint" hidden></p>
+    <div class="row2">
+      <label class="field"><span class="label">Width (px)</span>
+        <select id="pixelWidth"><option>16</option><option>24</option><option>32</option><option>48</option><option selected>64</option><option>96</option><option>128</option><option>192</option><option>256</option><option>512</option><option value="custom">Custom…</option></select>
+      </label>
+      <label class="field"><span class="label">Colours <b id="pixelColorsVal">24</b></span>
+        <input type="range" id="pixelColors" min="2" max="64" value="24" />
+      </label>
+    </div>
+    <div class="row2" id="pixelCustomRow" hidden>
+      <label class="field"><span class="label">Custom Width (px)</span>
+        <input type="number" id="pixelCustomW" min="8" max="1024" value="256" />
+      </label>
+    </div>
+    <div class="row2">
+      <label class="field"><span class="label">Palette</span><select id="pixelPalette"></select></label>
+      <label class="field"><span class="label">Snap</span>
+        <select id="pixelSnap"><option value="box" selected>Box</option><option value="auto">Auto grid</option><option value="nearest">Nearest</option></select>
+      </label>
+    </div>
+    <div class="row2">
+      <label class="field"><span class="label">Dither</span>
+        <select id="pixelDitherMethod">
+          <option value="none" selected>None</option>
+          <option value="bayer2">Bayer 2×2</option>
+          <option value="bayer4">Bayer 4×4</option>
+          <option value="bayer8">Bayer 8×8</option>
+          <option value="floyd">Floyd-Steinberg</option>
+          <option value="atkinson">Atkinson</option>
+        </select>
+      </label>
+      <label class="field"><span class="label">Outline</span>
+        <select id="pixelOutlineMode">
+          <option value="none" selected>None</option>
+          <option value="dark">Dark</option>
+          <option value="selective">Selective</option>
+          <option value="inline">Inline</option>
+        </select>
+      </label>
+    </div>
+    <div class="row2">
+      <label class="check"><input type="checkbox" id="pixelBg" /> remove bg</label>
+      <label class="field"><span class="label">Symmetry</span>
+        <select id="pixelSymmetry"><option value="none">None</option><option value="horizontal">H</option><option value="vertical">V</option></select>
+      </label>
+    </div>
+    <button class="btn primary big" id="btnPixelate"><span class="spinner"></span><span class="lbl">Downgrade to 64-Bit</span></button>
+    <button class="btn ghost big" id="btnPixelateCanvas" type="button">Pixelate Current Canvas</button>
+    <button class="btn ghost big reprocess-btn" id="btnReprocessPixel" type="button" hidden title="Re-pixelate original source image with current settings (instant)">⚡ Re-process Raw</button>
+    <button class="btn ghost" id="importClose" type="button">Close</button>
   </div>
 </div>
 

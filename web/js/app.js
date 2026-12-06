@@ -2,7 +2,7 @@
 import { api, loadImage, fileToDataURL } from './api.js';
 import {
   state, newProject, resizeProject, addFrame, deleteFrame, moveFrame, frame, layer,
-  pushUndo, markDirty, saveLocal, loadLocal, exportProjectJSON, importProjectJSON,
+  pushUndo, markDirty, saveLocal, loadLocal, loadLocalAsync, exportProjectJSON, importProjectJSON,
   composite, undo as undoState, redo as redoState, setPixel, getPixel, rgbaToHex,
   moveLayer, mergeLayerDown, setLayerOpacity, flipLayerH, flipLayerV, rotateLayer90,
 } from './state.js';
@@ -116,6 +116,9 @@ let galleryKind = '';
 let galleryQuery = '';
 let lastBeforeUrl = '';
 let comparing = false;
+let peekingRaw = false;
+let droppedImageDataUrl = null;
+let droppedImageName = '';
 
 // ---------------------------------------------------------------- helpers
 function toast(msg, err = false) {
@@ -184,7 +187,7 @@ async function boot() {
   }
   initEditor();
   loadPrefs();
-  const saved = loadLocal();
+  const saved = await loadLocalAsync();
   state.project = saved || newProject(64, 64, 10);
   state.project.current = 0;
   state.project.layer = 0;
@@ -1516,9 +1519,9 @@ async function animate() {
 }
 
 async function pixelate() {
-  const file = $('pixelFile').files[0];
-  if (!file) { toast('Choose an image first', true); return; }
-  const dataUrl = await fileToDataURL(file);
+  const file = $('pixelFile')?.files[0];
+  if (!file && !droppedImageDataUrl) { toast('Choose or drop an image first', true); return; }
+  const dataUrl = file ? await fileToDataURL(file) : droppedImageDataUrl;
   await withBusy($('btnPixelate'), 'Pixelating', async () => {
     const rec = await api.pixelate({
       image_b64: dataUrl,
@@ -1532,6 +1535,7 @@ async function pixelate() {
       symmetry: $('pixelSymmetry').value,
     });
     await useSprite(rec);
+    $('importModal')?.classList.remove('open');
     toast(`Pixelated to ${rec.width}×${rec.height}`);
     loadHistory();
   });
@@ -1551,6 +1555,7 @@ async function pixelateCanvas() {
       symmetry: $('pixelSymmetry').value,
     });
     await useSprite(rec);
+    $('importModal')?.classList.remove('open');
     toast(`Pixelated canvas to ${rec.width}×${rec.height}`);
     loadHistory();
   });
@@ -1623,6 +1628,12 @@ async function useAnimation(rec) {
 function setActiveAsset(rec) {
   state.activeAsset = rec || null;
   state.activeAnimAsset = (rec && Array.isArray(rec.raw_frame_urls) && rec.raw_frame_urls.length) ? rec : null;
+  peekingRaw = false;
+  if ($('btnPeekRaw')) {
+    const rawUrl = rec?.source_url || (Array.isArray(rec?.raw_frame_urls) && rec.raw_frame_urls[0]) || '';
+    $('btnPeekRaw').hidden = !rawUrl;
+    $('btnPeekRaw').classList.remove('active');
+  }
   syncClipPickerBtn();
   syncReprocessButtons();
   renderVersionBar();
@@ -1753,13 +1764,21 @@ function renderVersionBar() {
   if (!bar) return;
   const a = state.activeAsset;
   const vers = a && Array.isArray(a.versions) ? a.versions : [];
-  if (!a || !vers.length) {
+  if (!a || (!vers.length && a.kind !== 'pixelate')) {
     bar.hidden = true;
     bar.innerHTML = '';
     return;
   }
   bar.hidden = false;
-  bar.innerHTML = '<span class="ver-label">Versions</span>';
+  bar.innerHTML = vers.length ? '<span class="ver-label">Versions</span>' : '<span class="ver-label">Pixelated</span>';
+  if (a.kind === 'pixelate' && a.can_reprocess) {
+    const optBtn = document.createElement('button');
+    optBtn.type = 'button';
+    optBtn.className = 'ver-pill';
+    optBtn.textContent = '⚡ Pixelate Opts';
+    optBtn.onclick = () => $('importModal')?.classList.add('open');
+    bar.appendChild(optBtn);
+  }
   const activeV = a.active_version || vers[vers.length - 1]?.v;
   vers.forEach((ver) => {
     const pill = document.createElement('div');
@@ -1961,6 +1980,7 @@ async function runReprocess(btn, buildPayload) {
   try {
     const updated = await api.reprocessAsset(a.id, buildPayload());
     await applyAssetResult(updated, { pushUndoFirst: true });
+    $('importModal')?.classList.remove('open');
     loadHistory();
     toast(`Re-processed → v${updated.active_version || 2} (instant)`);
   } catch (e) {
@@ -2300,7 +2320,80 @@ function wireTopbar() {
     } catch (e) { toast('Saved locally, server save failed: ' + e.message, true); }
   };
   $('btnExport').onclick = () => { $('exportModal').classList.add('open'); };
-  $('btnImport').onclick = () => $('fileInput').click();
+  $('btnImport').onclick = () => {
+    droppedImageDataUrl = null;
+    droppedImageName = '';
+    if ($('importFileHint')) $('importFileHint').hidden = true;
+    $('importModal')?.classList.add('open');
+  };
+  if ($('importClose')) $('importClose').onclick = () => $('importModal')?.classList.remove('open');
+  if ($('importModal')) {
+    $('importModal').onclick = (e) => { if (e.target === $('importModal')) $('importModal').classList.remove('open'); };
+  }
+  if ($('pixelFile')) {
+    $('pixelFile').onchange = () => {
+      droppedImageDataUrl = null;
+      droppedImageName = '';
+      if ($('importFileHint')) $('importFileHint').hidden = true;
+    };
+  }
+  const vp = $('viewport');
+  const dropOv = $('dropOverlay');
+  if (vp) {
+    let dragDepth = 0;
+    const isFileDrag = (e) => Array.from(e.dataTransfer?.types || []).includes('Files');
+    vp.addEventListener('dragenter', (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      if (dropOv) dropOv.hidden = false;
+    });
+    vp.addEventListener('dragover', (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    vp.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 && dropOv) dropOv.hidden = true;
+    });
+    vp.addEventListener('drop', async (e) => {
+      dragDepth = 0;
+      if (dropOv) dropOv.hidden = true;
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      e.preventDefault();
+      const low = f.name.toLowerCase();
+      try {
+        if (low.endsWith('.pp64')) {
+          const res = await api.importPp64(f);
+          state.project = importProjectJSON(res.data);
+          setActiveAsset(null);
+          resetView(); fitZoom(); render(); renderPanels(); saveLocal();
+          toast(`Imported ${f.name} (.pp64)`);
+        } else if (low.endsWith('.json')) {
+          const txt = await f.text();
+          state.project = importProjectJSON(JSON.parse(txt));
+          setActiveAsset(null);
+          resetView(); fitZoom(); render(); renderPanels(); saveLocal();
+          toast(`Imported ${f.name}`);
+        } else if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(low)) {
+          droppedImageDataUrl = await fileToDataURL(f);
+          droppedImageName = f.name;
+          if ($('pixelFile')) $('pixelFile').value = '';
+          if ($('importFileHint')) {
+            $('importFileHint').textContent = `Dropped: ${droppedImageName}`;
+            $('importFileHint').hidden = false;
+          }
+          $('importModal')?.classList.add('open');
+        } else {
+          toast('Unsupported file type', true);
+        }
+      } catch (err) {
+        toast('Drop failed: ' + (err.message || err), true);
+      }
+    });
+  }
   $('fileInput').onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
@@ -2500,6 +2593,17 @@ function wireModals() {
     };
   }
   if ($('btnRmbMode')) $('btnRmbMode').onclick = cycleRmbMode;
+  if ($('btnPeekRaw')) {
+    $('btnPeekRaw').onclick = () => {
+      const a = state.activeAsset;
+      const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
+      if (!rawUrl) return;
+      peekingRaw = !peekingRaw;
+      $('btnPeekRaw').classList.toggle('active', peekingRaw);
+      if (peekingRaw) setCompareImage(rawUrl);
+      else clearCompare();
+    };
+  }
   if ($('btnShortcuts')) $('btnShortcuts').onclick = openShortcutsModal;
   if ($('shortcutsClose')) $('shortcutsClose').onclick = () => $('shortcutsModal')?.classList.remove('open');
   if ($('shortcutsModal')) {
@@ -3514,7 +3618,7 @@ function openShortcutsModal() {
         ['Prev / Next Frame', `${k('prevFrame')} / ${k('nextFrame')}`],
         ['Undo / Redo', 'Ctrl+Z / Ctrl+Shift+Z'],
         ['Run Active Tab', 'Ctrl + Enter'],
-        ['Switch Left Tabs 1–5', 'Alt + 1..5'],
+        ['Switch Left Tabs 1–4', 'Alt + 1..4'],
         ['Save / Export', 'Ctrl+S / Ctrl+Shift+E'],
         ['This Cheat Sheet', '?'],
       ],
@@ -3546,6 +3650,12 @@ function wireKeys() {
         if ($('btnMask')) $('btnMask').textContent = 'Paint mask';
         updateMaskHint();
         updateStatusBar();
+        return;
+      }
+      if (peekingRaw) {
+        peekingRaw = false;
+        $('btnPeekRaw')?.classList.remove('active');
+        clearCompare();
         return;
       }
       clearSelection();
@@ -3581,13 +3691,13 @@ function wireKeys() {
     if (e.ctrlKey && e.key === 'Enter') {
       e.preventDefault();
       const activeTab = document.querySelector('.tab.active')?.dataset.tab || 'generate';
-      const btnMap = { generate: 'btnGenerate', animate: 'btnAnimate', edit: 'btnEdit', tiles: 'btnTile', pixelate: 'btnPixelate' };
+      const btnMap = { generate: 'btnGenerate', animate: 'btnAnimate', edit: 'btnEdit', tiles: 'btnTile' };
       $(btnMap[activeTab])?.click();
       return;
     }
-    if (e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) {
+    if (e.altKey && ['1', '2', '3', '4'].includes(e.key)) {
       e.preventDefault();
-      const tabs = ['generate', 'animate', 'edit', 'tiles', 'pixelate'];
+      const tabs = ['generate', 'animate', 'edit', 'tiles'];
       const targetTab = tabs[parseInt(e.key, 10) - 1];
       document.querySelector(`.tab[data-tab="${targetTab}"]`)?.click();
       return;

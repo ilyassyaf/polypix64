@@ -269,8 +269,8 @@ export function nudgeLayer(dx, dy, wrap = true) {
 }
 
 // ---------------------------------------------------------------- pixels
-export function composite(frameObj, w, h) {
-  const out = new Uint8ClampedArray(w * h * 4);
+export function compositeInto(frameObj, w, h, out) {
+  out.fill(0);
   for (const l of frameObj.layers) {
     if (!l.visible) continue;
     const src = l.data, op = l.opacity;
@@ -287,6 +287,10 @@ export function composite(frameObj, w, h) {
     }
   }
   return out;
+}
+
+export function composite(frameObj, w, h) {
+  return compositeInto(frameObj, w, h, new Uint8ClampedArray(w * h * 4));
 }
 
 export function setPixel(l, w, h, x, y, rgba) {
@@ -312,45 +316,105 @@ export function rgbaToHex(c) {
 
 // ---------------------------------------------------------------- persistence
 const LS_KEY = 'polypix64.project.v1';
+const IDB_NAME = 'polypix64_db';
+const IDB_STORE = 'kv';
+const IDB_KEY = 'current_project';
 
 export function markDirty() { state.dirty++; }
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('no indexedDB'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('idb open failed'));
+  });
+}
+
+async function idbSave(key, val) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(val, key);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}
+
+async function idbLoad(key) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).get(key);
+    req.onsuccess = () => { db.close(); resolve(req.result || null); };
+    req.onerror = () => { db.close(); reject(req.error); };
+  });
+}
+
+function deserializeProject(d) {
+  if (!d || !Array.isArray(d.frames)) return null;
+  return {
+    name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: d.palette || [...DEFAULT_PALETTE],
+    tags: Array.isArray(d.tags) ? d.tags : [],
+    frames: d.frames.map((f) => ({
+      duration_ms: f.duration_ms ?? null,
+      layers: f.layers.map((l) => ({
+        name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
+        data: l.data instanceof Uint8ClampedArray ? new Uint8ClampedArray(l.data) : new Uint8ClampedArray(l.data),
+      })),
+    })),
+    current: 0, layer: 0,
+  };
+}
 
 export function saveLocal() {
   const p = state.project;
   if (!p) return;
-  if (p.w * p.h > 65536) return;
-  const data = {
-    name: p.name, w: p.w, h: p.h, fps: p.fps, palette: p.palette,
-    tags: p.tags || [],
+  const payload = {
+    name: p.name, w: p.w, h: p.h, fps: p.fps, palette: [...p.palette],
+    tags: (p.tags || []).map((t) => ({ ...t })),
     frames: p.frames.map((f) => ({
       duration_ms: f.duration_ms ?? null,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
-        data: Array.from(l.data),
+        data: new Uint8ClampedArray(l.data),
       })),
     })),
   };
-  try { localStorage.setItem(LS_KEY, JSON.stringify(data)); } catch (e) { /* quota */ }
+  idbSave(IDB_KEY, payload).catch(() => {
+    if (p.w * p.h > 65536) return;
+    try {
+      const legacy = {
+        ...payload,
+        frames: payload.frames.map((f) => ({
+          ...f,
+          layers: f.layers.map((l) => ({ ...l, data: Array.from(l.data) })),
+        })),
+      };
+      localStorage.setItem(LS_KEY, JSON.stringify(legacy));
+    } catch { /* quota */ }
+  });
 }
 
 export function loadLocal() {
   try {
     const raw = localStorage.getItem(LS_KEY) || localStorage.getItem('pixart.project.v1');
     if (!raw) return null;
-    const d = JSON.parse(raw);
-    return {
-      name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: d.palette || [...DEFAULT_PALETTE],
-      tags: Array.isArray(d.tags) ? d.tags : [],
-      frames: d.frames.map((f) => ({
-        duration_ms: f.duration_ms ?? null,
-        layers: f.layers.map((l) => ({
-          name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
-          data: new Uint8ClampedArray(l.data),
-        })),
-      })),
-      current: 0, layer: 0,
-    };
+    return deserializeProject(JSON.parse(raw));
   } catch { return null; }
+}
+
+export async function loadLocalAsync() {
+  try {
+    const idbData = await idbLoad(IDB_KEY);
+    const parsed = deserializeProject(idbData);
+    if (parsed) return parsed;
+  } catch { /* fallback */ }
+  return loadLocal();
 }
 
 function u8ToB64(u8) {

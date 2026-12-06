@@ -1,6 +1,6 @@
 // Canvas editor: rendering, tools, zoom/pan.
 import {
-  state, frame, layer, composite, setPixel, getPixel, hexToRgba, rgbaToHex,
+  state, frame, layer, composite, compositeInto, setPixel, getPixel, hexToRgba, rgbaToHex,
   pushUndo, markDirty, saveLocal,
 } from './state.js';
 
@@ -13,6 +13,9 @@ let hoverCell = null;
 let offset = { x: 0, y: 0 };
 let raf = 0;
 let overlayRaf = 0;
+let strokeRaf = 0;
+let compBuf = null, compW = 0, compH = 0, mainImgData = null;
+let onionCanvas = null, onionCtx = null, onionBuf = null, onionImgData = null;
 export const hooks = {
   onChange: () => {},
   onColor: () => {},
@@ -507,29 +510,37 @@ export function render() {
   els.wrap.style.height = cssH + 'px';
   els.wrap.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
 
-  const data = composite(frame(p), w, h);
-  ctxMain.putImageData(new ImageData(data, w, h), 0, 0);
+  if (compW !== w || compH !== h || !compBuf) {
+    compW = w;
+    compH = h;
+    compBuf = new Uint8ClampedArray(w * h * 4);
+    mainImgData = new ImageData(compBuf, w, h);
+    onionBuf = new Uint8ClampedArray(w * h * 4);
+    onionImgData = new ImageData(onionBuf, w, h);
+    if (!onionCanvas) onionCanvas = document.createElement('canvas');
+    onionCanvas.width = w;
+    onionCanvas.height = h;
+    onionCtx = onionCanvas.getContext('2d');
+  }
+  compositeInto(frame(p), w, h, compBuf);
+  ctxMain.putImageData(mainImgData, 0, 0);
 
   // onion skin of the previous (and optional next) frame, under the pixel grid
   ctxGrid.clearRect(0, 0, cssW, cssH);
   if (state.onion && p.current > 0) {
-    const prev = composite(p.frames[p.current - 1], w, h);
-    const tmp = document.createElement('canvas');
-    tmp.width = w; tmp.height = h;
-    tmp.getContext('2d').putImageData(new ImageData(prev, w, h), 0, 0);
+    compositeInto(p.frames[p.current - 1], w, h, onionBuf);
+    onionCtx.putImageData(onionImgData, 0, 0);
     ctxGrid.globalAlpha = 0.28;
     ctxGrid.imageSmoothingEnabled = false;
-    ctxGrid.drawImage(tmp, 0, 0, cssW, cssH);
+    ctxGrid.drawImage(onionCanvas, 0, 0, cssW, cssH);
     ctxGrid.globalAlpha = 1;
   }
   if (state.onion && state.onionNext && p.current < p.frames.length - 1) {
-    const nxt = composite(p.frames[p.current + 1], w, h);
-    const tmp = document.createElement('canvas');
-    tmp.width = w; tmp.height = h;
-    tmp.getContext('2d').putImageData(new ImageData(nxt, w, h), 0, 0);
+    compositeInto(p.frames[p.current + 1], w, h, onionBuf);
+    onionCtx.putImageData(onionImgData, 0, 0);
     ctxGrid.globalAlpha = 0.22;
     ctxGrid.imageSmoothingEnabled = false;
-    ctxGrid.drawImage(tmp, 0, 0, cssW, cssH);
+    ctxGrid.drawImage(onionCanvas, 0, 0, cssW, cssH);
     ctxGrid.globalAlpha = 1;
   }
   if (state.showGrid && z >= 5) {
@@ -1067,8 +1078,21 @@ function onWheel(e) {
 
 function afterEdit(light = false) {
   markDirty();
-  render();
-  if (!light) hooks.onChange();
+  if (light) {
+    if (!strokeRaf) {
+      strokeRaf = requestAnimationFrame(() => {
+        strokeRaf = 0;
+        render();
+      });
+    }
+  } else {
+    if (strokeRaf) {
+      cancelAnimationFrame(strokeRaf);
+      strokeRaf = 0;
+    }
+    render();
+    hooks.onChange();
+  }
   if (!raf) {
     raf = requestAnimationFrame(() => { raf = 0; saveLocal(); });
   }

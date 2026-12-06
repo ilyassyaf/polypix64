@@ -156,6 +156,8 @@ pub struct AnimateReq {
     pub erode_px: Option<u32>,
     pub keep_palette: bool,
     pub count: u32,
+    pub anti_boil: f32,
+    pub non_humanoid: bool,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
 }
@@ -195,6 +197,8 @@ impl Default for AnimateReq {
             erode_px: None,
             keep_palette: false,
             count: 1,
+            anti_boil: 0.0,
+            non_humanoid: false,
             ref_image_bytes: None,
         }
     }
@@ -455,6 +459,8 @@ pub struct VideoReq {
     pub keep_palette: bool,
     pub count: u32,
     pub loop_lock: bool,
+    pub anti_boil: f32,
+    pub non_humanoid: bool,
 }
 
 impl Default for VideoReq {
@@ -494,6 +500,8 @@ impl Default for VideoReq {
             keep_palette: false,
             count: 1,
             loop_lock: true,
+            anti_boil: 0.0,
+            non_humanoid: false,
         }
     }
 }
@@ -508,6 +516,7 @@ pub struct RepackVideoReq {
     pub loop_anim: Option<bool>,
     pub impact: Option<bool>,
     pub stabilize: Option<bool>,
+    pub anti_boil: Option<f32>,
     pub anchor: Option<String>,
     pub size: Option<u32>,
     pub original_resolution: Option<bool>,
@@ -559,6 +568,7 @@ pub struct ReprocessReq {
     pub loop_anim: Option<bool>,
     pub impact: Option<bool>,
     pub stabilize: Option<bool>,
+    pub anti_boil: Option<f32>,
     // Tiles / Autotile / Biome
     pub mode: Option<String>,
     pub band: Option<f32>,
@@ -602,6 +612,7 @@ pub struct TurnaroundReq {
     pub stabilize: bool,
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
+    pub non_humanoid: bool,
 }
 
 impl Default for TurnaroundReq {
@@ -632,6 +643,7 @@ impl Default for TurnaroundReq {
             stabilize: true,
             key_tolerance: None,
             erode_px: None,
+            non_humanoid: false,
         }
     }
 }
@@ -652,6 +664,50 @@ pub struct ExportReq {
     pub palette: Option<Vec<String>>,
     pub frame_durations: Option<Vec<u32>>,
     pub tags: Vec<exporters::AnimTag>,
+    pub rpgmaker_poses: Option<[usize; 3]>,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct DirectionalPackReq {
+    pub prompt: String,
+    pub motion: String,
+    pub directions: u32,
+    pub frames_per_dir: u32,
+    pub fps: u32,
+    pub style: String,
+    pub view: String,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub video_size: u32,
+    pub steps: Option<u32>,
+    pub loop_anim: bool,
+    pub loop_lock: bool,
+    pub motion_gain: f32,
+    pub era: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub video_cfg: Option<f64>,
+    pub negative_prompt: Option<String>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub original_resolution: bool,
+    pub anchor: String,
+    pub stabilize: bool,
+    pub impact: bool,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub keep_palette: bool,
+    pub anti_boil: f32,
+    pub non_humanoid: bool,
+    pub use_video: bool,
+    pub init_bytes: Option<Vec<u8>>,
+    pub turnaround_frames: Vec<Vec<u8>>,
 }
 
 fn new_id() -> String {
@@ -698,6 +754,7 @@ fn finalize_anim_frames(
     eff_anchor: &str,
     original_resolution: bool,
     fill_inner_holes: bool,
+    anti_boil: f32,
 ) -> (Vec<RgbaImage>, Vec<String>) {
     if original_resolution {
         let fixed = fixed_pal.unwrap_or_else(|| {
@@ -768,7 +825,7 @@ fn finalize_anim_frames(
             .collect()
     });
 
-    let out_frames_raw: Vec<RgbaImage> = resized
+    let mut out_frames_raw: Vec<RgbaImage> = resized
         .iter()
         .map(|f| {
             let (mut q, _) = pipeline::quantize(f, colors, Some(&fixed), use_cs, use_dm, 1.0);
@@ -776,12 +833,17 @@ fn finalize_anim_frames(
             if fill_inner_holes {
                 q = pipeline::fill_holes(&q, 0.012);
             }
-            if omode != "none" {
-                q = pipeline::add_outline(&q, outline_color, omode, false);
-            }
             q
         })
         .collect();
+    if anti_boil > 0.0 {
+        pipeline::stabilize_temporal_pixels(&mut out_frames_raw, anti_boil);
+    }
+    if omode != "none" {
+        for q in &mut out_frames_raw {
+            *q = pipeline::add_outline(q, outline_color, omode, false);
+        }
+    }
     let mut out_frames = pipeline::fit_canvas_common(&out_frames_raw, inner, inner, eff_anchor);
     if margin > 0 {
         out_frames = out_frames
@@ -1780,6 +1842,17 @@ impl StudioService {
         let eff_anchor = prompt::resolve_anim_anchor(&req.anchor, &req.style, &req.motion);
         let use_tol = req.key_tolerance.unwrap_or_else(|| s.key_tolerance.max(48));
         let use_erode = req.erode_px.unwrap_or(s.erode_px);
+        let (nh_pos, nh_neg) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+        let eff_neg = if nh_neg.is_empty() {
+            req.negative_prompt.clone()
+        } else {
+            let base_neg = req.negative_prompt.as_deref().unwrap_or(&s.negative_prompt);
+            Some(if base_neg.trim().is_empty() {
+                nh_neg.to_string()
+            } else {
+                format!("{base_neg}, {nh_neg}")
+            })
+        };
         let p = if req.raw_prompt {
             if !req.custom_prompt.trim().is_empty() {
                 req.custom_prompt.trim().to_string()
@@ -1789,25 +1862,26 @@ impl StudioService {
         } else if !req.custom_prompt.trim().is_empty() {
             req.custom_prompt.trim().to_string()
         } else {
-            prompt::apply_prompt_template(
-                prompt::build_sheet_prompt(
-                    &req.prompt,
-                    &req.motion,
-                    frames,
-                    &req.style,
-                    &req.view,
-                    colors as u32,
-                    size,
-                    &req.era,
-                    &req.shading,
-                    &req.facing,
-                    req.impact,
-                    eff_anchor,
-                    "",
-                ),
-                &s.prompt_prefix,
-                &s.prompt_suffix,
-            )
+            let mut base = prompt::build_sheet_prompt(
+                &req.prompt,
+                &req.motion,
+                frames,
+                &req.style,
+                &req.view,
+                colors as u32,
+                size,
+                &req.era,
+                &req.shading,
+                &req.facing,
+                req.impact,
+                eff_anchor,
+                "",
+            );
+            if !nh_pos.is_empty() {
+                base.push_str(", ");
+                base.push_str(nh_pos);
+            }
+            prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
         };
         let count = req.count.clamp(1, 4);
         let cw = ((frames * 256).clamp(1536, 2048) / 16) * 16;
@@ -1877,7 +1951,7 @@ impl StudioService {
                             sampler: None,
                             scheduler: None,
                             shift: None,
-                            negative_prompt: req.negative_prompt.clone(),
+                            negative_prompt: eff_neg.clone(),
                         },
                     )
                     .await?;
@@ -1917,6 +1991,7 @@ impl StudioService {
                 eff_anchor,
                 req.original_resolution,
                 false,
+                req.anti_boil,
             );
 
             let beat_durations = prompt::compute_beat_durations(&req.motion, out_frames.len(), req.fps, req.impact);
@@ -1958,6 +2033,7 @@ impl StudioService {
                     "key_tolerance": use_tol, "erode_px": use_erode,
                     "color_space": use_cs, "dither_method": use_dm,
                     "outline": omode != "none", "outline_mode": omode, "outline_color": outline_col,
+                    "anti_boil": req.anti_boil, "non_humanoid": req.non_humanoid,
                     "seed": take_seed, "width": sheet_img.width(), "height": sheet_img.height(),
                     "frame_files": owned_names,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
@@ -2042,6 +2118,17 @@ impl StudioService {
         } else {
             (s.wan_shift - ((req.motion_gain - 1.0) as f64) * 0.8).clamp(6.8, 8.5)
         };
+        let (nh_pos, nh_neg) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+        let eff_vid_neg = if nh_neg.is_empty() {
+            req.negative_prompt.clone()
+        } else {
+            let base_neg = req.negative_prompt.as_deref().unwrap_or(&s.video_negative_prompt);
+            Some(if base_neg.trim().is_empty() {
+                nh_neg.to_string()
+            } else {
+                format!("{base_neg}, {nh_neg}")
+            })
+        };
         let mut p = if req.raw_prompt {
             if !req.custom_prompt.trim().is_empty() {
                 req.custom_prompt.trim().to_string()
@@ -2067,6 +2154,10 @@ impl StudioService {
             }
             if eff_loop {
                 base.push_str(", seamless start-to-end loop");
+            }
+            if !nh_pos.is_empty() {
+                base.push_str(", ");
+                base.push_str(nh_pos);
             }
             prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
         };
@@ -2267,7 +2358,7 @@ impl StudioService {
             let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
                 mock::generate_video(&p, video_size, video_size, length, Some(take_seed), cond_img)
             } else if cfg.comfy.mode == ConnectionMode::Cloud {
-                let neg = req.negative_prompt.as_deref().unwrap_or(&s.video_negative_prompt);
+                let neg = eff_vid_neg.as_deref().unwrap_or(&s.video_negative_prompt);
                 self.cloud
                     .generate_video_frames(&cfg.cloud, &p, neg, video_size, video_size, length, take_seed, cond_img)
                     .await?
@@ -2284,7 +2375,7 @@ impl StudioService {
                     req.steps,
                     req.video_cfg,
                     Some(eff_shift),
-                    req.negative_prompt.as_deref(),
+                    eff_vid_neg.as_deref(),
                     use_end_lock,
                 );
                 let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
@@ -2317,6 +2408,7 @@ impl StudioService {
                 is_destroy,
                 use_tol,
                 use_erode,
+                req.anti_boil,
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2358,6 +2450,8 @@ impl StudioService {
                     "style": req.style, "view": req.view,
                     "loop": req.loop_anim,
                     "loop_lock": use_end_lock,
+                    "anti_boil": req.anti_boil,
+                    "non_humanoid": req.non_humanoid,
                     "seed": take_seed,
                     "key_tolerance": use_tol, "erode_px": use_erode,
                     "color_space": use_cs, "dither_method": use_dm,
@@ -2518,6 +2612,10 @@ impl StudioService {
         let keep_palette = req
             .keep_palette
             .unwrap_or_else(|| meta.get("palette_locked").and_then(|v| v.as_bool()).unwrap_or(false));
+        let anti_boil = req
+            .anti_boil
+            .unwrap_or_else(|| meta.get("anti_boil").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32)
+            .clamp(0.0, 1.0);
 
         let selected_indices: Vec<usize> = match &req.selected_indices {
             Some(v) if !v.is_empty() => v
@@ -2576,6 +2674,7 @@ impl StudioService {
             is_destroy,
             use_tol,
             use_erode,
+            anti_boil,
         )?;
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2608,6 +2707,7 @@ impl StudioService {
             obj.insert("impact".into(), json!(impact));
             obj.insert("stabilize".into(), json!(stabilize));
             obj.insert("loop".into(), json!(loop_flag));
+            obj.insert("anti_boil".into(), json!(anti_boil));
             obj.insert("key_tolerance".into(), json!(use_tol));
             obj.insert("erode_px".into(), json!(use_erode));
             obj.insert("color_space".into(), json!(use_cs));
@@ -2669,6 +2769,7 @@ impl StudioService {
                         outline: req.outline,
                         outline_mode: req.outline_mode,
                         outline_color: req.outline_color,
+                        anti_boil: req.anti_boil,
                         label: req.label,
                     },
                 )
@@ -3192,6 +3293,10 @@ impl StudioService {
                 let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance.max(48)));
                 let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
                 let keep_pal = req.keep_palette.unwrap_or_else(|| m_bool("palette_locked", false));
+                let anti_boil = req
+                    .anti_boil
+                    .unwrap_or_else(|| meta.get("anti_boil").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32)
+                    .clamp(0.0, 1.0);
 
                 let bg_key = pipeline::dominant_border_color(&raw);
                 let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
@@ -3241,6 +3346,7 @@ impl StudioService {
                     eff_anchor,
                     original_resolution,
                     false,
+                    anti_boil,
                 );
                 let beat_durations = prompt::compute_beat_durations(&motion, out_frames.len(), fps, impact);
                 let sheet_img = pipeline::strip(&out_frames, 0);
@@ -3270,6 +3376,7 @@ impl StudioService {
                     obj.insert("anchor".into(), json!(eff_anchor));
                     obj.insert("impact".into(), json!(impact));
                     obj.insert("stabilize".into(), json!(stabilize));
+                    obj.insert("anti_boil".into(), json!(anti_boil));
                     obj.insert("frame_durations".into(), json!(beat_durations));
                     obj.insert("palette".into(), json!(fixed));
                     obj.insert("palette_name".into(), json!(pal_name));
@@ -3359,6 +3466,7 @@ impl StudioService {
                     eff_anchor,
                     original_resolution,
                     false,
+                    0.0,
                 );
                 let fps = req.fps.unwrap_or_else(|| m_u32("fps", 4)).clamp(1, 30);
                 let sheet_img = pipeline::strip(&out_frames, 0);
@@ -3618,20 +3726,22 @@ impl StudioService {
         } else if !req.custom_prompt.trim().is_empty() {
             req.custom_prompt.trim().to_string()
         } else {
-            prompt::apply_prompt_template(
-                prompt::build_turnaround_prompt(
-                    &req.prompt,
-                    dirs,
-                    &req.style,
-                    colors as u32,
-                    size,
-                    &req.era,
-                    &req.shading,
-                    "",
-                ),
-                &s.prompt_prefix,
-                &s.prompt_suffix,
-            )
+            let (nh_pos, _) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+            let mut base = prompt::build_turnaround_prompt(
+                &req.prompt,
+                dirs,
+                &req.style,
+                colors as u32,
+                size,
+                &req.era,
+                &req.shading,
+                "",
+            );
+            if !nh_pos.is_empty() {
+                base.push_str(", ");
+                base.push_str(nh_pos);
+            }
+            prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
         };
 
         let ref_img = match &req.image_bytes {
@@ -3793,6 +3903,7 @@ impl StudioService {
             eff_anchor,
             req.original_resolution,
             false,
+            0.0,
         );
 
         let sheet_img = pipeline::strip(&out_frames, 0);
@@ -4035,6 +4146,13 @@ impl StudioService {
         let mut has_ase = false;
         let mut has_godot = false;
         let mut has_zip = false;
+        let mut has_rpgmaker = false;
+        if fmt == "rpgmaker_mv" || fmt == "rpgmaker_vxace" {
+            let cell = if fmt == "rpgmaker_vxace" { 32 } else { 48 };
+            let rpgm = exporters::make_rpgmaker_sheet(&imgs, &req.tags, cell, req.rpgmaker_poses)?;
+            files.push(("rpgmaker.png".into(), pipeline::encode(&rpgm)?));
+            has_rpgmaker = true;
+        }
         if fmt == "webp" || fmt == "all" {
             files.push(("anim.webp".into(), exporters::make_webp(&imgs, req.fps, scale, true, req.ping_pong)?));
             has_webp = true;
@@ -4094,9 +4212,450 @@ impl StudioService {
             if has_zip {
                 m.insert("zip_url".into(), json!(format!("/files/{aid}/bundle.zip")));
             }
+            if has_rpgmaker {
+                m.insert("rpgmaker_url".into(), json!(format!("/files/{aid}/rpgmaker.png")));
+            }
             m.insert("atlas_url".into(), json!(format!("/files/{aid}/atlas.json")));
         }
         Ok(rec)
+    }
+
+    pub async fn animate_directional_pack(&self, req: DirectionalPackReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let dirs: u32 = if req.directions >= 8 { 8 } else { 4 };
+        let labels: Vec<&str> = if dirs == 8 {
+            vec!["south", "south_east", "east", "north_east", "north", "north_west", "west", "south_west"]
+        } else {
+            vec!["south", "east", "north", "west"]
+        };
+        let frames_per_dir = req.frames_per_dir.clamp(3, 12);
+        let fps = req.fps.clamp(4, 24);
+        let size = req.size.clamp(8, 512);
+        let colors = req.colors.clamp(2, 64);
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req.dither_method.as_deref().unwrap_or("none");
+        let eff_anchor = prompt::resolve_anim_anchor(&req.anchor, &req.style, &req.motion);
+        let use_tol = req.key_tolerance.unwrap_or_else(|| s.key_tolerance.max(48));
+        let use_erode = req.erode_px.unwrap_or(s.erode_px);
+        let omode = req
+            .outline_mode
+            .as_deref()
+            .unwrap_or(if req.outline { "dark" } else { "none" });
+        let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
+        let base_seed = random_seed(req.seed);
+
+        let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe");
+        let is_custom_vid = s.video_workflow_profile.eq_ignore_ascii_case("custom");
+        let use_chroma_plate = is_moe || is_custom_vid;
+        let video_size = if use_chroma_plate {
+            let base = if req.video_size == 480 { 512 } else { req.video_size };
+            ((base.clamp(256, 768) / 16) * 16).max(256)
+        } else {
+            ((req.video_size.clamp(256, 768) / 32) * 32).max(256)
+        };
+
+        let m_low = req.motion.to_ascii_lowercase();
+        let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
+        let is_destroy = m_low
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| {
+                matches!(
+                    w,
+                    "explode" | "explosion" | "blast" | "shatter" | "crumble" | "destroy" | "death" | "die" | "defeat" | "collapse"
+                )
+            });
+        let eff_loop = req.loop_anim && !is_destroy;
+        let is_cyclic = m_low
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| {
+                matches!(
+                    w,
+                    "walk" | "walking" | "stride" | "run" | "running" | "sprint" | "idle" | "breathing" | "fly" | "flying" | "hover" | "float" | "swim"
+                )
+            });
+        let length = if is_moe && is_cyclic && eff_loop {
+            if frames_per_dir <= 8 { 21u32 } else { 29u32 }
+        } else if frames_per_dir >= 10 {
+            41u32
+        } else {
+            33u32
+        };
+        let eff_shift = if is_moe {
+            s.wan_shift.clamp(1.0, 12.0)
+        } else {
+            (s.wan_shift - ((req.motion_gain - 1.0) as f64) * 0.8).clamp(6.8, 8.5)
+        };
+
+        let mut dir_plates: Vec<RgbaImage> = Vec::with_capacity(dirs as usize);
+        if req.turnaround_frames.len() == dirs as usize {
+            for b in &req.turnaround_frames {
+                dir_plates.push(pipeline::decode(b)?);
+            }
+        } else if let Some(ref init_b) = req.init_bytes {
+            let init_im = pipeline::decode(init_b)?;
+            for label in &labels {
+                let mut pose = init_im.clone();
+                if label.contains("west") {
+                    pose = imageops::flip_horizontal(&pose);
+                } else if *label == "north" {
+                    for px in pose.pixels_mut() {
+                        if px[3] > 0 {
+                            px[0] = (px[0] as f32 * 0.85) as u8;
+                            px[1] = (px[1] as f32 * 0.85) as u8;
+                            px[2] = (px[2] as f32 * 0.90) as u8;
+                        }
+                    }
+                }
+                dir_plates.push(pose);
+            }
+        } else {
+            let t_res = self
+                .turnaround(TurnaroundReq {
+                    prompt: req.prompt.clone(),
+                    directions: dirs,
+                    size,
+                    colors,
+                    palette: req.palette.clone(),
+                    seed: Some(base_seed),
+                    style: req.style.clone(),
+                    era: req.era.clone(),
+                    shading: "auto".into(),
+                    color_space: req.color_space.clone(),
+                    dither_method: req.dither_method.clone(),
+                    outline: false,
+                    outline_mode: Some("none".into()),
+                    outline_color: None,
+                    image_bytes: None,
+                    strength: 0.65,
+                    keep_palette: true,
+                    raw_prompt: req.raw_prompt,
+                    custom_prompt: String::new(),
+                    negative_prompt: req.negative_prompt.clone(),
+                    original_resolution: req.original_resolution,
+                    anchor: eff_anchor.to_string(),
+                    stabilize: req.stabilize,
+                    key_tolerance: req.key_tolerance,
+                    erode_px: req.erode_px,
+                    non_humanoid: req.non_humanoid,
+                })
+                .await?;
+            let f_urls = t_res["frame_urls"].as_array().cloned().unwrap_or_default();
+            let assets_dir = cfg.assets_dir_path();
+            for u in f_urls.iter().take(dirs as usize) {
+                let rel = u.as_str().unwrap_or("").trim_start_matches("/files/");
+                let rel_clean = rel.split('?').next().unwrap_or(rel);
+                let bytes = std::fs::read(assets_dir.join(rel_clean))?;
+                dir_plates.push(pipeline::decode(&bytes)?);
+            }
+        }
+        if dir_plates.len() != dirs as usize {
+            anyhow::bail!("Failed to prepare {dirs} directional plates");
+        }
+
+        let mut shared_pal = get_palette(&data_dir, req.palette.as_deref());
+        let mut palette_locked = false;
+        if shared_pal.is_none() {
+            if let Some(pal) = palette_from_ref_image(&dir_plates[0], colors, use_cs) {
+                shared_pal = Some(pal);
+                palette_locked = true;
+            }
+        }
+
+        let (_, nh_neg) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+        let eff_vid_neg = if nh_neg.is_empty() {
+            req.negative_prompt.clone()
+        } else {
+            let base_neg = req.negative_prompt.as_deref().unwrap_or(&s.video_negative_prompt);
+            Some(if base_neg.trim().is_empty() {
+                nh_neg.to_string()
+            } else {
+                format!("{base_neg}, {nh_neg}")
+            })
+        };
+
+        self.comfy.reset_cancel();
+        let mut all_frames: Vec<RgbaImage> = Vec::new();
+        let mut tags: Vec<exporters::AnimTag> = Vec::with_capacity(dirs as usize);
+        let mut first_raw_source: Option<RgbaImage> = None;
+
+        for (di, label) in labels.iter().enumerate() {
+            if di > 0 && self.comfy.is_cancelled() {
+                break;
+            }
+            self.comfy
+                .set_batch_stage(di as u32 + 1, dirs, &format!("Dir: {label}"))
+                .await;
+            let dir_seed = base_seed.wrapping_add(di as u64);
+            let plate_src = &dir_plates[di];
+
+            let dir_frames: Vec<RgbaImage> = if req.use_video {
+                let p = if req.raw_prompt {
+                    if !req.custom_prompt.trim().is_empty() {
+                        req.custom_prompt.trim().to_string()
+                    } else {
+                        req.prompt.trim().to_string()
+                    }
+                } else {
+                    let mut base = prompt::build_directional_video_prompt(
+                        &req.prompt,
+                        &req.motion,
+                        label,
+                        colors as u32,
+                        &req.era,
+                        &req.style,
+                        req.impact,
+                        eff_anchor,
+                        req.non_humanoid,
+                        &req.custom_prompt,
+                    );
+                    if eff_loop {
+                        base.push_str(", seamless start-to-end loop");
+                    }
+                    prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
+                };
+
+                let plate_fill = if is_jump { 0.54 } else if is_destroy { 0.56 } else if eff_anchor == "center" { 0.58 } else { 0.68 };
+                let start_plate = if use_chroma_plate {
+                    let key_rgb = pipeline::pick_contrasting_key_color(plate_src);
+                    pipeline::prepare_wan_start_plate_with_bg(plate_src, video_size, eff_anchor, key_rgb, plate_fill)
+                } else {
+                    pipeline::prepare_wan_start_plate(plate_src, video_size, eff_anchor)
+                };
+                let use_end_lock = is_moe && req.loop_lock && eff_loop && !is_destroy;
+
+                let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
+                    mock::generate_video(&p, video_size, video_size, length, Some(dir_seed), Some(&start_plate))
+                } else if cfg.comfy.mode == ConnectionMode::Cloud {
+                    let neg = eff_vid_neg.as_deref().unwrap_or(&s.video_negative_prompt);
+                    self.cloud
+                        .generate_video_frames(&cfg.cloud, &p, neg, video_size, video_size, length, dir_seed, Some(&start_plate))
+                        .await?
+                } else {
+                    let _g = self.gpu_lock.lock().await;
+                    let init_name = self.comfy.upload_image(pipeline::encode(&start_plate)?, None).await?;
+                    let wf = build_wan_workflow(
+                        &cfg,
+                        &p,
+                        video_size,
+                        video_size,
+                        length,
+                        dir_seed,
+                        Some(init_name.as_str()),
+                        req.steps,
+                        req.video_cfg,
+                        Some(eff_shift),
+                        eff_vid_neg.as_deref(),
+                        use_end_lock,
+                    );
+                    let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
+                    let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
+                    let mut v = Vec::with_capacity(bytes.len());
+                    for b in bytes {
+                        v.push(pipeline::decode(&b)?);
+                    }
+                    v
+                };
+                if first_raw_source.is_none() && !raw_frames.is_empty() {
+                    first_raw_source = Some(raw_frames[0].clone());
+                }
+                let selected_indices = pipeline::pick_video_keyframe_indices(&raw_frames, frames_per_dir as usize, eff_loop, is_cyclic);
+                let (out_frames, _, _, _, _) = pack_video_selection(
+                    &raw_frames,
+                    &selected_indices,
+                    &req.motion,
+                    fps,
+                    size,
+                    colors,
+                    shared_pal.clone(),
+                    use_cs,
+                    use_dm,
+                    omode,
+                    outline_col,
+                    eff_anchor,
+                    req.original_resolution,
+                    req.stabilize,
+                    req.impact,
+                    is_jump,
+                    is_destroy,
+                    use_tol,
+                    use_erode,
+                    req.anti_boil,
+                )?;
+                out_frames
+            } else {
+                let dir_view = match *label {
+                    "south" => "front",
+                    "north" => "back",
+                    "east" | "west" => "side",
+                    _ => "three_quarter",
+                };
+                let (nh_pos, _) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+                let mut base = prompt::build_sheet_prompt(
+                    &req.prompt,
+                    &req.motion,
+                    frames_per_dir,
+                    &req.style,
+                    dir_view,
+                    colors as u32,
+                    size,
+                    &req.era,
+                    "auto",
+                    label,
+                    req.impact,
+                    eff_anchor,
+                    "",
+                );
+                if !nh_pos.is_empty() {
+                    base.push_str(", ");
+                    base.push_str(nh_pos);
+                }
+                let p = prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix);
+                let cw = ((frames_per_dir * 256).clamp(1536, 2048) / 16) * 16;
+                let raw = if cfg.comfy.mode == ConnectionMode::Mock {
+                    mock::generate_sheet(&p, frames_per_dir, cw, 768, Some(dir_seed))
+                } else {
+                    let raws = self
+                        .run_image_gen(
+                            &cfg,
+                            WorkflowParams {
+                                prompt: p,
+                                width: cw,
+                                height: 768,
+                                seed: dir_seed,
+                                steps: req.steps,
+                                cfg: None,
+                                batch: 1,
+                                init_image: None,
+                                mask_image: None,
+                                denoise: 1.0,
+                                unet: None,
+                                clip: None,
+                                vae: None,
+                                lora: None,
+                                lora_strength: None,
+                                sampler: None,
+                                scheduler: None,
+                                shift: None,
+                                negative_prompt: eff_vid_neg.clone(),
+                            },
+                        )
+                        .await?;
+                    raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No sheet generated"))?
+                };
+                if first_raw_source.is_none() {
+                    first_raw_source = Some(raw.clone());
+                }
+                let bg_key = pipeline::dominant_border_color(&raw);
+                let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
+                let work = pipeline::defringe_matte(&pipeline::strip_floor_line(&keyed), bg_key, 0.85);
+                let pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames_per_dir as usize);
+                let norm_h = req.stabilize && !is_jump && !is_destroy;
+                let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, is_jump, 2);
+                let (out_frames, _) = finalize_anim_frames(
+                    pieces,
+                    size,
+                    colors,
+                    shared_pal.clone(),
+                    use_cs,
+                    use_dm,
+                    omode,
+                    outline_col,
+                    bg_key,
+                    eff_anchor,
+                    req.original_resolution,
+                    false,
+                    req.anti_boil,
+                );
+                out_frames
+            };
+
+            let start_idx = all_frames.len();
+            all_frames.extend(dir_frames);
+            let end_idx = all_frames.len().saturating_sub(1);
+            if end_idx >= start_idx {
+                tags.push(exporters::AnimTag {
+                    name: (*label).to_string(),
+                    from: start_idx,
+                    to: end_idx,
+                    direction: "forward".into(),
+                });
+            }
+        }
+        self.comfy
+            .set_progress(crate::comfy::JobProgress::default())
+            .await;
+
+        if all_frames.is_empty() {
+            bail!("Directional pack cancelled");
+        }
+        let sheet_img = pipeline::strip(&all_frames, 0);
+        let fw = all_frames.first().map(|f| f.width()).unwrap_or(size);
+        let fh = all_frames.first().map(|f| f.height()).unwrap_or(size);
+        let gif_scale = (128 / fw.max(fh).max(1)).max(1);
+        let gif = pipeline::make_gif(&all_frames, fps, gif_scale)?;
+
+        let aid = new_id();
+        let mut owned_names = Vec::with_capacity(all_frames.len());
+        let mut files = vec![
+            (
+                "source.png".to_string(),
+                pipeline::encode(first_raw_source.as_ref().unwrap_or(&dir_plates[0]))?,
+            ),
+            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+            ("anim.gif".to_string(), gif),
+        ];
+        for (i, f) in all_frames.iter().enumerate() {
+            let fnm = format!("frame_{i:02}.png");
+            owned_names.push(fnm.clone());
+            files.push((fnm, pipeline::encode(f)?));
+        }
+        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        self.store(
+            &cfg,
+            &aid,
+            "animation",
+            &format!("{} ({}-dir {})", req.prompt, dirs, req.motion),
+            file_refs,
+            json!({
+                "prompt": req.prompt,
+                "motion": req.motion,
+                "directional_pack": true,
+                "directions": dirs,
+                "direction_labels": labels,
+                "frames_per_dir": frames_per_dir,
+                "frames": all_frames.len(),
+                "fps": fps,
+                "size": size,
+                "colors": colors,
+                "frame_width": fw,
+                "frame_height": fh,
+                "original_resolution": req.original_resolution,
+                "anchor": eff_anchor,
+                "impact": req.impact,
+                "stabilize": req.stabilize,
+                "anti_boil": req.anti_boil,
+                "non_humanoid": req.non_humanoid,
+                "style": req.style,
+                "loop": req.loop_anim,
+                "palette": shared_pal.unwrap_or_default(),
+                "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "palette_locked": palette_locked,
+                "color_space": use_cs,
+                "dither_method": use_dm,
+                "outline_mode": omode,
+                "outline_color": outline_col,
+                "tags": tags,
+                "seed": base_seed,
+                "width": sheet_img.width(),
+                "height": sheet_img.height(),
+                "frame_files": owned_names,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
     }
 
     fn store(
@@ -4721,6 +5280,10 @@ const IMMUTABLE_META_KEYS: &[&str] = &[
     "has_raw_props",
     "variants",
     "loop_lock",
+    "directional_pack",
+    "non_humanoid",
+    "frames_per_dir",
+    "tags",
     "backdrop",
     "versions",
     "active_version",
@@ -4949,6 +5512,7 @@ fn pack_video_selection(
     is_destroy: bool,
     use_tol: u32,
     use_erode: u32,
+    anti_boil: f32,
 ) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
     let picked: Vec<RgbaImage> = selected_indices
         .iter()
@@ -5001,6 +5565,7 @@ fn pack_video_selection(
         eff_anchor,
         original_resolution,
         true,
+        anti_boil,
     );
     let beat_durations = prompt::compute_beat_durations(motion, out_frames.len(), fps, impact);
     let sheet_img = pipeline::strip(&out_frames, 0);

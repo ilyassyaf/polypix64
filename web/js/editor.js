@@ -475,11 +475,12 @@ export function initEditor() {
 
 // ---------------------------------------------------------------- geometry
 function cellFromEvent(e) {
+  const p = state.project;
   const r = els.main.getBoundingClientRect();
-  const z = state.zoom;
+  if (!p || r.width <= 0 || r.height <= 0) return { x: -1, y: -1 };
   return {
-    x: Math.floor((e.clientX - r.left) / z),
-    y: Math.floor((e.clientY - r.top) / z),
+    x: Math.floor(((e.clientX - r.left) / r.width) * p.w),
+    y: Math.floor(((e.clientY - r.top) / r.height) * p.h),
   };
 }
 

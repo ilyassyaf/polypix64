@@ -86,6 +86,7 @@ pub struct TurnaroundIn {
     pub stabilize: bool,
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
+    pub non_humanoid: bool,
 }
 
 impl Default for TurnaroundIn {
@@ -116,6 +117,7 @@ impl Default for TurnaroundIn {
             stabilize: true,
             key_tolerance: None,
             erode_px: None,
+            non_humanoid: false,
         }
     }
 }
@@ -344,6 +346,8 @@ pub struct VideoIn {
     pub keep_palette: bool,
     pub count: u32,
     pub loop_lock: bool,
+    pub anti_boil: f32,
+    pub non_humanoid: bool,
 }
 
 impl Default for VideoIn {
@@ -383,6 +387,8 @@ impl Default for VideoIn {
             keep_palette: false,
             count: 1,
             loop_lock: true,
+            anti_boil: 0.0,
+            non_humanoid: false,
         }
     }
 }
@@ -422,6 +428,8 @@ pub struct AnimateIn {
     pub erode_px: Option<u32>,
     pub keep_palette: bool,
     pub count: u32,
+    pub anti_boil: f32,
+    pub non_humanoid: bool,
     pub image_b64: Option<String>,
 }
 
@@ -460,6 +468,8 @@ impl Default for AnimateIn {
             erode_px: None,
             keep_palette: false,
             count: 1,
+            anti_boil: 0.0,
+            non_humanoid: false,
             image_b64: None,
         }
     }
@@ -482,6 +492,7 @@ pub struct ExportIn {
     pub palette: Option<Vec<String>>,
     pub frame_durations: Option<Vec<u32>>,
     pub tags: Vec<crate::exporters::AnimTag>,
+    pub rpgmaker_poses: Option<[usize; 3]>,
 }
 
 impl Default for ExportIn {
@@ -501,6 +512,96 @@ impl Default for ExportIn {
             palette: None,
             frame_durations: None,
             tags: vec![],
+            rpgmaker_poses: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct DirectionalPackIn {
+    pub prompt: String,
+    pub motion: String,
+    pub directions: u32,
+    pub frames_per_dir: u32,
+    pub fps: u32,
+    pub style: String,
+    pub view: String,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub video_size: u32,
+    pub steps: Option<u32>,
+    #[serde(rename = "loop")]
+    pub loop_anim: bool,
+    pub loop_lock: bool,
+    pub motion_gain: f32,
+    pub era: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub video_cfg: Option<f64>,
+    pub negative_prompt: Option<String>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub original_resolution: bool,
+    pub anchor: String,
+    pub stabilize: bool,
+    pub impact: bool,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub keep_palette: bool,
+    pub anti_boil: f32,
+    pub non_humanoid: bool,
+    pub use_video: bool,
+    pub image_b64: Option<String>,
+    pub turnaround_frames_b64: Vec<String>,
+}
+
+impl Default for DirectionalPackIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            motion: "walking".into(),
+            directions: 4,
+            frames_per_dir: 6,
+            fps: 10,
+            style: "character".into(),
+            view: "side".into(),
+            size: 64,
+            colors: 24,
+            palette: Some("auto".into()),
+            seed: None,
+            video_size: 512,
+            steps: None,
+            loop_anim: true,
+            loop_lock: true,
+            motion_gain: 1.4,
+            era: "16bit".into(),
+            color_space: None,
+            dither_method: None,
+            outline: false,
+            outline_mode: None,
+            outline_color: None,
+            video_cfg: None,
+            negative_prompt: None,
+            raw_prompt: false,
+            custom_prompt: String::new(),
+            original_resolution: false,
+            anchor: "auto".into(),
+            stabilize: true,
+            impact: true,
+            key_tolerance: None,
+            erode_px: None,
+            keep_palette: true,
+            anti_boil: 0.25,
+            non_humanoid: false,
+            use_video: true,
+            image_b64: None,
+            turnaround_frames_b64: vec![],
         }
     }
 }
@@ -580,6 +681,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/generate", post(api_generate))
         .route("/api/animate", post(api_animate))
         .route("/api/animate-video", post(api_animate_video))
+        .route("/api/animate-pack", post(api_animate_pack))
         .route("/api/turnaround", post(api_turnaround))
         .route("/api/downloads", get(api_list_downloads))
         .route("/api/downloads/start", post(api_start_download))
@@ -1025,6 +1127,8 @@ async fn api_animate(
             erode_px: body.erode_px,
             keep_palette: body.keep_palette,
             count: body.count,
+            anti_boil: body.anti_boil,
+            non_humanoid: body.non_humanoid,
             ref_image_bytes,
         })
         .await
@@ -1076,6 +1180,77 @@ async fn api_animate_video(
             keep_palette: body.keep_palette,
             count: body.count,
             loop_lock: body.loop_lock,
+            anti_boil: body.anti_boil,
+            non_humanoid: body.non_humanoid,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_animate_pack(
+    State(st): State<AppState>,
+    Json(body): Json<DirectionalPackIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty()
+        && body.custom_prompt.trim().is_empty()
+        && body.image_b64.as_deref().unwrap_or("").trim().is_empty()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": "prompt or reference image is required" })),
+        ));
+    }
+    let init_bytes = match &body.image_b64 {
+        Some(s) if !s.trim().is_empty() => Some(decode_b64(s)?),
+        _ => None,
+    };
+    let mut turnaround_frames = Vec::with_capacity(body.turnaround_frames_b64.len());
+    for f in &body.turnaround_frames_b64 {
+        if !f.trim().is_empty() {
+            turnaround_frames.push(decode_b64(f)?);
+        }
+    }
+    st.studio
+        .animate_directional_pack(crate::studio::DirectionalPackReq {
+            prompt: body.prompt,
+            motion: body.motion,
+            directions: body.directions,
+            frames_per_dir: body.frames_per_dir,
+            fps: body.fps,
+            style: body.style,
+            view: body.view,
+            size: body.size,
+            colors: body.colors,
+            palette: body.palette,
+            seed: body.seed,
+            video_size: body.video_size,
+            steps: body.steps,
+            loop_anim: body.loop_anim,
+            loop_lock: body.loop_lock,
+            motion_gain: body.motion_gain,
+            era: body.era,
+            color_space: body.color_space,
+            dither_method: body.dither_method,
+            outline: body.outline,
+            outline_mode: body.outline_mode,
+            outline_color: body.outline_color,
+            video_cfg: body.video_cfg,
+            negative_prompt: body.negative_prompt,
+            raw_prompt: body.raw_prompt,
+            custom_prompt: body.custom_prompt,
+            original_resolution: body.original_resolution,
+            anchor: body.anchor,
+            stabilize: body.stabilize,
+            impact: body.impact,
+            key_tolerance: body.key_tolerance,
+            erode_px: body.erode_px,
+            keep_palette: body.keep_palette,
+            anti_boil: body.anti_boil,
+            non_humanoid: body.non_humanoid,
+            use_video: body.use_video,
+            init_bytes,
+            turnaround_frames,
         })
         .await
         .map(Json)
@@ -1243,6 +1418,7 @@ async fn api_turnaround(
             stabilize: body.stabilize,
             key_tolerance: body.key_tolerance,
             erode_px: body.erode_px,
+            non_humanoid: body.non_humanoid,
         })
         .await
         .map(Json)
@@ -1472,6 +1648,7 @@ async fn api_export(
             palette: body.palette,
             frame_durations: body.frame_durations,
             tags: body.tags,
+            rpgmaker_poses: body.rpgmaker_poses,
         })
         .await
         .map(Json)
@@ -2138,5 +2315,81 @@ mod tests {
         assert_eq!(vvars[0]["seed"], 100);
         assert_eq!(vvars[1]["seed"], 101);
         assert!(vvars[0].get("loop_lock").is_some());
+    }
+
+    #[tokio::test]
+    async fn v140_directional_pack_antiboiling_and_rpgmaker_work() {
+        let (st, _dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+
+        let (sc, pack) = post_json(
+            &app,
+            "/api/animate-pack",
+            json!({
+                "prompt": "armored bear",
+                "motion": "walk",
+                "directions": 4,
+                "frames_per_dir": 4,
+                "size": 32,
+                "use_video": false,
+                "non_humanoid": true,
+                "anti_boil": 0.35,
+                "seed": 77
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(pack["directional_pack"], true);
+        assert_eq!(pack["non_humanoid"], true);
+        assert_eq!(pack["frames"], 16);
+        let tags = pack["tags"].as_array().unwrap();
+        assert_eq!(tags.len(), 4);
+        assert_eq!(tags[0]["name"], "south");
+        assert_eq!(tags[3]["name"], "west");
+
+        let (sc, anim) = post_json(
+            &app,
+            "/api/animate",
+            json!({"prompt": "knight", "motion": "walk", "frames": 4, "size": 32}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        let aid = anim["id"].as_str().unwrap();
+        let (sc, repro) = post_json(
+            &app,
+            &format!("/api/assets/{aid}/reprocess"),
+            json!({"anti_boil": 0.5}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(repro["anti_boil"], 0.5);
+
+        let img = RgbaImage::from_pixel(32, 32, Rgba([80, 140, 220, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        let (sc, exp_mv) = post_json(
+            &app,
+            "/api/export",
+            json!({
+                "frames_b64": [b64, b64, b64, b64],
+                "format": "rpgmaker_mv",
+                "name": "hero"
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!(exp_mv["rpgmaker_url"].as_str().unwrap().ends_with("rpgmaker.png"));
+
+        let (sc, exp_vx) = post_json(
+            &app,
+            "/api/export",
+            json!({
+                "frames_b64": [b64, b64, b64, b64],
+                "format": "rpgmaker_vxace",
+                "name": "hero"
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!(exp_vx["rpgmaker_url"].as_str().unwrap().ends_with("rpgmaker.png"));
     }
 }

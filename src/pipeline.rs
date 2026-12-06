@@ -2197,6 +2197,55 @@ pub fn stabilize_frames_with_elevations(
         .collect()
 }
 
+/// Locks static/near-static pixels across consecutive quantized frames to eliminate
+/// palette "boiling" shimmer while preserving genuine motion (large Oklab deltas).
+pub fn stabilize_temporal_pixels(frames: &mut [RgbaImage], strength: f32) {
+    if frames.len() < 2 || strength <= 0.0 {
+        return;
+    }
+    let s = strength.clamp(0.0, 1.0);
+    let max_de = s * 0.14;
+    let max_de_sq = max_de * max_de;
+
+    for t in 1..frames.len() {
+        let (prev_slice, cur_slice) = frames.split_at_mut(t);
+        let prev = &prev_slice[t - 1];
+        let cur = &mut cur_slice[0];
+        let (w, h) = cur.dimensions();
+        if prev.dimensions() != (w, h) {
+            continue;
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let p_px = prev.get_pixel(x, y);
+                let c_px = *cur.get_pixel(x, y);
+                if p_px[3] <= 127 || c_px[3] <= 127 {
+                    continue;
+                }
+                if p_px[0] == c_px[0] && p_px[1] == c_px[1] && p_px[2] == c_px[2] {
+                    continue;
+                }
+                let p_lab = rgb_to_oklab([
+                    p_px[0] as f32,
+                    p_px[1] as f32,
+                    p_px[2] as f32,
+                ]);
+                let c_lab = rgb_to_oklab([
+                    c_px[0] as f32,
+                    c_px[1] as f32,
+                    c_px[2] as f32,
+                ]);
+                let dl = p_lab[0] - c_lab[0];
+                let da = p_lab[1] - c_lab[1];
+                let db = p_lab[2] - c_lab[2];
+                if dl * dl + da * da + db * db <= max_de_sq {
+                    cur.put_pixel(x, y, Rgba([p_px[0], p_px[1], p_px[2], c_px[3]]));
+                }
+            }
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub fn align_frames(frames: &[RgbaImage], pad: u32) -> Vec<RgbaImage> {
     stabilize_frames(frames, false, "bottom_center", pad)
@@ -3227,5 +3276,17 @@ mod tests {
         let snapped = snap_to_grid(&img, &g, "auto");
         assert_eq!(snapped.get_pixel(30, 61)[3], 255, "bottom boot row must be preserved");
         assert_eq!(snapped.get_pixel(63, 30)[3], 255, "right edge col must be preserved");
+    }
+
+    #[test]
+    fn stabilize_temporal_pixels_locks_minor_shimmer_preserves_motion() {
+        let mut f0 = RgbaImage::from_pixel(4, 4, Rgba([100, 120, 140, 255]));
+        let mut f1 = RgbaImage::from_pixel(4, 4, Rgba([104, 123, 143, 255])); // subtle shimmer
+        f0.put_pixel(2, 2, Rgba([20, 20, 20, 255]));
+        f1.put_pixel(2, 2, Rgba([240, 60, 40, 255])); // real motion / color change
+        let mut frames = vec![f0, f1];
+        stabilize_temporal_pixels(&mut frames, 0.5);
+        assert_eq!(frames[1].get_pixel(0, 0).0, [100, 120, 140, 255], "minor shimmer should snap to frame 0");
+        assert_eq!(frames[1].get_pixel(2, 2).0, [240, 60, 40, 255], "real color change must be preserved");
     }
 }

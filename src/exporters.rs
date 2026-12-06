@@ -812,6 +812,90 @@ pub fn make_zip_bundle(
     Ok(buf.into_inner())
 }
 
+fn find_tag_slice<'a>(frames: &'a [RgbaImage], tags: &[AnimTag], keys: &[&str]) -> Option<&'a [RgbaImage]> {
+    for t in tags {
+        let low = t.name.to_ascii_lowercase();
+        if keys.iter().any(|k| low == *k || low.contains(k)) {
+            let start = t.from.min(frames.len().saturating_sub(1));
+            let end = t.to.min(frames.len().saturating_sub(1));
+            if end >= start && !frames.is_empty() {
+                return Some(&frames[start..=end]);
+            }
+        }
+    }
+    None
+}
+
+fn pick_three_poses(len: usize, pose_indices: Option<[usize; 3]>) -> [usize; 3] {
+    if len <= 1 {
+        return [0, 0, 0];
+    }
+    if let Some([a, b, c]) = pose_indices {
+        return [a.min(len - 1), b.min(len - 1), c.min(len - 1)];
+    }
+    match len {
+        2 => [1, 0, 1],
+        3 => [0, 1, 2],
+        _ => [1, 0, (len / 2).min(len - 1)],
+    }
+}
+
+/// Exports a 3×4 RPG Maker character sheet (`$character.png`):
+/// Row 0 = Down (`south`), Row 1 = Left (`west`), Row 2 = Right (`east`), Row 3 = Up (`north`),
+/// Columns = `[Step L, Rest/Idle, Step R]`, each cell `cell_size × cell_size` (48 for MV/MZ, 32 for VX Ace).
+pub fn make_rpgmaker_sheet(
+    frames: &[RgbaImage],
+    tags: &[AnimTag],
+    cell_size: u32,
+    pose_indices: Option<[usize; 3]>,
+) -> Result<RgbaImage> {
+    if frames.is_empty() {
+        bail!("no frames to export for RPG Maker");
+    }
+    let cell = cell_size.clamp(16, 256);
+    let mut sheet = RgbaImage::new(cell * 3, cell * 4);
+
+    let down_slice = find_tag_slice(frames, tags, &["south", "down", "front"]);
+    let left_slice = find_tag_slice(frames, tags, &["west", "left"]);
+    let right_slice = find_tag_slice(frames, tags, &["east", "right"]);
+    let up_slice = find_tag_slice(frames, tags, &["north", "up", "back"]);
+
+    let rows: [(&[RgbaImage], bool); 4] = [
+        (down_slice.unwrap_or(frames), false),
+        if let Some(ls) = left_slice {
+            (ls, false)
+        } else if let Some(rs) = right_slice {
+            (rs, true)
+        } else {
+            (frames, true)
+        },
+        (right_slice.unwrap_or(frames), false),
+        (up_slice.unwrap_or_else(|| down_slice.unwrap_or(frames)), false),
+    ];
+
+    for (row_idx, (slice, mirror)) in rows.iter().enumerate() {
+        let poses = pick_three_poses(slice.len(), pose_indices);
+        for (col_idx, &pidx) in poses.iter().enumerate() {
+            let mut src = slice[pidx].clone();
+            if *mirror {
+                src = imageops::flip_horizontal(&src);
+            }
+            let (sw, sh) = src.dimensions();
+            if sw > cell || sh > cell {
+                let sc = (cell as f32 / sw.max(1) as f32).min(cell as f32 / sh.max(1) as f32);
+                let nw = ((sw as f32 * sc).round() as u32).max(1);
+                let nh = ((sh as f32 * sc).round() as u32).max(1);
+                src = imageops::resize(&src, nw, nh, FilterType::Nearest);
+            }
+            let fitted = pipeline::fit_canvas(&src, cell, cell, "bottom_center");
+            let ox = (col_idx as u32 * cell) as i64;
+            let oy = (row_idx as u32 * cell) as i64;
+            imageops::overlay(&mut sheet, &fitted, ox, oy);
+        }
+    }
+    Ok(sheet)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -914,5 +998,26 @@ mod tests {
         assert!(tres.contains("[gd_resource type=\"TileSet\""));
         assert!(tres.contains("terrains_peering_bit/top_side = 0"));
         assert!(tres.contains("terrains_peering_bit/bottom_side = 0"));
+    }
+
+    #[test]
+    fn rpgmaker_exporter_produces_mv_and_vxace_grids() {
+        let frames: Vec<RgbaImage> = (0..16)
+            .map(|i| RgbaImage::from_pixel(32, 32, Rgba([(i * 15) as u8, 120, 200, 255])))
+            .collect();
+        let tags = vec![
+            AnimTag { name: "south".into(), from: 0, to: 3, direction: "forward".into() },
+            AnimTag { name: "east".into(), from: 4, to: 7, direction: "forward".into() },
+            AnimTag { name: "north".into(), from: 8, to: 11, direction: "forward".into() },
+            AnimTag { name: "west".into(), from: 12, to: 15, direction: "forward".into() },
+        ];
+        let mv = make_rpgmaker_sheet(&frames, &tags, 48, None).unwrap();
+        assert_eq!(mv.dimensions(), (144, 192));
+        let vx = make_rpgmaker_sheet(&frames, &tags, 32, Some([0, 1, 2])).unwrap();
+        assert_eq!(vx.dimensions(), (96, 128));
+        // Row 0 col 0 should match tag "south" frame 0 when pose_indices=[0,1,2]
+        assert_eq!(vx.get_pixel(16, 16).0, [0, 120, 200, 255]);
+        // Row 3 col 0 should match tag "north" frame 8
+        assert_eq!(vx.get_pixel(16, 3 * 32 + 16).0, [120, 120, 200, 255]);
     }
 }

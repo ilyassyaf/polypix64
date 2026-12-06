@@ -92,9 +92,8 @@
         <label class="field"><span class="label">Era / Style</span>
           <select id="genEra"></select>
         </label>
-        <label class="field">
-          <span class="label">Palette</span>
-          <select id="genPalette"></select>
+        <label class="field"><span class="label">Variants</span>
+          <select id="genCount"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
         </label>
       </div>
       <div class="row2">
@@ -105,78 +104,7 @@
           <select id="genFacing"></select>
         </label>
       </div>
-      <div class="sec-head">Pixel Output</div>
-      <div class="row3">
-        <label class="field"><span class="label">Width</span>
-          <select id="genSize">
-            <option>16</option><option>24</option><option>32</option><option>48</option>
-            <option selected>64</option><option>96</option><option>128</option><option>192</option>
-            <option>256</option><option>512</option><option>1024</option>
-            <option value="custom">Custom…</option>
-            <option value="original">Original (AI)</option>
-          </select>
-        </label>
-        <label class="field"><span class="label">Height</span>
-          <select id="genHeight">
-            <option value="0" selected>Square</option>
-            <option>16</option><option>24</option><option>32</option><option>48</option>
-            <option>64</option><option>96</option><option>128</option><option>192</option>
-            <option>256</option><option>512</option><option>1024</option>
-            <option value="custom">Custom…</option>
-          </select>
-        </label>
-        <label class="field"><span class="label">Variants</span>
-          <select id="genCount"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
-        </label>
-      </div>
-      <div class="row2" id="genCustomDimRow" hidden>
-        <label class="field"><span class="label">Custom W</span><input type="number" id="genCustomW" min="8" max="1024" value="256" /></label>
-        <label class="field"><span class="label">Custom H</span><input type="number" id="genCustomH" min="8" max="1024" value="256" /></label>
-      </div>
-      <label class="field">
-        <span class="label">Colours <b id="colorsVal">24</b></span>
-        <input type="range" id="genColors" min="2" max="64" value="24" />
-      </label>
-      <div class="sec-head">Post-Process</div>
       <div class="row2">
-        <label class="field"><span class="label">Outline</span>
-          <select id="genOutlineMode">
-            <option value="auto" selected>Auto</option>
-            <option value="dark">Dark (#14121f)</option>
-            <option value="selective">Selective (tinted)</option>
-            <option value="custom">Custom colour</option>
-            <option value="inline">Inline (inner)</option>
-            <option value="none">None</option>
-          </select>
-        </label>
-        <label class="field"><span class="label">Dither</span>
-          <select id="genDitherMethod">
-            <option value="none" selected>None</option>
-            <option value="bayer2">Bayer 2×2</option>
-            <option value="bayer4">Bayer 4×4</option>
-            <option value="bayer8">Bayer 8×8</option>
-            <option value="floyd">Floyd-Steinberg</option>
-            <option value="atkinson">Atkinson</option>
-          </select>
-        </label>
-      </div>
-      <div class="toggles">
-        <label class="check"><input type="checkbox" id="genAdvanced" /> more options</label>
-        <label class="check" title="Send prompt verbatim with no automatic pixel-art clauses or prefix/suffix"><input type="checkbox" id="genRawPrompt" /> raw prompt</label>
-        <label class="check" title="Perceptual Oklab vs RGB colour matching">
-          <select id="genColorSpace" class="mini-sel">
-            <option value="oklab" selected>Oklab</option>
-            <option value="rgb">RGB</option>
-          </select>
-        </label>
-        <input type="color" id="genOutlineColor" value="#14121f" title="Custom outline colour" />
-      </div>
-
-      <div class="advanced" id="advancedBox">
-        <div class="row2">
-          <label class="field"><span class="label">Shading</span><select id="genShading"></select></label>
-          <label class="field"><span class="label">Lighting</span><select id="genLighting"></select></label>
-        </div>
         <label class="field"><span class="label">Backdrop</span>
           <select id="genBackdrop">
             <option value="chroma_auto" selected>Chroma Auto (Greenscreen)</option>
@@ -186,49 +114,27 @@
             <option value="scene">Scene</option>
           </select>
         </label>
+        <label class="field"><span class="label">Seed</span><input id="genSeed" placeholder="random" inputmode="numeric" /></label>
+      </div>
+      <div class="toggles">
+        <label class="check"><input type="checkbox" id="genAdvanced" /> AI options</label>
+        <label class="check" title="Send prompt verbatim with no automatic pixel-art clauses or prefix/suffix"><input type="checkbox" id="genRawPrompt" /> raw prompt</label>
+        <button class="link pixel-lab-link" type="button" data-open-pixel-lab>Tune size &amp; palette → ⚡ Pixel Lab</button>
+      </div>
+
+      <div class="advanced" id="advancedBox">
         <div class="row2">
-          <label class="field"><span class="label">Symmetry</span>
-            <select id="genSymmetry"><option value="none">None</option><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option><option value="both">Both</option></select>
-          </label>
-          <label class="field"><span class="label">Snap</span>
-            <select id="genSnapMode"><option value="auto">Auto grid</option><option value="dominant">Dominant</option><option value="center">Center</option><option value="box">Box</option><option value="nearest">Nearest</option></select>
-          </label>
-        </div>
-        <div class="row2">
-          <label class="field"><span class="label">Anchor</span>
-            <select id="genAnchor"><option value="bottom_center">Bottom</option><option value="center">Center</option><option value="top_center">Top</option></select>
-          </label>
-          <label class="field"><span class="label">Dither str <b id="genDitherVal">1.0</b></span>
-            <input type="range" id="genDitherStrength" min="0.1" max="1.5" step="0.1" value="1.0" />
-          </label>
-        </div>
-        <div class="sec-head">Pixel Output</div>
-      <div class="row3">
-          <label class="field"><span class="label">Key mode</span>
-            <select id="genKeyMode"><option value="smart" selected>Smart</option><option value="flood">Flood</option><option value="global">Global</option></select>
-          </label>
-          <label class="field"><span class="label">Key tol <b id="genKeyTolVal">52</b></span>
-            <input type="range" id="genKeyTol" min="10" max="120" value="52" />
-          </label>
-          <label class="field"><span class="label">Erode px</span>
-            <select id="genErode"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
-          </label>
-        </div>
-        <div class="toggles">
-          <label class="check"><input type="checkbox" id="genOutlineCorners" /> 8-way outline</label>
-          <label class="check"><input type="checkbox" id="genMajority" checked /> majority</label>
-          <label class="check"><input type="checkbox" id="genDespeckle" checked /> despeckle</label>
+          <label class="field"><span class="label">Shading</span><select id="genShading"></select></label>
+          <label class="field"><span class="label">Lighting</span><select id="genLighting"></select></label>
         </div>
         <label class="field"><span class="label">Extra direction</span>
           <input id="genExtra" placeholder="silver trim, menacing pose" /></label>
         <div class="row2">
           <label class="field"><span class="label">Neg preset</span><select id="genNegPreset"></select></label>
-          <label class="field"><span class="label">Seed</span><input id="genSeed" placeholder="random" inputmode="numeric" /></label>
+          <label class="field"><span class="label">Negative prompt</span>
+            <input id="genNegative" placeholder="blurry, 3d render…" /></label>
         </div>
-        <label class="field"><span class="label">Negative prompt</span>
-          <input id="genNegative" placeholder="blurry, 3d render…" /></label>
-        <div class="sec-head">Pixel Output</div>
-      <div class="row3">
+        <div class="row3">
           <label class="field"><span class="label">Steps</span><input id="genSteps" placeholder="default" inputmode="numeric" /></label>
           <label class="field"><span class="label">CFG</span><input id="genCfg" placeholder="default" inputmode="decimal" /></label>
           <label class="field"><span class="label">LoRA</span><input id="genLoraStr" placeholder="default" inputmode="decimal" /></label>
@@ -244,7 +150,6 @@
           </button>
           <button class="btn ghost big cancel-btn" id="btnCancelGen" hidden>Cancel</button>
         </div>
-        <button class="btn ghost big reprocess-btn" id="btnReprocessGen" type="button" hidden title="Re-run pixel pipeline on saved raw image (instant, no GPU)">⚡ Re-process Raw</button>
       </div>
       <div class="variants" id="variantStrip" hidden></div>
       <p class="hint" id="genHint">Z-Image-Turbo · local · first run loads weights (~20s)</p>
@@ -276,90 +181,24 @@
           <select id="animCount" title="Generate multiple animation takes with incremented seeds to pick the cleanest motion"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
         </label>
       </div>
-      <div class="sec-head">Pixel Output</div>
-      <div class="row2">
-        <label class="field"><span class="label">Size</span>
-          <select id="animSize">
-            <option>16</option><option>24</option><option>32</option><option>48</option>
-            <option selected>64</option><option>96</option><option>128</option><option>192</option>
-            <option>256</option><option>512</option>
-            <option value="original">Original (AI)</option>
-          </select>
-        </label>
-        <label class="field"><span class="label">Colours</span>
-          <select id="animColors"><option>8</option><option>16</option><option selected>24</option><option>32</option><option>48</option></select>
-        </label>
-      </div>
       <div class="row2">
         <label class="field"><span class="label">Style</span><select id="animStyle"></select></label>
         <label class="field"><span class="label">View</span><select id="animView"></select></label>
       </div>
       <div class="row2">
         <label class="field"><span class="label">Era</span><select id="animEra"></select></label>
-        <label class="field"><span class="label">Palette</span><select id="animPalette"></select></label>
-      </div>
-      <div class="row2">
-        <label class="field"><span class="label">Anchor</span>
-          <select id="animAnchor">
-            <option value="auto" selected>Auto (by motion)</option>
-            <option value="bottom_center">Grounded (feet)</option>
-            <option value="center">Centered (flying/VFX)</option>
-          </select>
-        </label>
         <label class="field"><span class="label">Seed</span><input id="animSeed" placeholder="random" inputmode="numeric" /></label>
       </div>
       <div class="toggles">
-        <label class="check" title="Anticipation, action, follow-through &amp; beat timings"><input type="checkbox" id="animImpact" checked /> high impact</label>
-        <label class="check" title="Median height &amp; torso center-of-mass stabilization"><input type="checkbox" id="animStabilize" checked /> stabilize</label>
-        <label class="check" title="Lock palette from active canvas sprite"><input type="checkbox" id="animLockPalette" /> lock canvas palette</label>
-        <label class="check"><input type="checkbox" id="animOutline" /> 1px outline</label>
-        <label class="check"><input type="checkbox" id="animAdvanced" /> more options</label>
+        <label class="check" title="Lock non-humanoid creature/object anatomy to prevent bipedal human morphing"><input type="checkbox" id="animNonHumanoid" /> non-humanoid</label>
+        <label class="check"><input type="checkbox" id="animAdvanced" /> AI options</label>
         <label class="check" title="Send prompt verbatim with no automatic clauses"><input type="checkbox" id="animRawPrompt" /> raw prompt</label>
+        <button class="link pixel-lab-link" type="button" data-open-pixel-lab>Tune size &amp; anti-boil → ⚡ Pixel Lab</button>
       </div>
       <div class="advanced" id="animAdvancedBox">
         <div class="row2">
-          <label class="field"><span class="label">Outline</span>
-            <select id="animOutlineMode">
-              <option value="none" selected>None</option>
-              <option value="dark">Dark (#14121f)</option>
-              <option value="selective">Selective (tinted)</option>
-              <option value="custom">Custom colour</option>
-              <option value="inline">Inline (inner)</option>
-            </select>
-          </label>
-          <label class="field"><span class="label">Outline colour</span>
-            <input type="color" id="animOutlineColor" value="#14121f" title="Custom outline colour" />
-          </label>
-        </div>
-        <div class="row2">
-          <label class="field"><span class="label">Key tol <b id="animKeyTolVal">52</b></span>
-            <input type="range" id="animKeyTol" min="10" max="120" value="52" />
-          </label>
-          <label class="field"><span class="label">Erode px</span>
-            <select id="animErode"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
-          </label>
-        </div>
-        <div class="row2">
           <label class="field"><span class="label">Shading</span><select id="animShading"></select></label>
           <label class="field"><span class="label">Facing</span><select id="animFacing"></select></label>
-        </div>
-        <div class="row2">
-          <label class="field"><span class="label">Dither</span>
-            <select id="animDitherMethod">
-              <option value="none" selected>None</option>
-              <option value="bayer2">Bayer 2×2</option>
-              <option value="bayer4">Bayer 4×4</option>
-              <option value="bayer8">Bayer 8×8</option>
-              <option value="floyd">Floyd-Steinberg</option>
-              <option value="atkinson">Atkinson</option>
-            </select>
-          </label>
-          <label class="field"><span class="label">Colour space</span>
-            <select id="animColorSpace">
-              <option value="oklab" selected>Oklab</option>
-              <option value="rgb">RGB</option>
-            </select>
-          </label>
         </div>
         <div class="row2">
           <label class="field"><span class="label">Neg preset</span><select id="animNegPreset"></select></label>
@@ -380,6 +219,18 @@
           </label>
         </div>
         <label class="check"><input type="checkbox" id="animTurnFromCanvas" checked /> reference-lock active canvas sprite</label>
+      </div>
+      <label class="check"><input type="checkbox" id="animPack" /> 4-Dir / 8-Dir Directional Animation Pack</label>
+      <div class="video-opts" id="packOpts" hidden>
+        <div class="row2">
+          <label class="field"><span class="label">Directions</span>
+            <select id="animPackDirs"><option value="4" selected>4-dir (S/E/N/W)</option><option value="8">8-dir (RPG)</option></select>
+          </label>
+          <label class="field"><span class="label">Engine</span>
+            <select id="animPackUseVideo"><option value="1" selected>Wan 2.2 Video</option><option value="0">Sprite Sheet</option></select>
+          </label>
+        </div>
+        <label class="check"><input type="checkbox" id="animPackFromCanvas" /> start from active canvas sprite</label>
       </div>
       <label class="check"><input type="checkbox" id="animVideo" /> Wan 2.2 Video (real continuous 12-principles motion)</label>
       <div class="video-opts" id="videoOpts" hidden>
@@ -405,7 +256,6 @@
           </button>
           <button class="btn ghost big cancel-btn" id="btnCancelAnim" type="button" hidden>Cancel</button>
         </div>
-        <button class="btn ghost big reprocess-btn" id="btnReprocessAnim" type="button" hidden title="Re-process saved raw animation/video frames with current size, palette, dither &amp; timing (instant, no GPU)">⚡ Re-process Raw</button>
       </div>
       <div class="variants" id="animVariantStrip" hidden></div>
       <p class="hint" id="animHint">Sprite sheet: one image in, N aligned frames out — same palette on every frame.</p>
@@ -422,30 +272,14 @@
         <label class="field"><span class="label">Change <b id="strengthVal">0.65</b></span>
           <input type="range" id="editStrength" min="0.25" max="0.90" step="0.05" value="0.65" />
         </label>
-        <label class="field"><span class="label">Colours</span>
-          <select id="editColors"><option>8</option><option>16</option><option selected>24</option><option>32</option></select>
-        </label>
+        <label class="field"><span class="label">Seed</span><input id="editSeed" placeholder="random" inputmode="numeric" /></label>
       </div>
-      <div class="sec-head">Post-Process &amp; Mask</div>
-      <div class="row2">
-        <label class="field"><span class="label">Palette</span><select id="editPalette"></select></label>
-        <label class="field"><span class="label">Dither</span>
-          <select id="editDitherMethod">
-            <option value="none" selected>None</option>
-            <option value="bayer2">Bayer 2×2</option>
-            <option value="bayer4">Bayer 4×4</option>
-            <option value="bayer8">Bayer 8×8</option>
-            <option value="floyd">Floyd-Steinberg</option>
-            <option value="atkinson">Atkinson</option>
-          </select>
-        </label>
-      </div>
-      <label class="field"><span class="label">Seed</span><input id="editSeed" placeholder="random" inputmode="numeric" /></label>
       <div class="toggles">
         <label class="check"><input type="checkbox" id="editKeepPalette" checked /> keep sprite palette</label>
         <label class="check" title="Keep sprite palette while allowing new colours for edited regions"><input type="checkbox" id="editBlendPalette" /> blend new colours</label>
-        <label class="check"><input type="checkbox" id="editOutline" /> outline</label>
+        <button class="link pixel-lab-link" type="button" data-open-pixel-lab>Tune colours &amp; dither → ⚡ Pixel Lab</button>
       </div>
+      <div class="sec-head">Mask &amp; Compare</div>
       <div class="row3" style="margin-top:6px">
         <button class="btn ghost tiny" id="btnMask" type="button">Paint mask</button>
         <button class="btn ghost tiny" id="btnMaskRect" type="button">Brush</button>
@@ -454,51 +288,30 @@
       <p class="hint" id="maskHint">Mask off — the whole sprite may change. Right-click erases mask pixels.</p>
       <div class="tab-actions">
         <button class="btn primary big" id="btnEdit"><span class="spinner"></span><span class="lbl">Patch ROM Sprite</span></button>
-        <button class="btn ghost big reprocess-btn" id="btnReprocessEdit" type="button" hidden title="Re-process saved raw edit output (instant, no GPU)">⚡ Re-process Raw</button>
         <button class="btn ghost tiny" id="btnCompareBefore" type="button" hidden>Hold / Toggle Before</button>
       </div>
       <p class="hint">Low change = tweak pose. High change = redesign. Ctrl+Z reverts.</p>
     </section>
 
     <section class="tabpane" data-pane="tiles">
-      <div class="sec-head">Material &amp; Seamless</div>
+      <div class="sec-head">Tile Prompt</div>
       <label class="field">
         <span class="label">Material — a seamless, repeatable tile</span>
         <textarea id="tilePrompt" rows="2" spellcheck="false"
           placeholder="mossy grey stone cobblestone floor"></textarea>
       </label>
       <div class="row2">
-        <label class="field"><span class="label">Tile size</span>
-          <select id="tileSize"><option>16</option><option>24</option><option selected>32</option><option>48</option><option>64</option><option>96</option><option>128</option><option>256</option><option>512</option></select>
-        </label>
-        <label class="field"><span class="label">Colours <b id="tileColorsVal">16</b></span>
-          <input type="range" id="tileColors" min="4" max="48" value="16" />
-        </label>
-      </div>
-      <div class="row2">
-        <label class="field"><span class="label">Palette</span><select id="tilePalette"></select></label>
         <label class="field"><span class="label">Era</span><select id="tileEra"></select></label>
-      </div>
-      <div class="row2">
-        <label class="field"><span class="label">Wrap</span>
-          <select id="tileMode">
-            <option value="mirror">Mirrored — crisp</option>
-            <option value="blend">Edge blend</option>
-            <option value="offset_blend">Offset blend</option>
-            <option value="none">Raw (unwrapped)</option>
-          </select>
-        </label>
         <label class="field"><span class="label">Preview</span>
           <select id="tileLayout"><option value="grid">3×3 Grid</option><option value="brick">3×3 Brick</option></select>
         </label>
       </div>
       <div class="row2">
-        <label class="field"><span class="label">Band <b id="tileBandVal">0.22</b></span>
-          <input type="range" id="tileBand" min="0.08" max="0.45" step="0.02" value="0.22" />
-        </label>
         <label class="field"><span class="label">Seed</span><input id="tileSeed" placeholder="random" inputmode="numeric" /></label>
+        <div style="align-self:end;padding-bottom:4px">
+          <button class="link pixel-lab-link" type="button" data-open-pixel-lab>Size &amp; wrap → ⚡ Pixel Lab</button>
+        </div>
       </div>
-      <label class="check"><input type="checkbox" id="tileDither" /> dither</label>
       <div class="sec-head">Tile Mode</div>
       <label class="field"><span class="label">Tile Mode</span>
         <select id="tileModeKind">
@@ -508,25 +321,7 @@
         </select>
       </label>
       <div id="autoTileOpts" class="row2" hidden>
-        <label class="field"><span class="label">Auto Layout</span>
-          <select id="autoTileLayout">
-            <option value="16" selected>16-tile (4-bit Cardinal)</option>
-            <option value="47">47-tile (8-bit Blob)</option>
-          </select>
-        </label>
-        <label class="field"><span class="label">Edge Style</span>
-          <select id="autoTileEdgeStyle">
-            <option value="flat_blend" selected>Flat Ground Blend</option>
-            <option value="raised_ledge">Raised Ledge / Wall</option>
-          </select>
-        </label>
-        <label class="field" id="autoTileBgField"><span class="label">Outside Bg</span>
-          <select id="autoTileBg">
-            <option value="transparent" selected>Transparent</option>
-            <option value="ground">Ground Tint</option>
-          </select>
-        </label>
-        <label class="check" id="autoTileFromCanvasLabel" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="autoTileFromCanvas" /> From canvas</label>
+        <label class="check" id="autoTileFromCanvasLabel" style="grid-column:1/-1"><input type="checkbox" id="autoTileFromCanvas" /> From active canvas sprite</label>
       </div>
       <div id="biomeOpts" class="row2" hidden>
         <label class="field" style="grid-column:1/-1"><span class="label">Path / Transition</span>
@@ -541,14 +336,12 @@
         <label class="field"><span class="label">Props (0–6)</span>
           <input type="number" id="biomeProps" min="0" max="6" value="3" />
         </label>
-        <label class="check" style="grid-column:1/-1"><input type="checkbox" id="biomePot" /> Power-of-two atlas dimensions</label>
       </div>
       <div class="tab-actions">
         <div style="display:flex;gap:6px;align-items:center">
           <button class="btn primary big" id="btnTile" style="flex:1"><span class="spinner"></span><span class="lbl">Bake Stage Tile</span></button>
           <button type="button" class="btn ghost" id="btnTileCancel" hidden>Cancel</button>
         </div>
-        <button class="btn ghost big reprocess-btn" id="btnReprocessTile" type="button" hidden title="Re-process saved raw tile/biome plates with current size, palette, wrap &amp; layout (instant, no GPU)">⚡ Re-process Raw</button>
       </div>
       <p class="hint" id="tileHint">Flat Ground Blend keeps terrain smooth; Raised Ledge adds cliff/wall depth.</p>
       <div id="biomeExportLinks" class="row3" style="margin-top:6px" hidden>
@@ -640,12 +433,53 @@
         <p><b>INSERT CARTRIDGE TO BEGIN.</b><br />Press Start on the left to flash a sprite, or drag &amp; drop an image here.</p>
       </div>
       <div class="drop-overlay" id="dropOverlay" hidden><span>Drop Image, .pp64, or .json to Import</span></div>
+      <div class="playtest-overlay" id="playtestOverlay" hidden>
+        <div class="pt-hud-top">
+          <span class="pt-title">🎮 Playtest Stage</span>
+          <label class="pt-ctl">Floor
+            <select id="ptFloor">
+              <option value="grid" selected>Retro Grid</option>
+              <option value="dark">Dark Stage</option>
+              <option value="grass">Grass Arena</option>
+            </select>
+          </label>
+          <label class="pt-ctl">Speed <input type="range" id="ptSpeed" min="40" max="240" step="10" value="120" /></label>
+          <label class="pt-ctl">Scale
+            <select id="ptScale"><option value="2">2×</option><option value="3">3×</option><option value="4" selected>4×</option><option value="6">6×</option></select>
+          </label>
+          <span class="spacer"></span>
+          <button class="btn ghost tiny" id="btnPlaytestClose" type="button">✕ Exit (Esc)</button>
+        </div>
+        <div class="pt-stage-wrap">
+          <canvas id="playtestCanvas"></canvas>
+        </div>
+        <div class="pt-hud-bottom">
+          <div class="pt-actions" id="ptActionButtons"></div>
+          <button class="btn primary tiny" id="btnPtRespawn" type="button" hidden>↺ Respawn</button>
+          <span class="spacer"></span>
+          <div class="pt-bind-bar">
+            <select id="ptBindSlot" class="mini-sel">
+              <option value="attack">Attack</option>
+              <option value="jump">Jump</option>
+              <option value="cast">Cast</option>
+              <option value="hurt">Hurt</option>
+              <option value="death">Death</option>
+              <option value="idle">Idle</option>
+              <option value="move">Move</option>
+              <option value="custom">Custom</option>
+            </select>
+            <select id="ptBindAsset" class="mini-sel"><option value="">Select saved animation…</option></select>
+            <button class="btn ghost tiny" id="btnPtBind" type="button">+ Bind Action</button>
+          </div>
+        </div>
+      </div>
       </div>
 
       <div class="status-bar" id="statusBar">
         <span class="st-tool" id="stTool">Pencil</span>
         <span class="st-hint" id="stHint">LMB Paint · RMB Erase · Alt+Click Pick · Scroll Zoom · MMB Pan</span>
         <span class="spacer"></span>
+        <button type="button" class="st-peek" id="btnPlaytest" data-tip="Playtest Stage|Test movement (WASD/Arrows) and action animations (Attack, Death, etc.) live">🎮 Playtest</button>
         <button type="button" class="st-peek" id="btnPeekRaw" hidden data-tip="Peek Raw AI Output|Toggle raw un-pixelated source image overlay to compare against pixel art">👁 Raw</button>
         <button type="button" class="st-rmb" id="btnRmbMode" data-tip="Right-Click Action|Click to cycle canvas right-click: Erase → Eyedropper → Context Menu">RMB: Erase</button>
         <span class="st-color" id="stColor" data-tip="Active Colour|Click palette swatch or Alt+Click canvas to pick"><i id="stColorDot"></i><span id="stColorHex">#a78bfa</span></span>
@@ -654,40 +488,193 @@
     </div>
   </section>
 
-  <!-- ------------------------------------------------ right: palette + layers -->
+  <!-- ------------------------------------------------ right: palette+layers & pixel lab -->
   <aside class="panel right" id="rightPanel">
     <button class="link right-close" id="btnCloseRight" title="Close panel">✕</button>
-    <div class="mini-head"><span>Palette</span>
-      <span class="mini-actions">
-        <input type="color" id="colorPick" value="#a78bfa" title="Colour" />
-        <button class="link" id="btnAddColor" title="Add current colour">+</button>
-        <button class="link" id="btnExtractPal" title="Extract colours from frame">⊡</button>
-        <button class="link" id="btnImportPal" title="Import / Save custom palette">↓</button>
-        <button class="link" id="btnDelPal" title="Delete custom palette" hidden>✕</button>
-      </span>
-    </div>
-    <select id="paletteSelect" class="full"></select>
-    <div class="swatches" id="swatches"></div>
-    <div class="row2" style="margin-bottom:6px">
-      <button class="btn ghost tiny" id="btnApplyPalette" title="Re-quantise onto this palette">apply</button>
-      <label class="check"><input type="checkbox" id="applyAllFrames" /> all frames</label>
+    <div class="rtabs">
+      <button type="button" class="rtab active" data-rtab="paint">Palette &amp; Layers</button>
+      <button type="button" class="rtab" data-rtab="post">⚡ Pixel Lab <span class="rtab-dot" id="postReadyDot" hidden></span></button>
     </div>
 
-    <div class="mini-head"><span>Layers</span>
-      <span class="mini-actions">
-        <button class="link" id="btnAddLayer" title="New layer">+</button>
-        <button class="link" id="btnDupLayer" title="Duplicate">⧉</button>
-        <button class="link" id="btnLayerUp" title="Move up">↑</button>
-        <button class="link" id="btnLayerDown" title="Move down">↓</button>
-        <button class="link" id="btnMergeLayer" title="Merge down">⤓</button>
-        <button class="link" id="btnDelLayer" title="Delete">−</button>
-      </span>
+    <div class="rtabpane active" data-rp="paint">
+      <div class="mini-head"><span>Palette</span>
+        <span class="mini-actions">
+          <input type="color" id="colorPick" value="#a78bfa" title="Colour" />
+          <button class="link" id="btnAddColor" title="Add current colour">+</button>
+          <button class="link" id="btnExtractPal" title="Extract colours from frame">⊡</button>
+          <button class="link" id="btnImportPal" title="Import / Save custom palette">↓</button>
+          <button class="link" id="btnDelPal" title="Delete custom palette" hidden>✕</button>
+        </span>
+      </div>
+      <select id="paletteSelect" class="full"></select>
+      <div class="swatches" id="swatches"></div>
+      <div class="row2" style="margin-bottom:6px">
+        <button class="btn ghost tiny" id="btnApplyPalette" title="Re-quantise onto this palette">apply</button>
+        <label class="check"><input type="checkbox" id="applyAllFrames" /> all frames</label>
+      </div>
+
+      <div class="mini-head"><span>Layers</span>
+        <span class="mini-actions">
+          <button class="link" id="btnAddLayer" title="New layer">+</button>
+          <button class="link" id="btnDupLayer" title="Duplicate">⧉</button>
+          <button class="link" id="btnLayerUp" title="Move up">↑</button>
+          <button class="link" id="btnLayerDown" title="Move down">↓</button>
+          <button class="link" id="btnMergeLayer" title="Merge down">⤓</button>
+          <button class="link" id="btnDelLayer" title="Delete">−</button>
+        </span>
+      </div>
+      <label class="field" style="margin-bottom:6px">
+        <span class="label">Opacity <b id="layerOpVal">100%</b></span>
+        <input type="range" id="layerOpacity" min="0" max="100" value="100" />
+      </label>
+      <div class="layers" id="layers"></div>
     </div>
-    <label class="field" style="margin-bottom:6px">
-      <span class="label">Opacity <b id="layerOpVal">100%</b></span>
-      <input type="range" id="layerOpacity" min="0" max="100" value="100" />
-    </label>
-    <div class="layers" id="layers"></div>
+
+    <div class="rtabpane" data-rp="post">
+      <div class="post-target-pill" id="postTargetHint">Defaults for next AI run</div>
+      <div class="sec-head">Resolution &amp; Palette</div>
+      <div class="row2">
+        <label class="field"><span class="label">Width</span>
+          <select id="postSize">
+            <option>16</option><option>24</option><option>32</option><option>48</option>
+            <option selected>64</option><option>96</option><option>128</option><option>192</option>
+            <option>256</option><option>512</option><option>1024</option>
+            <option value="custom">Custom…</option>
+            <option value="original">Original (AI)</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Height</span>
+          <select id="postHeight">
+            <option value="0" selected>Square</option>
+            <option>16</option><option>24</option><option>32</option><option>48</option>
+            <option>64</option><option>96</option><option>128</option><option>192</option>
+            <option>256</option><option>512</option><option>1024</option>
+            <option value="custom">Custom…</option>
+          </select>
+        </label>
+      </div>
+      <div class="row2" id="postCustomDimRow" hidden>
+        <label class="field"><span class="label">Custom W</span><input type="number" id="postCustomW" min="8" max="1024" value="256" /></label>
+        <label class="field"><span class="label">Custom H</span><input type="number" id="postCustomH" min="8" max="1024" value="256" /></label>
+      </div>
+      <label class="field">
+        <span class="label">Colours <b id="postColorsVal">24</b></span>
+        <input type="range" id="postColors" min="2" max="64" value="24" />
+      </label>
+      <div class="row2">
+        <label class="field"><span class="label">Palette</span><select id="postPalette"></select></label>
+        <label class="field"><span class="label">Colour space</span>
+          <select id="postColorSpace"><option value="oklab" selected>Oklab</option><option value="rgb">RGB</option></select>
+        </label>
+      </div>
+
+      <div class="sec-head">Pixel Finishing</div>
+      <div class="row2">
+        <label class="field"><span class="label">Outline</span>
+          <select id="postOutlineMode">
+            <option value="auto" selected>Auto</option>
+            <option value="dark">Dark (#14121f)</option>
+            <option value="selective">Selective (tinted)</option>
+            <option value="custom">Custom colour</option>
+            <option value="inline">Inline (inner)</option>
+            <option value="none">None</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Outline colour</span>
+          <input type="color" id="postOutlineColor" value="#14121f" title="Custom outline colour" />
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Dither</span>
+          <select id="postDitherMethod">
+            <option value="none" selected>None</option>
+            <option value="bayer2">Bayer 2×2</option>
+            <option value="bayer4">Bayer 4×4</option>
+            <option value="bayer8">Bayer 8×8</option>
+            <option value="floyd">Floyd-Steinberg</option>
+            <option value="atkinson">Atkinson</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Dither str <b id="postDitherVal">1.0</b></span>
+          <input type="range" id="postDitherStrength" min="0.1" max="1.5" step="0.1" value="1.0" />
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Snap</span>
+          <select id="postSnapMode"><option value="auto">Auto grid</option><option value="dominant">Dominant</option><option value="center">Center</option><option value="box">Box</option><option value="nearest">Nearest</option></select>
+        </label>
+        <label class="field"><span class="label">Symmetry</span>
+          <select id="postSymmetry"><option value="none">None</option><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option><option value="both">Both</option></select>
+        </label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Anchor</span>
+          <select id="postAnchor"><option value="auto">Auto</option><option value="bottom_center" selected>Bottom</option><option value="center">Center</option><option value="top_center">Top</option></select>
+        </label>
+        <div class="toggles" style="align-self:end;padding-bottom:4px">
+          <label class="check"><input type="checkbox" id="postOutlineCorners" /> 8-way</label>
+          <label class="check"><input type="checkbox" id="postMajority" checked /> maj</label>
+          <label class="check"><input type="checkbox" id="postDespeckle" checked /> desp</label>
+        </div>
+      </div>
+
+      <div class="sec-head">Chroma Keying</div>
+      <div class="row3">
+        <label class="field"><span class="label">Key</span>
+          <select id="postKeyMode"><option value="smart" selected>Smart</option><option value="flood">Flood</option><option value="global">Global</option></select>
+        </label>
+        <label class="field"><span class="label">Tol <b id="postKeyTolVal">52</b></span>
+          <input type="range" id="postKeyTol" min="10" max="120" value="52" />
+        </label>
+        <label class="field"><span class="label">Erode</span>
+          <select id="postErode"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+        </label>
+      </div>
+
+      <div id="postAnimSec">
+        <div class="sec-head">Animation Finishing</div>
+        <label class="field">
+          <span class="label">Anti-Boil Pixel Lock <b id="postAntiBoilVal">0.25</b></span>
+          <input type="range" id="postAntiBoil" min="0" max="1" step="0.05" value="0.25" />
+        </label>
+        <div class="toggles">
+          <label class="check"><input type="checkbox" id="postStabilize" checked /> stabilize</label>
+          <label class="check"><input type="checkbox" id="postImpact" checked /> high impact</label>
+          <label class="check"><input type="checkbox" id="postLockPalette" /> lock canvas palette</label>
+        </div>
+      </div>
+
+      <div id="postTileSec">
+        <div class="sec-head">Tile Finishing</div>
+        <div class="row2">
+          <label class="field"><span class="label">Wrap</span>
+            <select id="postTileMode"><option value="mirror">Mirrored</option><option value="blend">Edge blend</option><option value="offset_blend">Offset blend</option><option value="none">Raw</option></select>
+          </label>
+          <label class="field"><span class="label">Band <b id="postTileBandVal">0.22</b></span>
+            <input type="range" id="postTileBand" min="0.08" max="0.45" step="0.02" value="0.22" />
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Auto Layout</span>
+            <select id="postAutoLayout"><option value="16" selected>16-tile</option><option value="47">47-tile</option></select>
+          </label>
+          <label class="field"><span class="label">Edge Style</span>
+            <select id="postAutoEdge"><option value="flat_blend" selected>Flat Blend</option><option value="raised_ledge">Raised Ledge</option></select>
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Outside Bg</span>
+            <select id="postAutoBg"><option value="transparent" selected>Transparent</option><option value="ground">Ground</option></select>
+          </label>
+          <label class="check" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="postTilePot" /> POT atlas</label>
+        </div>
+      </div>
+
+      <div class="post-actions">
+        <button class="btn primary big" id="btnReprocessPost" type="button" disabled title="Re-run pixel pipeline on saved raw asset (instant, no GPU)">⚡ Re-process Raw</button>
+        <button class="btn ghost tiny" id="btnPostPeekRaw" type="button" hidden>👁 Peek Raw AI Output</button>
+      </div>
+    </div>
   </aside>
 </main>
 
@@ -770,6 +757,18 @@
       <button class="btn" id="expPp64">Project (.pp64)</button>
       <button class="btn" id="expZip">Game Bundle (.zip)</button>
       <button class="btn" id="expJson">Project JSON</button>
+    </div>
+    <div class="rpgm-export-box">
+      <div class="sec-head" style="margin-top:8px">RPG Maker ($character.png · 3×4 Grid)</div>
+      <div class="row3">
+        <label class="field"><span class="label">Step L</span><input type="number" id="expRpgmP0" min="0" max="31" placeholder="auto" /></label>
+        <label class="field"><span class="label">Idle</span><input type="number" id="expRpgmP1" min="0" max="31" placeholder="auto" /></label>
+        <label class="field"><span class="label">Step R</span><input type="number" id="expRpgmP2" min="0" max="31" placeholder="auto" /></label>
+      </div>
+      <div class="row2" style="margin-top:6px">
+        <button class="btn" id="expRpgmMv" type="button">RPG Maker MV/MZ (48px)</button>
+        <button class="btn" id="expRpgmVx" type="button">RPG Maker VX Ace (32px)</button>
+      </div>
     </div>
     <p class="hint" id="expHint">Files land in data/assets/ and download to your machine.</p>
     <button class="btn ghost" id="expClose">close</button>

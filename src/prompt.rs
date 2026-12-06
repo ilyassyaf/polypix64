@@ -918,6 +918,59 @@ pub fn build_video_prompt_ex(
     .join(", ")
 }
 
+/// Returns `(positive_clause, negative_clause)` to lock non-humanoid anatomy
+/// so creatures, animals, vehicles, and props do not morph into bipedal humans.
+pub fn non_humanoid_clause(non_humanoid: bool, _style: &str) -> (&'static str, &'static str) {
+    if non_humanoid {
+        (
+            "preserve exact non-humanoid anatomy and body structure, natural creature or object silhouette, no bipedal human posture",
+            "human body, human legs, human arms, humanoid anatomy, standing upright like a human",
+        )
+    } else {
+        ("", "")
+    }
+}
+
+/// Builds a directional video prompt for a specific compass direction (`south`, `east`, `north`, `west`, etc.)
+/// without East/West mirroring so weapon and accessory handedness stay accurate.
+#[allow(clippy::too_many_arguments)]
+pub fn build_directional_video_prompt(
+    subject: &str,
+    motion: &str,
+    dir_label: &str,
+    colors: u32,
+    era: &str,
+    style: &str,
+    impact: bool,
+    anchor: &str,
+    non_humanoid: bool,
+    custom_prompt: &str,
+) -> String {
+    if !custom_prompt.trim().is_empty() {
+        return custom_prompt.trim().to_string();
+    }
+    let (view, dir_clause) = match dir_label {
+        "south" | "front" => ("front", "facing straight forward toward the viewer (south)"),
+        "north" | "back" => ("back", "strict rear back view facing away from the viewer (north), no face visible"),
+        "east" | "right" => ("side", "strict side profile facing right (east), preserve exact weapon and accessory handedness without horizontal mirroring"),
+        "west" | "left" => ("side", "strict side profile facing left (west), preserve exact weapon and accessory handedness without horizontal mirroring"),
+        "south_east" => ("three_quarter", "3/4 front-right view facing southeast, preserve exact weapon and accessory handedness"),
+        "south_west" => ("three_quarter", "3/4 front-left view facing southwest, preserve exact weapon and accessory handedness"),
+        "north_east" => ("three_quarter", "3/4 rear-right view facing northeast, preserve exact weapon and accessory handedness"),
+        "north_west" => ("three_quarter", "3/4 rear-left view facing northwest, preserve exact weapon and accessory handedness"),
+        _ => ("side", "preserve exact facing direction and weapon handedness without horizontal mirroring"),
+    };
+    let mut base = build_video_prompt_ex(subject, motion, colors, era, style, view, impact, anchor, "");
+    base.push_str(", ");
+    base.push_str(dir_clause);
+    let (nh_pos, _) = non_humanoid_clause(non_humanoid, style);
+    if !nh_pos.is_empty() {
+        base.push_str(", ");
+        base.push_str(nh_pos);
+    }
+    base
+}
+
 /// Deterministically expands a short motion cue into detailed biomechanics,
 /// secondary follow-through, stepped sprite timing, and loop return phrasing.
 pub fn expand_motion_description(
@@ -1367,5 +1420,21 @@ mod tests {
         let vp = build_video_prompt_ex("a knight", "walk", 24, "16bit", "character", "side", true, "auto", "");
         assert!(vp.contains("quantized stepped sprite animation cadence"));
         assert!(vp.contains("zero motion blur"));
+    }
+
+    #[test]
+    fn test_non_humanoid_and_directional_video_prompt() {
+        let (pos, neg) = non_humanoid_clause(true, "creature");
+        assert!(pos.contains("non-humanoid anatomy"));
+        assert!(neg.contains("humanoid anatomy"));
+
+        let east = build_directional_video_prompt("a bear", "walk", "east", 24, "16bit", "creature", true, "auto", true, "");
+        assert!(east.contains("facing right (east)"));
+        assert!(east.contains("without horizontal mirroring"));
+        assert!(east.contains("non-humanoid anatomy"));
+
+        let north = build_directional_video_prompt("a knight", "walk", "north", 24, "16bit", "character", true, "auto", false, "");
+        assert!(north.contains("no face visible"));
+        assert!(!north.contains("non-humanoid anatomy"));
     }
 }

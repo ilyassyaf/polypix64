@@ -50,6 +50,7 @@ export const api = {
   autotile: (body) => req('/api/autotile', { method: 'POST', body: JSON.stringify(body) }),
   animate: (body) => req('/api/animate', { method: 'POST', body: JSON.stringify(body) }),
   animateVideo: (body) => req('/api/animate-video', { method: 'POST', body: JSON.stringify(body) }),
+  animatePack: (body) => req('/api/animate-pack', { method: 'POST', body: JSON.stringify(body) }),
   turnaround: (body) => req('/api/turnaround', { method: 'POST', body: JSON.stringify(body) }),
   downloads: (dir = '') => req('/api/downloads' + (dir ? `?comfy_dir=${encodeURIComponent(dir)}` : '')),
   startDownload: (body) => req('/api/downloads/start', { method: 'POST', body: JSON.stringify(body) }),

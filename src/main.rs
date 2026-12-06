@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.3.2",
+    version = "1.4.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -642,6 +642,7 @@ async fn main() -> anyhow::Result<()> {
                     palette: None,
                     frame_durations: None,
                     tags: vec![],
+                    rpgmaker_poses: None,
                 })
                 .await?;
             let target_file = match fmt.as_str() {

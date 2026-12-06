@@ -13,6 +13,7 @@ import {
   hasSelection, clearSelection, selectAll, deleteSelection,
   copySelection, cutSelection, pasteSelection, nudgeSelection, selectionToEditMask,
 } from './editor.js';
+import { initPlaytest, openPlaytest, closePlaytest, isPlaytestOpen } from './playtest.js';
 
 const $ = (id) => document.getElementById(id);
 const THEME_KEY = 'polypix64.theme.v1';
@@ -186,6 +187,8 @@ async function boot() {
     };
   }
   initEditor();
+  initPlaytest({ api, state, loadImage, toast });
+  if ($('btnPlaytest')) $('btnPlaytest').onclick = openPlaytest;
   loadPrefs();
   const saved = await loadLocalAsync();
   state.project = saved || newProject(64, 64, 10);
@@ -319,7 +322,7 @@ function fillConfigUI() {
       $('animMotion').value = m.motion;
       if ([...$('animFrames').options].some((o) => +o.value === m.frames)) $('animFrames').value = String(m.frames);
       if ([...$('animFps').options].some((o) => +o.value === m.fps)) $('animFps').value = String(m.fps);
-      if ($('animAnchor')) $('animAnchor').value = 'auto';
+      if ($('postAnchor')) $('postAnchor').value = 'auto';
     };
     mp.appendChild(b);
   });
@@ -334,15 +337,15 @@ function fillConfigUI() {
 function refreshPaletteSelects() {
   if (!CONFIG) return;
   const palOpts = CONFIG.palettes.map((p) => `<option value="${p.id}">${p.name}${p.colors.length ? ` (${p.colors.length})` : ''}</option>`).join('');
-  ['genPalette', 'animPalette', 'editPalette', 'tilePalette', 'pixelPalette', 'paletteSelect'].forEach((id) => {
+  ['postPalette', 'pixelPalette', 'paletteSelect'].forEach((id) => {
     const el = $(id);
     if (!el) return;
     const prev = el.value;
     el.innerHTML = palOpts;
     if (prev && [...el.options].some((o) => o.value === prev)) el.value = prev;
   });
-  if (!$('genPalette').value) $('genPalette').value = 'auto';
-  if (!$('pixelPalette').value) $('pixelPalette').value = 'pico8';
+  if ($('postPalette') && !$('postPalette').value) $('postPalette').value = 'auto';
+  if ($('pixelPalette') && !$('pixelPalette').value) $('pixelPalette').value = 'pico8';
   updateDelPalButton();
 }
 
@@ -354,13 +357,13 @@ function updateDelPalButton() {
 
 function applySettingsToUI(s) {
   if (!s) return;
-  if ($('genColorSpace') && s.color_space) $('genColorSpace').value = s.color_space;
-  if ($('genKeyTol') && s.key_tolerance != null) {
-    $('genKeyTol').value = s.key_tolerance;
-    $('genKeyTolVal').textContent = s.key_tolerance;
+  if ($('postColorSpace') && s.color_space) $('postColorSpace').value = s.color_space;
+  if ($('postKeyTol') && s.key_tolerance != null) {
+    $('postKeyTol').value = s.key_tolerance;
+    if ($('postKeyTolVal')) $('postKeyTolVal').textContent = s.key_tolerance;
   }
-  if ($('genErode') && s.erode_px != null) $('genErode').value = String(s.erode_px);
-  if ($('genOutlineColor') && s.outline_color) $('genOutlineColor').value = s.outline_color;
+  if ($('postErode') && s.erode_px != null) $('postErode').value = String(s.erode_px);
+  if ($('postOutlineColor') && s.outline_color) $('postOutlineColor').value = s.outline_color;
   if ($('setPromptPrefix') && s.prompt_prefix != null) $('setPromptPrefix').value = s.prompt_prefix;
   if ($('setPromptSuffix') && s.prompt_suffix != null) $('setPromptSuffix').value = s.prompt_suffix;
 }
@@ -624,55 +627,14 @@ function afterFrameEdit() {
 
 // ---------------------------------------------------------------- left panel
 function wireTabs() {
-  let animSizeManual = false;
-  const syncAnimSize = (target) => {
-    const sel = $('animSize');
-    if (!sel || target == null) return;
-    if (target === 'original') {
-      if (Array.from(sel.options).some((o) => o.value === 'original')) sel.value = 'original';
-      return;
-    }
-    if (!Number.isFinite(target)) return;
-    const clamped = Math.max(16, Math.min(512, Math.round(target)));
-    const str = String(clamped);
-    const oldCustom = sel.querySelector('option[data-custom="1"]');
-    if (oldCustom) oldCustom.remove();
-    const hasOpt = Array.from(sel.options).some((o) => o.value === str);
-    if (!hasOpt) {
-      const opt = document.createElement('option');
-      opt.value = str;
-      opt.textContent = str;
-      opt.dataset.custom = '1';
-      sel.appendChild(opt);
-    }
-    sel.value = str;
-  };
-  const activeGenSize = () => {
-    const v = $('genSize')?.value || '64';
-    if (v === 'original') return 'original';
-    if (v === 'custom') return parseInt($('genCustomW')?.value || '64', 10) || 64;
-    return parseInt(v, 10) || 64;
-  };
-  const syncAnimFromGen = (force = false) => {
-    if (!animSizeManual || force) {
-      syncAnimSize(activeGenSize());
-    }
-  };
   document.querySelectorAll('.tab').forEach((t) => {
     t.onclick = () => {
       document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
       document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.dataset.pane === t.dataset.tab));
-      if (t.dataset.tab === 'animate') syncAnimFromGen();
     };
   });
-  if ($('animSize')) {
-    $('animSize').onchange = () => { animSizeManual = true; };
-  }
   if ($('animAdvanced')) {
     $('animAdvanced').onchange = () => $('animAdvancedBox')?.classList.toggle('on', $('animAdvanced').checked);
-  }
-  if ($('animKeyTol')) {
-    $('animKeyTol').oninput = () => { if ($('animKeyTolVal')) $('animKeyTolVal').textContent = $('animKeyTol').value; };
   }
   if ($('animRawPrompt')) {
     $('animRawPrompt').onchange = () => $('animPrompt')?.classList.toggle('raw-active', $('animRawPrompt').checked);
@@ -683,25 +645,12 @@ function wireTabs() {
       if (p && $('animNegative')) $('animNegative').value = p.prompt;
     };
   }
-  if ($('animOutline') && $('animOutlineMode')) {
-    $('animOutline').onchange = () => {
-      if ($('animOutline').checked && $('animOutlineMode').value === 'none') {
-        $('animOutlineMode').value = 'dark';
-      } else if (!$('animOutline').checked) {
-        $('animOutlineMode').value = 'none';
-      }
-    };
-    $('animOutlineMode').onchange = () => {
-      $('animOutline').checked = $('animOutlineMode').value !== 'none';
-    };
-  }
   if ($('btnAnimPreviewPrompt')) {
     $('btnAnimPreviewPrompt').onclick = async () => {
       const out = $('animPromptPreviewText');
       if (!out) return;
       const isVid = $('animVideo')?.checked && !$('animTurnaround')?.checked;
-      const sVal = $('animSize')?.value || '64';
-      const sz = sVal === 'original' ? 1024 : (parseInt(sVal, 10) || 64);
+      const post = readPostParams();
       const res = await api.promptPreview({
         kind: isVid ? 'video' : 'sheet',
         prompt: $('animPrompt').value.trim() || $('genPrompt').value.trim() || 'knight',
@@ -709,52 +658,43 @@ function wireTabs() {
         frames: parseInt($('animFrames').value, 10) || 6,
         style: $('animStyle').value,
         view: $('animView').value,
-        size: sz,
-        colors: parseInt($('animColors').value, 10) || 24,
+        size: post.size,
+        colors: post.colors,
         era: $('animEra').value,
         shading: $('animShading')?.value || 'auto',
         facing: $('animFacing')?.value || 'auto',
-        impact: $('animImpact')?.checked ?? true,
-        anchor: $('animAnchor')?.value || 'auto',
+        impact: post.impact,
+        anchor: post.anchor,
         raw_prompt: $('animRawPrompt')?.checked || false,
       });
       out.textContent = res.prompt;
       out.hidden = false;
     };
   }
-  $('genColors').oninput = () => { $('colorsVal').textContent = $('genColors').value; };
-  $('genDitherStrength').oninput = () => { $('genDitherVal').textContent = $('genDitherStrength').value; };
-  $('genKeyTol').oninput = () => { $('genKeyTolVal').textContent = $('genKeyTol').value; };
   $('genAdvanced').onchange = () => $('advancedBox').classList.toggle('on', $('genAdvanced').checked);
   $('genNegPreset').onchange = () => {
     const p = CONFIG?.negative_presets?.find((x) => x.id === $('genNegPreset').value);
     if (p) $('genNegative').value = p.prompt;
   };
-  $('animVideo').onchange = () => {
-    $('videoOpts').hidden = !$('animVideo').checked;
-    if ($('animVideo').checked && $('animTurnaround')) {
-      $('animTurnaround').checked = false;
-      if ($('turnOpts')) $('turnOpts').hidden = true;
+  const syncAnimModes = (changed) => {
+    if (changed === 'video' && $('animVideo')?.checked) {
+      if ($('animTurnaround')) $('animTurnaround').checked = false;
+      if ($('animPack')) $('animPack').checked = false;
+    } else if (changed === 'turn' && $('animTurnaround')?.checked) {
+      if ($('animVideo')) $('animVideo').checked = false;
+      if ($('animPack')) $('animPack').checked = false;
+    } else if (changed === 'pack' && $('animPack')?.checked) {
+      if ($('animVideo')) $('animVideo').checked = false;
+      if ($('animTurnaround')) $('animTurnaround').checked = false;
     }
+    if ($('videoOpts')) $('videoOpts').hidden = !($('animVideo')?.checked);
+    if ($('turnOpts')) $('turnOpts').hidden = !($('animTurnaround')?.checked);
+    if ($('packOpts')) $('packOpts').hidden = !($('animPack')?.checked);
   };
-  if ($('animTurnaround')) {
-    $('animTurnaround').onchange = () => {
-      if ($('turnOpts')) $('turnOpts').hidden = !$('animTurnaround').checked;
-      if ($('animTurnaround').checked && $('animVideo')) {
-        $('animVideo').checked = false;
-        if ($('videoOpts')) $('videoOpts').hidden = true;
-      }
-    };
-  }
+  if ($('animVideo')) $('animVideo').onchange = () => syncAnimModes('video');
+  if ($('animTurnaround')) $('animTurnaround').onchange = () => syncAnimModes('turn');
+  if ($('animPack')) $('animPack').onchange = () => syncAnimModes('pack');
   $('pixelColors').oninput = () => { $('pixelColorsVal').textContent = $('pixelColors').value; };
-  $('tileBand').oninput = () => { $('tileBandVal').textContent = $('tileBand').value; };
-  const syncGenDimRow = () => {
-    const show = $('genSize')?.value === 'custom' || $('genHeight')?.value === 'custom';
-    if ($('genCustomDimRow')) $('genCustomDimRow').hidden = !show;
-  };
-  if ($('genSize')) $('genSize').onchange = () => { syncGenDimRow(); animSizeManual = false; syncAnimFromGen(true); };
-  if ($('genCustomW')) $('genCustomW').oninput = () => { animSizeManual = false; syncAnimFromGen(true); };
-  if ($('genHeight')) $('genHeight').onchange = syncGenDimRow;
   if ($('pixelWidth')) $('pixelWidth').onchange = () => {
     if ($('pixelCustomRow')) $('pixelCustomRow').hidden = $('pixelWidth').value !== 'custom';
   };
@@ -816,15 +756,60 @@ function renderPromptPresets(selectedIdx = '') {
   if (selectedIdx !== '') sel.value = String(selectedIdx);
 }
 
-function readGenDims() {
-  const sVal = $('genSize')?.value || '64';
-  const hVal = $('genHeight')?.value || '0';
-  const cw = Math.max(8, Math.min(1024, parseInt($('genCustomW')?.value, 10) || 256));
-  const ch = Math.max(8, Math.min(1024, parseInt($('genCustomH')?.value, 10) || 256));
+function readPostDims() {
+  const sVal = $('postSize')?.value || '64';
+  const hVal = $('postHeight')?.value || '0';
+  const cw = Math.max(8, Math.min(1024, parseInt($('postCustomW')?.value, 10) || 256));
+  const ch = Math.max(8, Math.min(1024, parseInt($('postCustomH')?.value, 10) || 256));
   const original_resolution = sVal === 'original';
   const size = original_resolution ? 1024 : (sVal === 'custom' ? cw : (parseInt(sVal, 10) || 64));
   const height = hVal === 'custom' ? ch : (parseInt(hVal, 10) > 0 ? parseInt(hVal, 10) : null);
   return { size, height, original_resolution };
+}
+
+function readPostParams() {
+  const { size, height, original_resolution } = readPostDims();
+  const omode = $('postOutlineMode')?.value || 'auto';
+  return {
+    size,
+    height,
+    original_resolution,
+    colors: parseInt($('postColors')?.value || '24', 10) || 24,
+    palette: $('postPalette')?.value || 'auto',
+    color_space: $('postColorSpace')?.value || 'oklab',
+    outline_mode: omode === 'auto' ? null : omode,
+    outline_mode_raw: omode,
+    outline: omode !== 'none',
+    outline_color: $('postOutlineColor')?.value || '#14121f',
+    outline_corners: $('postOutlineCorners')?.checked || false,
+    dither_method: $('postDitherMethod')?.value || 'none',
+    dither: ($('postDitherMethod')?.value || 'none') !== 'none',
+    dither_strength: parseFloat($('postDitherStrength')?.value || '1.0') || 1.0,
+    snap_mode: $('postSnapMode')?.value || 'auto',
+    symmetry: $('postSymmetry')?.value || 'none',
+    anchor: $('postAnchor')?.value || 'auto',
+    majority_passes: $('postMajority')?.checked ? 1 : 0,
+    despeckle_strength: $('postDespeckle')?.checked ? 1 : 0,
+    key_mode: $('postKeyMode')?.value || 'smart',
+    key_tolerance: parseInt($('postKeyTol')?.value || '52', 10) || 52,
+    erode_px: parseInt($('postErode')?.value || '1', 10) || 0,
+    anti_boil: parseFloat($('postAntiBoil')?.value || '0') || 0,
+    stabilize: $('postStabilize')?.checked ?? true,
+    impact: $('postImpact')?.checked ?? true,
+    keep_palette: $('postLockPalette')?.checked || false,
+    tile_mode: $('postTileMode')?.value || 'mirror',
+    tile_band: parseFloat($('postTileBand')?.value || '0.22') || 0.22,
+    tile_layout: $('postAutoLayout')?.value || '16',
+    tile_edge: $('postAutoEdge')?.value || 'flat_blend',
+    tile_bg: $('postAutoBg')?.value || 'transparent',
+    tile_pot: $('postTilePot')?.checked || false,
+  };
+}
+
+function switchRightTab(tab) {
+  document.querySelectorAll('.rtab').forEach((b) => b.classList.toggle('active', b.dataset.rtab === tab));
+  document.querySelectorAll('.rtabpane').forEach((p) => p.classList.toggle('active', p.dataset.rp === tab));
+  if (tab === 'post') $('rightPanel')?.classList.add('open');
 }
 
 function readPixelWidth() {
@@ -847,15 +832,14 @@ function updateMaskHint() {
 function wireLeft() {
   $('btnGenerate').dataset.label = 'Press Start: Generate';
   $('btnGenerate').onclick = generate;
-  if ($('btnReprocessGen')) $('btnReprocessGen').onclick = () => runReprocess($('btnReprocessGen'), buildGenReprocessPayload);
   $('btnCancelGen').onclick = async () => { await api.interrupt(); toast('Interrupt requested'); };
   $('btnPreviewPrompt').onclick = async () => {
     const p = $('genPrompt').value.trim();
     if (!p) { toast('Write a prompt first', true); return; }
-    const { size, height } = readGenDims();
+    const post = readPostParams();
     const r = await api.promptPreview({
       kind: 'sprite', prompt: p, style: currentStyle(), view: $('genView').value,
-      size, height, colors: parseInt($('genColors').value, 10),
+      size: post.size, height: post.height, colors: post.colors,
       extra: $('genExtra').value, backdrop: $('genBackdrop').value,
       era: $('genEra').value, shading: $('genShading').value,
       lighting: $('genLighting').value, facing: $('genFacing').value,
@@ -902,10 +886,13 @@ function wireLeft() {
     $('animLoop').onchange = syncLoopLock;
     syncLoopLock();
   }
-  if ($('btnReprocessAnim')) $('btnReprocessAnim').onclick = () => runReprocess($('btnReprocessAnim'), buildAnimReprocessPayload);
+  if ($('btnReprocessPost')) $('btnReprocessPost').onclick = () => runReprocess($('btnReprocessPost'), buildUnifiedReprocessPayload);
+  if ($('btnPostPeekRaw')) $('btnPostPeekRaw').onclick = () => $('btnPeekRaw')?.click();
+  document.querySelectorAll('[data-open-pixel-lab]').forEach((b) => {
+    b.onclick = () => switchRightTab('post');
+  });
   $('btnEdit').dataset.label = 'Patch ROM Sprite';
   $('btnEdit').onclick = editSprite;
-  if ($('btnReprocessEdit')) $('btnReprocessEdit').onclick = () => runReprocess($('btnReprocessEdit'), buildEditReprocessPayload);
   $('btnMask').onclick = () => {
     const on = !maskActive();
     setMaskMode(on);
@@ -959,7 +946,6 @@ function wireLeft() {
     };
   }
   initTilePaintGrid();
-  $('tileColors').oninput = () => { $('tileColorsVal').textContent = $('tileColors').value; };
   $('animGain').oninput = () => { $('animGainVal').textContent = $('animGain').value; };
   $('btnRefresh').onclick = loadHistory;
   $('editStrength').oninput = () => { $('strengthVal').textContent = $('editStrength').value; };
@@ -1024,11 +1010,11 @@ async function generate() {
   const prompt = $('genPrompt').value.trim();
   if (!prompt) { toast('Write a prompt first', true); return; }
   await withBusy($('btnGenerate'), 'Generating', async () => {
-    const { size, height, original_resolution } = readGenDims();
+    const post = readPostParams();
     const body = {
       prompt,
       raw_prompt: $('genRawPrompt')?.checked || false,
-      original_resolution,
+      original_resolution: post.original_resolution,
       style: currentStyle(),
       view: $('genView').value,
       era: $('genEra').value,
@@ -1036,25 +1022,25 @@ async function generate() {
       lighting: $('genLighting').value,
       facing: $('genFacing').value,
       backdrop: $('genBackdrop').value,
-      size,
-      height,
+      size: post.size,
+      height: post.height,
       count: parseInt($('genCount').value, 10) || 1,
-      colors: parseInt($('genColors').value, 10),
-      palette: $('genPalette').value,
-      color_space: $('genColorSpace').value,
-      outline_mode: $('genOutlineMode').value === 'auto' ? null : $('genOutlineMode').value,
-      outline_color: $('genOutlineColor').value,
-      outline_corners: $('genOutlineCorners').checked,
-      dither_method: $('genDitherMethod').value,
-      dither_strength: parseFloat($('genDitherStrength').value),
-      symmetry: $('genSymmetry').value,
-      snap_mode: $('genSnapMode').value,
-      anchor: $('genAnchor').value,
-      key_mode: $('genKeyMode')?.value || 'smart',
-      key_tolerance: parseInt($('genKeyTol').value, 10),
-      erode_px: parseInt($('genErode').value, 10),
-      majority_passes: $('genMajority').checked ? 1 : 0,
-      despeckle_strength: $('genDespeckle').checked ? 1 : 0,
+      colors: post.colors,
+      palette: post.palette,
+      color_space: post.color_space,
+      outline_mode: post.outline_mode,
+      outline_color: post.outline_color,
+      outline_corners: post.outline_corners,
+      dither_method: post.dither_method,
+      dither_strength: post.dither_strength,
+      symmetry: post.symmetry,
+      snap_mode: post.snap_mode,
+      anchor: post.anchor === 'auto' ? 'bottom_center' : post.anchor,
+      key_mode: post.key_mode,
+      key_tolerance: post.key_tolerance,
+      erode_px: post.erode_px,
+      majority_passes: post.majority_passes,
+      despeckle_strength: post.despeckle_strength,
       extra: $('genExtra').value,
       negative_prompt: $('genNegative').value.trim() || null,
       steps: $('genSteps').value ? parseInt($('genSteps').value, 10) : null,
@@ -1095,16 +1081,21 @@ async function editSprite() {
     comparing = false;
     $('btnCompareBefore').classList.remove('active');
     const masked = hasMask();
+    const post = readPostParams();
     const payload = {
       image_b64: frameDataURL(),
       instruction,
       strength: parseFloat($('editStrength').value),
-      colors: parseInt($('editColors').value, 10),
-      palette: $('editPalette').value,
-      dither_method: $('editDitherMethod')?.value || 'none',
+      colors: post.colors,
+      palette: post.palette,
+      dither_method: post.dither_method,
+      color_space: post.color_space,
       keep_palette: $('editKeepPalette').checked,
       blend_palette: $('editBlendPalette')?.checked || false,
-      outline: $('editOutline').checked,
+      outline: post.outline_mode_raw !== 'none' && post.outline_mode_raw !== 'auto',
+      outline_mode: post.outline_mode,
+      outline_color: post.outline_color,
+      key_tolerance: post.key_tolerance,
       seed: $('editSeed').value ? parseInt($('editSeed').value, 10) : null,
     };
     if (masked) payload.mask_b64 = maskDataURL();
@@ -1155,24 +1146,27 @@ async function tileset() {
   if ($('btnTileCancel')) $('btnTileCancel').hidden = !biomeMode;
   try {
     await withBusy($('btnTile'), biomeMode ? 'Baking Biome' : (autoMode ? 'Auto-Tiling' : 'Tiling'), async () => {
+      const post = readPostParams();
       let rec;
       if (biomeMode) {
         rec = await api.biomeTileset({
           prompt: subject,
           path_prompt: $('biomePathPrompt')?.value.trim() || '',
           props_prompt: $('biomePropsPrompt')?.value.trim() || '',
-          size: parseInt($('tileSize').value, 10) || 32,
-          colors: parseInt($('tileColors').value, 10) || 16,
-          palette: $('tilePalette').value,
+          size: post.size,
+          colors: post.colors,
+          palette: post.palette,
           era: $('tileEra').value,
-          mode: $('tileMode').value,
-          band: parseFloat($('tileBand').value),
-          layout: $('autoTileLayout')?.value || '16',
-          edge_style: $('autoTileEdgeStyle')?.value || 'flat_blend',
+          mode: post.tile_mode,
+          band: post.tile_band,
+          layout: post.tile_layout,
+          edge_style: post.tile_edge,
           variants: parseInt($('biomeVariants')?.value || '2', 10),
           props: parseInt($('biomeProps')?.value || '3', 10),
-          power_of_two: $('biomePot')?.checked || false,
-          dither: $('tileDither').checked,
+          power_of_two: post.tile_pot,
+          dither: post.dither,
+          dither_method: post.dither_method,
+          color_space: post.color_space,
           seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
         });
         if ($('biomeExportLinks')) {
@@ -1191,16 +1185,18 @@ async function tileset() {
         }
         rec = await api.autotile({
           prompt: subject,
-          size: parseInt($('tileSize').value, 10) || 32,
-          colors: parseInt($('tileColors').value, 10) || 16,
-          palette: $('tilePalette').value,
+          size: post.size,
+          colors: post.colors,
+          palette: post.palette,
           era: $('tileEra').value,
-          mode: $('tileMode').value,
-          band: parseFloat($('tileBand').value),
-          layout: $('autoTileLayout')?.value || '16',
-          edge_style: $('autoTileEdgeStyle')?.value || 'flat_blend',
-          bg: $('autoTileBg')?.value || 'transparent',
-          dither: $('tileDither').checked,
+          mode: post.tile_mode,
+          band: post.tile_band,
+          layout: post.tile_layout,
+          edge_style: post.tile_edge,
+          bg: post.tile_bg,
+          dither: post.dither,
+          dither_method: post.dither_method,
+          color_space: post.color_space,
           seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
           image_b64,
         });
@@ -1208,14 +1204,16 @@ async function tileset() {
       } else {
         rec = await api.tileset({
           prompt: subject,
-          size: parseInt($('tileSize').value, 10) || 32,
-          colors: parseInt($('tileColors').value, 10) || 16,
-          palette: $('tilePalette').value,
+          size: post.size,
+          colors: post.colors,
+          palette: post.palette,
           era: $('tileEra').value,
-          mode: $('tileMode').value,
-          band: parseFloat($('tileBand').value),
+          mode: post.tile_mode,
+          band: post.tile_band,
           preview_layout: $('tileLayout').value,
-          dither: $('tileDither').checked,
+          dither: post.dither,
+          dither_method: post.dither_method,
+          color_space: post.color_space,
           seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
         });
         toast(`Tile ${rec.width}×${rec.height} · ${rec.mode} · seam ${rec.seam.score}`);
@@ -1483,18 +1481,17 @@ function renderAnimVariants(variants) {
 
 async function animate() {
   const useTurn = $('animTurnaround')?.checked;
-  const useVideo = !useTurn && $('animVideo').checked;
+  const usePack = !useTurn && $('animPack')?.checked;
+  const useVideo = !useTurn && !usePack && $('animVideo').checked;
   const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim();
-  if (!prompt && !(useTurn && $('animTurnFromCanvas')?.checked) && !(useVideo && $('animFromCanvas')?.checked)) { toast('Describe the character first', true); return; }
-  const animSizeVal = $('animSize')?.value || '64';
-  const original_resolution = animSizeVal === 'original';
-  const size = original_resolution ? 1024 : (parseInt(animSizeVal, 10) || 64);
-  const omode = $('animOutlineMode')?.value;
-  const outlineModeVal = omode && omode !== 'none' ? omode : ($('animOutline').checked ? 'dark' : 'none');
-  const lockPal = $('animLockPalette')?.checked || false;
+  if (!prompt && !(useTurn && $('animTurnFromCanvas')?.checked) && !(usePack && $('animPackFromCanvas')?.checked) && !(useVideo && $('animFromCanvas')?.checked)) { toast('Describe the character first', true); return; }
+  const post = readPostParams();
+  const animOutline = post.outline_mode_raw === 'auto' ? 'none' : post.outline_mode_raw;
+  const lockPal = post.keep_palette;
+  const nonHumanoid = $('animNonHumanoid')?.checked || false;
   const negVal = $('animNegative')?.value.trim() || null;
 
-  await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (useVideo ? 'Rendering video' : 'Animating'), async () => {
+  await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (usePack ? 'Baking Dir Pack' : (useVideo ? 'Rendering video' : 'Animating')), async () => {
     if (useTurn) {
       renderAnimVariants([]);
       const rec = await api.turnaround({
@@ -1502,23 +1499,24 @@ async function animate() {
         directions: parseInt($('animTurnDirs')?.value, 10) || 4,
         strength: parseFloat($('animTurnStr')?.value) || 0.65,
         image_b64: $('animTurnFromCanvas')?.checked ? frameDataURL() : null,
-        size,
-        original_resolution,
-        colors: parseInt($('animColors').value, 10),
+        size: post.size,
+        original_resolution: post.original_resolution,
+        colors: post.colors,
         style: $('animStyle').value,
         era: $('animEra').value,
         shading: $('animShading')?.value || 'auto',
-        palette: $('animPalette').value,
-        outline: outlineModeVal !== 'none',
-        outline_mode: outlineModeVal,
-        outline_color: $('animOutlineColor')?.value || '#14121f',
-        color_space: $('animColorSpace')?.value || 'oklab',
-        dither_method: $('animDitherMethod')?.value || 'none',
-        anchor: $('animAnchor')?.value || 'bottom_center',
-        stabilize: $('animStabilize')?.checked ?? true,
-        key_tolerance: $('animKeyTol') ? parseInt($('animKeyTol').value, 10) : null,
-        erode_px: $('animErode') ? parseInt($('animErode').value, 10) : null,
+        palette: post.palette,
+        outline: animOutline !== 'none',
+        outline_mode: animOutline,
+        outline_color: post.outline_color,
+        color_space: post.color_space,
+        dither_method: post.dither_method,
+        anchor: post.anchor === 'auto' ? 'bottom_center' : post.anchor,
+        stabilize: post.stabilize,
+        key_tolerance: post.key_tolerance,
+        erode_px: post.erode_px,
         keep_palette: lockPal || ($('animTurnFromCanvas')?.checked ?? true),
+        non_humanoid: nonHumanoid,
         raw_prompt: $('animRawPrompt')?.checked || false,
         negative_prompt: negVal,
         seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
@@ -1535,31 +1533,53 @@ async function animate() {
       frames: parseInt($('animFrames').value, 10),
       fps: parseInt($('animFps').value, 10),
       count: parseInt($('animCount')?.value, 10) || 1,
-      size,
-      original_resolution,
-      colors: parseInt($('animColors').value, 10),
+      size: post.size,
+      original_resolution: post.original_resolution,
+      colors: post.colors,
       style: $('animStyle').value,
       view: $('animView').value,
       era: $('animEra').value,
       shading: $('animShading')?.value || 'auto',
       facing: $('animFacing')?.value || 'auto',
-      palette: $('animPalette').value,
-      outline: outlineModeVal !== 'none',
-      outline_mode: outlineModeVal,
-      outline_color: $('animOutlineColor')?.value || '#14121f',
-      color_space: $('animColorSpace')?.value || 'oklab',
-      dither_method: $('animDitherMethod')?.value || 'none',
-      anchor: $('animAnchor')?.value || 'auto',
-      impact: $('animImpact')?.checked ?? true,
-      stabilize: $('animStabilize')?.checked ?? true,
-      key_tolerance: $('animKeyTol') ? parseInt($('animKeyTol').value, 10) : null,
-      erode_px: $('animErode') ? parseInt($('animErode').value, 10) : null,
+      palette: post.palette,
+      outline: animOutline !== 'none',
+      outline_mode: animOutline,
+      outline_color: post.outline_color,
+      color_space: post.color_space,
+      dither_method: post.dither_method,
+      anchor: post.anchor,
+      impact: post.impact,
+      stabilize: post.stabilize,
+      anti_boil: post.anti_boil,
+      non_humanoid: nonHumanoid,
+      key_tolerance: post.key_tolerance,
+      erode_px: post.erode_px,
       keep_palette: lockPal,
       image_b64: lockPal ? frameDataURL() : null,
       raw_prompt: $('animRawPrompt')?.checked || false,
       negative_prompt: negVal,
       seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
     };
+    if (usePack) {
+      renderAnimVariants([]);
+      const packUseVid = ($('animPackUseVideo')?.value || '1') === '1';
+      const rec = await api.animatePack({
+        ...body,
+        directions: parseInt($('animPackDirs')?.value, 10) || 4,
+        frames_per_dir: parseInt($('animFrames').value, 10) || 6,
+        use_video: packUseVid,
+        image_b64: $('animPackFromCanvas')?.checked ? frameDataURL() : null,
+        loop: loopOn,
+        loop_lock: loopOn && ($('animLoopLock')?.checked ?? true),
+        motion_gain: parseFloat($('animGain').value),
+        video_size: parseInt($('animVideoSize').value, 10),
+        steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
+      });
+      await useAnimation(rec);
+      toast(`${rec.directions}-dir pack ready (${rec.frames} frames · ${(rec.tags || []).length} tags)`);
+      loadHistory();
+      return;
+    }
     const rec = useVideo
       ? await api.animateVideo({
           ...body,
@@ -1680,6 +1700,14 @@ async function useAnimation(rec) {
     });
   }
   if (rec.palette) p.palette = [...new Set([...rec.palette, ...p.palette])].slice(0, 64);
+  if (Array.isArray(rec.tags) && rec.tags.length) {
+    p.tags = rec.tags.map((t) => ({
+      name: t.name || 'tag',
+      from: t.from ?? 0,
+      to: t.to ?? 0,
+      direction: t.direction || 'forward',
+    }));
+  }
   p.current = 0; p.layer = 0;
   state.project = p;
   resetView();
@@ -1707,63 +1735,78 @@ function syncReprocessButtons() {
   const a = state.activeAsset;
   const can = !!(a && a.can_reprocess);
   const kind = a?.kind || '';
-  if ($('btnReprocessGen')) $('btnReprocessGen').hidden = !(can && kind === 'sprite');
-  if ($('btnReprocessAnim')) $('btnReprocessAnim').hidden = !(can && (kind === 'animation' || kind === 'turnaround'));
-  if ($('btnReprocessEdit')) $('btnReprocessEdit').hidden = !(can && kind === 'edit');
-  if ($('btnReprocessTile')) $('btnReprocessTile').hidden = !(can && ['tile', 'autotile', 'biome'].includes(kind));
   if ($('btnReprocessPixel')) $('btnReprocessPixel').hidden = !(can && kind === 'pixelate');
+  if ($('btnReprocessPost')) {
+    $('btnReprocessPost').disabled = !can;
+    $('btnReprocessPost').title = can
+      ? `Re-process saved raw ${kind} (instant, no GPU)`
+      : 'Generate or load a raw-backed asset first';
+  }
+  if ($('postReadyDot')) $('postReadyDot').hidden = !can;
+  if ($('postTargetHint')) {
+    $('postTargetHint').textContent = can
+      ? `Target: ${kind} · ${(a.title || a.id || '').slice(0, 22)}`
+      : 'Defaults for next AI run';
+  }
+  if ($('btnPostPeekRaw')) {
+    const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
+    $('btnPostPeekRaw').hidden = !rawUrl;
+  }
+  const isAnim = kind === 'animation' || kind === 'turnaround';
+  const isTile = ['tile', 'autotile', 'biome'].includes(kind);
+  if ($('postAnimSec')) $('postAnimSec').hidden = can && !isAnim;
+  if ($('postTileSec')) $('postTileSec').hidden = can && !isTile;
 }
 
 function syncControlsFromAsset(rec) {
   if (!rec) return;
   const k = rec.kind;
-  if (k === 'sprite') {
-    setSelectOrCustom('genSize', 'genCustomDimRow', 'genCustomW', rec.size, !!rec.original_resolution);
-    if (rec.height && rec.height !== rec.size && !rec.original_resolution) {
-      setSelectOrCustom('genHeight', 'genCustomDimRow', 'genCustomH', rec.height, false);
-    } else if ($('genHeight')) {
-      $('genHeight').value = '0';
-    }
-    if (rec.colors != null && $('genColors')) { $('genColors').value = rec.colors; $('colorsVal').textContent = rec.colors; }
-    if (rec.palette_name && $('genPalette')) $('genPalette').value = rec.palette_name;
-    if (rec.dither_method && $('genDitherMethod')) $('genDitherMethod').value = rec.dither_method;
-    if (rec.outline_mode && $('genOutlineMode')) $('genOutlineMode').value = rec.outline_mode;
-    if (rec.outline_color && $('genOutlineColor')) $('genOutlineColor').value = rec.outline_color;
-    if (rec.color_space && $('genColorSpace')) $('genColorSpace').value = rec.color_space;
-    if (rec.symmetry && $('genSymmetry')) $('genSymmetry').value = rec.symmetry;
-    if (rec.snap_mode && $('genSnapMode')) $('genSnapMode').value = rec.snap_mode;
-    if (rec.anchor && $('genAnchor')) $('genAnchor').value = rec.anchor;
-    if (rec.key_mode && $('genKeyMode')) $('genKeyMode').value = rec.key_mode;
-    if (rec.key_tolerance != null && $('genKeyTol')) { $('genKeyTol').value = rec.key_tolerance; $('genKeyTolVal').textContent = rec.key_tolerance; }
-    if (rec.erode_px != null && $('genErode')) $('genErode').value = String(rec.erode_px);
-    if (rec.outline_corners != null && $('genOutlineCorners')) $('genOutlineCorners').checked = !!rec.outline_corners;
-    if (rec.majority_passes != null && $('genMajority')) $('genMajority').checked = rec.majority_passes > 0;
-    if (rec.despeckle_strength != null && $('genDespeckle')) $('genDespeckle').checked = rec.despeckle_strength > 0;
-    if (rec.dither_strength != null && $('genDitherStrength')) { $('genDitherStrength').value = rec.dither_strength; $('genDitherVal').textContent = rec.dither_strength; }
-  } else if (k === 'animation' || k === 'turnaround') {
-    setSelectOrCustom('animSize', null, null, rec.size, !!rec.original_resolution);
-    if (rec.colors != null && $('animColors')) $('animColors').value = String(rec.colors);
-    if (rec.palette_name && $('animPalette')) $('animPalette').value = rec.palette_name;
+  if (rec.size != null || rec.original_resolution) {
+    setSelectOrCustom('postSize', 'postCustomDimRow', 'postCustomW', rec.size || rec.width, !!rec.original_resolution);
+  }
+  if (k === 'sprite' && rec.height && rec.height !== rec.size && !rec.original_resolution) {
+    setSelectOrCustom('postHeight', 'postCustomDimRow', 'postCustomH', rec.height, false);
+  } else if ($('postHeight')) {
+    $('postHeight').value = '0';
+  }
+  if (rec.colors != null && $('postColors')) {
+    $('postColors').value = rec.colors;
+    if ($('postColorsVal')) $('postColorsVal').textContent = rec.colors;
+  }
+  if (rec.palette_name && $('postPalette')) $('postPalette').value = rec.palette_name;
+  if (rec.color_space && $('postColorSpace')) $('postColorSpace').value = rec.color_space;
+  if (rec.outline_mode && $('postOutlineMode')) $('postOutlineMode').value = rec.outline_mode;
+  else if (rec.outline != null && $('postOutlineMode')) $('postOutlineMode').value = rec.outline ? 'dark' : 'none';
+  if (rec.outline_color && $('postOutlineColor')) $('postOutlineColor').value = rec.outline_color;
+  if (rec.outline_corners != null && $('postOutlineCorners')) $('postOutlineCorners').checked = !!rec.outline_corners;
+  if (rec.dither_method && $('postDitherMethod')) $('postDitherMethod').value = rec.dither_method;
+  if (rec.dither_strength != null && $('postDitherStrength')) {
+    $('postDitherStrength').value = rec.dither_strength;
+    if ($('postDitherVal')) $('postDitherVal').textContent = rec.dither_strength;
+  }
+  if (rec.snap_mode && $('postSnapMode')) $('postSnapMode').value = rec.snap_mode;
+  if (rec.symmetry && $('postSymmetry')) $('postSymmetry').value = rec.symmetry;
+  if (rec.anchor && $('postAnchor') && [...$('postAnchor').options].some((o) => o.value === rec.anchor)) $('postAnchor').value = rec.anchor;
+  if (rec.key_mode && $('postKeyMode')) $('postKeyMode').value = rec.key_mode;
+  if (rec.key_tolerance != null && $('postKeyTol')) {
+    $('postKeyTol').value = rec.key_tolerance;
+    if ($('postKeyTolVal')) $('postKeyTolVal').textContent = rec.key_tolerance;
+  }
+  if (rec.erode_px != null && $('postErode')) $('postErode').value = String(rec.erode_px);
+  if (rec.majority_passes != null && $('postMajority')) $('postMajority').checked = rec.majority_passes > 0;
+  if (rec.despeckle_strength != null && $('postDespeckle')) $('postDespeckle').checked = rec.despeckle_strength > 0;
+
+  if (k === 'animation' || k === 'turnaround') {
     if (rec.fps != null && $('animFps') && [...$('animFps').options].some((o) => +o.value === rec.fps)) $('animFps').value = String(rec.fps);
     if (rec.frames != null && $('animFrames') && [...$('animFrames').options].some((o) => +o.value === rec.frames)) $('animFrames').value = String(rec.frames);
-    if (rec.dither_method && $('animDitherMethod')) $('animDitherMethod').value = rec.dither_method;
-    if (rec.color_space && $('animColorSpace')) $('animColorSpace').value = rec.color_space;
-    if (rec.outline_mode && $('animOutlineMode')) {
-      $('animOutlineMode').value = rec.outline_mode;
-      if ($('animOutline')) $('animOutline').checked = rec.outline_mode !== 'none';
+    if (rec.stabilize != null && $('postStabilize')) $('postStabilize').checked = !!rec.stabilize;
+    if (rec.impact != null && $('postImpact')) $('postImpact').checked = !!rec.impact;
+    if (rec.anti_boil != null && $('postAntiBoil')) {
+      $('postAntiBoil').value = rec.anti_boil;
+      if ($('postAntiBoilVal')) $('postAntiBoilVal').textContent = rec.anti_boil;
     }
-    if (rec.outline_color && $('animOutlineColor')) $('animOutlineColor').value = rec.outline_color;
-    if (rec.key_tolerance != null && $('animKeyTol')) { $('animKeyTol').value = rec.key_tolerance; $('animKeyTolVal').textContent = rec.key_tolerance; }
-    if (rec.erode_px != null && $('animErode')) $('animErode').value = String(rec.erode_px);
-    if (rec.stabilize != null && $('animStabilize')) $('animStabilize').checked = !!rec.stabilize;
-    if (rec.impact != null && $('animImpact')) $('animImpact').checked = !!rec.impact;
     if (rec.loop != null && $('animLoop')) $('animLoop').checked = !!rec.loop;
-    if (rec.anchor && $('animAnchor') && [...$('animAnchor').options].some((o) => o.value === rec.anchor)) $('animAnchor').value = rec.anchor;
   } else if (k === 'edit') {
-    if (rec.colors != null && $('editColors')) $('editColors').value = String(rec.colors);
-    if (rec.palette_name && $('editPalette')) $('editPalette').value = rec.palette_name;
-    if (rec.dither_method && $('editDitherMethod')) $('editDitherMethod').value = rec.dither_method;
-    if (rec.outline != null && $('editOutline')) $('editOutline').checked = !!rec.outline;
     if (rec.keep_palette != null && $('editKeepPalette')) $('editKeepPalette').checked = !!rec.keep_palette;
     if (rec.blend_palette != null && $('editBlendPalette')) $('editBlendPalette').checked = !!rec.blend_palette;
   } else if (k === 'tile' || k === 'autotile' || k === 'biome') {
@@ -1771,17 +1814,16 @@ function syncControlsFromAsset(rec) {
       $('tileModeKind').value = k === 'tile' ? 'single' : k;
       $('tileModeKind').dispatchEvent(new Event('change'));
     }
-    if (rec.size != null && $('tileSize')) $('tileSize').value = String(rec.size);
-    if (rec.colors != null && $('tileColors')) { $('tileColors').value = rec.colors; $('tileColorsVal').textContent = rec.colors; }
-    if (rec.palette_name && $('tilePalette')) $('tilePalette').value = rec.palette_name;
-    if (rec.mode && $('tileMode')) $('tileMode').value = rec.mode;
-    if (rec.band != null && $('tileBand')) { $('tileBand').value = rec.band; $('tileBandVal').textContent = rec.band; }
-    if (rec.dither != null && $('tileDither')) $('tileDither').checked = !!rec.dither;
-    if (rec.layout && $('autoTileLayout')) $('autoTileLayout').value = String(rec.layout);
-    if (rec.edge_style && $('autoTileEdgeStyle')) $('autoTileEdgeStyle').value = rec.edge_style;
-    if (rec.bg && $('autoTileBg')) $('autoTileBg').value = rec.bg;
+    if (rec.mode && $('postTileMode')) $('postTileMode').value = rec.mode;
+    if (rec.band != null && $('postTileBand')) {
+      $('postTileBand').value = rec.band;
+      if ($('postTileBandVal')) $('postTileBandVal').textContent = rec.band;
+    }
+    if (rec.layout && $('postAutoLayout')) $('postAutoLayout').value = String(rec.layout);
+    if (rec.edge_style && $('postAutoEdge')) $('postAutoEdge').value = rec.edge_style;
+    if (rec.bg && $('postAutoBg')) $('postAutoBg').value = rec.bg;
     if (rec.props != null && $('biomeProps')) $('biomeProps').value = String(rec.props);
-    if (rec.power_of_two != null && $('biomePot')) $('biomePot').checked = !!rec.power_of_two;
+    if (rec.power_of_two != null && $('postTilePot')) $('postTilePot').checked = !!rec.power_of_two;
   } else if (k === 'pixelate') {
     setSelectOrCustom('pixelWidth', 'pixelCustomRow', 'pixelCustomW', rec.size || rec.width, false);
     if (rec.colors != null && $('pixelColors')) { $('pixelColors').value = rec.colors; $('pixelColorsVal').textContent = rec.colors; }
@@ -1933,90 +1975,59 @@ function renderVersionBar() {
   });
 }
 
-function buildGenReprocessPayload() {
-  const { size, height, original_resolution } = readGenDims();
-  return {
-    size,
-    height: height || size,
-    original_resolution,
-    colors: parseInt($('genColors').value, 10),
-    palette: $('genPalette').value,
-    color_space: $('genColorSpace').value,
-    outline_mode: $('genOutlineMode').value === 'auto' ? null : $('genOutlineMode').value,
-    outline_color: $('genOutlineColor').value,
-    outline_corners: $('genOutlineCorners').checked,
-    dither: $('genDitherMethod').value !== 'none',
-    dither_method: $('genDitherMethod').value,
-    dither_strength: parseFloat($('genDitherStrength').value),
-    symmetry: $('genSymmetry').value,
-    snap_mode: $('genSnapMode').value,
-    anchor: $('genAnchor').value,
-    key_mode: $('genKeyMode')?.value || 'smart',
-    key_tolerance: parseInt($('genKeyTol').value, 10),
-    erode_px: parseInt($('genErode').value, 10),
-    majority_passes: $('genMajority').checked ? 1 : 0,
-    despeckle_strength: $('genDespeckle').checked ? 1 : 0,
-  };
-}
-
-function buildAnimReprocessPayload() {
-  const sVal = $('animSize')?.value || '64';
-  const original_resolution = sVal === 'original';
-  const size = original_resolution ? 1024 : (parseInt(sVal, 10) || 64);
-  const omode = $('animOutlineMode')?.value;
-  const outlineModeVal = omode && omode !== 'none' ? omode : ($('animOutline').checked ? 'dark' : 'none');
+function buildUnifiedReprocessPayload() {
+  const post = readPostParams();
+  const kind = state.activeAsset?.kind || 'sprite';
   const payload = {
-    frames: parseInt($('animFrames').value, 10),
-    fps: parseInt($('animFps').value, 10),
-    size,
-    original_resolution,
-    colors: parseInt($('animColors').value, 10),
-    palette: $('animPalette').value,
-    outline: outlineModeVal !== 'none',
-    outline_mode: outlineModeVal,
-    outline_color: $('animOutlineColor')?.value || '#14121f',
-    color_space: $('animColorSpace')?.value || 'oklab',
-    dither_method: $('animDitherMethod')?.value || 'none',
-    anchor: $('animAnchor')?.value || 'auto',
-    impact: $('animImpact')?.checked ?? true,
-    stabilize: $('animStabilize')?.checked ?? true,
-    loop: $('animLoop')?.checked ?? true,
-    key_tolerance: $('animKeyTol') ? parseInt($('animKeyTol').value, 10) : null,
-    erode_px: $('animErode') ? parseInt($('animErode').value, 10) : null,
-    keep_palette: $('animLockPalette')?.checked || false,
+    size: post.size,
+    height: post.height || post.size,
+    original_resolution: post.original_resolution,
+    colors: post.colors,
+    palette: post.palette,
+    color_space: post.color_space,
+    outline: post.outline,
+    outline_mode: post.outline_mode,
+    outline_color: post.outline_color,
+    outline_corners: post.outline_corners,
+    dither: post.dither,
+    dither_method: post.dither_method,
+    dither_strength: post.dither_strength,
+    symmetry: post.symmetry,
+    snap_mode: post.snap_mode,
+    anchor: post.anchor,
+    key_mode: post.key_mode,
+    key_tolerance: post.key_tolerance,
+    erode_px: post.erode_px,
+    majority_passes: post.majority_passes,
+    despeckle_strength: post.despeckle_strength,
   };
-  if (state.activeAnimAsset?.selected_indices) {
-    payload.selected_indices = state.activeAnimAsset.selected_indices;
+  if (kind === 'animation' || kind === 'turnaround') {
+    payload.frames = parseInt($('animFrames')?.value || '6', 10);
+    payload.fps = parseInt($('animFps')?.value || '10', 10);
+    payload.outline_mode = post.outline_mode_raw === 'auto' ? 'none' : post.outline_mode_raw;
+    payload.outline = payload.outline_mode !== 'none';
+    payload.impact = post.impact;
+    payload.stabilize = post.stabilize;
+    payload.anti_boil = post.anti_boil;
+    payload.loop = $('animLoop')?.checked ?? true;
+    payload.keep_palette = post.keep_palette;
+    if (state.activeAnimAsset?.selected_indices) {
+      payload.selected_indices = state.activeAnimAsset.selected_indices;
+    }
+  } else if (kind === 'edit') {
+    payload.keep_palette = $('editKeepPalette')?.checked ?? true;
+    payload.blend_palette = $('editBlendPalette')?.checked || false;
+  } else if (kind === 'tile' || kind === 'autotile' || kind === 'biome') {
+    payload.mode = post.tile_mode;
+    payload.band = post.tile_band;
+    payload.preview_layout = $('tileLayout')?.value || 'grid';
+    payload.layout = post.tile_layout;
+    payload.edge_style = post.tile_edge;
+    payload.bg = post.tile_bg;
+    payload.props = parseInt($('biomeProps')?.value || '3', 10);
+    payload.power_of_two = post.tile_pot;
   }
   return payload;
-}
-
-function buildEditReprocessPayload() {
-  return {
-    colors: parseInt($('editColors').value, 10),
-    palette: $('editPalette').value,
-    dither_method: $('editDitherMethod')?.value || 'none',
-    keep_palette: $('editKeepPalette').checked,
-    blend_palette: $('editBlendPalette')?.checked || false,
-    outline: $('editOutline').checked,
-  };
-}
-
-function buildTileReprocessPayload() {
-  return {
-    size: parseInt($('tileSize').value, 10) || 32,
-    colors: parseInt($('tileColors').value, 10) || 16,
-    palette: $('tilePalette').value,
-    mode: $('tileMode').value,
-    band: parseFloat($('tileBand').value),
-    preview_layout: $('tileLayout').value,
-    dither: $('tileDither').checked,
-    layout: $('autoTileLayout')?.value || '16',
-    edge_style: $('autoTileEdgeStyle')?.value || 'flat_blend',
-    bg: $('autoTileBg')?.value || 'transparent',
-    props: parseInt($('biomeProps')?.value || '3', 10),
-    power_of_two: $('biomePot')?.checked || false,
-  };
 }
 
 function buildPixelReprocessPayload() {
@@ -2175,17 +2186,11 @@ function remixAsset(it) {
   if (it.kind === 'tile') {
     switchTab('tiles');
     if (it.title) $('tilePrompt').value = it.title;
-    if (it.size) $('tileSize').value = String(it.size);
-    if (it.mode) $('tileMode').value = it.mode;
-    if (it.palette_name) $('tilePalette').value = it.palette_name;
     if (it.seed != null) $('tileSeed').value = String(it.seed);
   } else if (it.kind === 'animation') {
     switchTab('animate');
     if (it.title) $('animPrompt').value = it.title;
     if (it.motion_prompt || typeof it.motion === 'string') $('animMotion').value = it.motion_prompt || it.motion;
-    if (it.original_resolution) $('animSize').value = 'original';
-    else if (it.size) $('animSize').value = String(it.size);
-    if (it.palette_name) $('animPalette').value = it.palette_name;
     if (it.seed != null) $('animSeed').value = String(it.seed);
   } else {
     switchTab('generate');
@@ -2194,12 +2199,9 @@ function remixAsset(it) {
     if (it.view) $('genView').value = it.view;
     if (it.facing && $('genFacing')) $('genFacing').value = it.facing;
     if (it.era) $('genEra').value = it.era;
-    if (it.original_resolution) $('genSize').value = 'original';
-    else if (it.size) $('genSize').value = String(it.size);
-    if (it.colors) { $('genColors').value = it.colors; $('colorsVal').textContent = it.colors; }
-    if (it.palette_name) $('genPalette').value = it.palette_name;
     if (it.seed != null) $('genSeed').value = String(it.seed);
   }
+  syncControlsFromAsset(it);
   $('galleryDrawer').classList.remove('open');
   toast('Loaded settings into panel');
 }
@@ -2260,6 +2262,20 @@ async function openGallery() {
 
 // ---------------------------------------------------------------- right panel
 function wireRight() {
+  document.querySelectorAll('.rtab').forEach((b) => {
+    b.onclick = () => switchRightTab(b.dataset.rtab);
+  });
+  const syncPostDimRow = () => {
+    const show = $('postSize')?.value === 'custom' || $('postHeight')?.value === 'custom';
+    if ($('postCustomDimRow')) $('postCustomDimRow').hidden = !show;
+  };
+  if ($('postSize')) $('postSize').onchange = syncPostDimRow;
+  if ($('postHeight')) $('postHeight').onchange = syncPostDimRow;
+  if ($('postColors')) $('postColors').oninput = () => { if ($('postColorsVal')) $('postColorsVal').textContent = $('postColors').value; };
+  if ($('postDitherStrength')) $('postDitherStrength').oninput = () => { if ($('postDitherVal')) $('postDitherVal').textContent = $('postDitherStrength').value; };
+  if ($('postKeyTol')) $('postKeyTol').oninput = () => { if ($('postKeyTolVal')) $('postKeyTolVal').textContent = $('postKeyTol').value; };
+  if ($('postAntiBoil')) $('postAntiBoil').oninput = () => { if ($('postAntiBoilVal')) $('postAntiBoilVal').textContent = $('postAntiBoil').value; };
+  if ($('postTileBand')) $('postTileBand').oninput = () => { if ($('postTileBandVal')) $('postTileBandVal').textContent = $('postTileBand').value; };
   $('colorPick').oninput = (e) => { state.color = e.target.value; renderSwatches(); updateStatusBar(); };
   $('btnAddColor').onclick = () => {
     const hex = state.color.toLowerCase();
@@ -3436,6 +3452,8 @@ function wireExport() {
   $('expApng').onclick = () => exportFormat('apng');
   $('expAse').onclick = () => exportFormat('ase');
   if ($('expGodot')) $('expGodot').onclick = () => exportFormat('godot');
+  if ($('expRpgmMv')) $('expRpgmMv').onclick = () => exportFormat('rpgmaker_mv');
+  if ($('expRpgmVx')) $('expRpgmVx').onclick = () => exportFormat('rpgmaker_vxace');
   if ($('expPp64')) $('expPp64').onclick = downloadPp64;
   $('expZip').onclick = () => exportFormat('zip');
   $('expJson').onclick = () => {
@@ -3472,13 +3490,19 @@ async function exportFormat(fmt) {
   const frame_durations = state.project.frames.map((f) => f.duration_ms || defaultMs);
   const tags = state.project.tags || [];
   const slug = (state.project.name || 'sprite').replace(/\s+/g, '-');
+  const p0 = $('expRpgmP0')?.value?.trim();
+  const p1 = $('expRpgmP1')?.value?.trim();
+  const p2 = $('expRpgmP2')?.value?.trim();
+  const rpgmaker_poses = (p0 !== '' && p1 !== '' && p2 !== '' && p0 != null && p1 != null && p2 != null)
+    ? [parseInt(p0, 10) || 0, parseInt(p1, 10) || 0, parseInt(p2, 10) || 0]
+    : null;
   try {
     const rec = await api.exportAnim({
       frames_b64: frames, fps, scale: s, format: fmt,
       columns: cols, padding: pad, spacing, power_of_two: pot,
       ping_pong: pp, atlas_format: atlasFmt, name: slug,
       palette: state.project.palette,
-      frame_durations, tags,
+      frame_durations, tags, rpgmaker_poses,
     });
     const urlMap = {
       gif: [rec.gif_url, `${slug}.gif`],
@@ -3488,6 +3512,8 @@ async function exportFormat(fmt) {
       godot: [rec.godot_url, `${slug}.tres`],
       zip: [rec.zip_url, `${slug}.zip`],
       sheet: [rec.sheet_url, `${slug}-sheet.png`],
+      rpgmaker_mv: [rec.rpgmaker_url, `$${slug}.png`],
+      rpgmaker_vxace: [rec.rpgmaker_url, `$${slug}.png`],
     };
     const target = urlMap[fmt];
     if (target && target[0]) download(target[0], target[1]);
@@ -3701,6 +3727,7 @@ function openShortcutsModal() {
 // ---------------------------------------------------------------- keys & toolbar
 function wireKeys() {
   document.addEventListener('keydown', (e) => {
+    if (isPlaytestOpen()) return;
     if (e.key === 'Escape') {
       closeContextMenu();
       const openModal = document.querySelector('.modal.open, .drawer.open');

@@ -1061,8 +1061,33 @@ pub fn build_wan_workflow(
         .filter(|x| !x.is_empty())
         .unwrap_or(&s.video_negative_prompt);
 
-    let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe")
-        || !s.wan_unet_low.trim().is_empty();
+    if s.video_workflow_profile.eq_ignore_ascii_case("custom") {
+        if let Ok(mut wf) = serde_json::from_str::<Value>(&s.custom_video_workflow_json) {
+            let vars = [
+                ("{{prompt}}", json!(prompt)),
+                ("{{negative}}", json!(use_neg)),
+                ("{{seed}}", json!(seed)),
+                ("{{width}}", json!(width)),
+                ("{{height}}", json!(height)),
+                ("{{length}}", json!(length)),
+                ("{{image}}", json!(init_image.unwrap_or(""))),
+                ("{{steps}}", json!(use_steps)),
+                ("{{cfg}}", json!(use_cfg)),
+                ("{{shift}}", json!(use_shift)),
+                ("{{sampler}}", json!(s.video_sampler)),
+                ("{{scheduler}}", json!(s.video_scheduler)),
+                ("{{unet}}", json!(s.wan_unet)),
+                ("{{unet_low}}", json!(s.wan_unet_low)),
+                ("{{clip}}", json!(s.wan_clip)),
+                ("{{vae}}", json!(s.wan_vae)),
+                ("{{lora}}", json!(s.video_lora)),
+            ];
+            substitute_placeholders(&mut wf, &vars);
+            return wf;
+        }
+    }
+
+    let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe");
 
     if is_moe {
         let low_unet = if !s.wan_unet_low.trim().is_empty() {
@@ -1616,6 +1641,7 @@ mod tests {
     #[test]
     fn wan_workflow_applies_overrides() {
         let mut cfg = AppConfig::default();
+        cfg.pipeline.video_workflow_profile = "wan22_ti2v_5b".into();
         cfg.pipeline.video_lora = "wan2.2_4step.safetensors".into();
         cfg.pipeline.video_lora_strength = 0.85;
         let wf = build_wan_workflow(&cfg, "walk", 480, 480, 17, 99, None, Some(12), Some(3.5), Some(5.5), Some("no blur"));
@@ -1719,5 +1745,40 @@ mod tests {
         assert_eq!(wf_cust["6"]["inputs"]["text"], json!("style: pixel hero"));
         assert_eq!(detect_save_node(&wf_cust, ""), "99");
         assert_eq!(detect_save_node(&wf_cust, "6"), "6");
+    }
+
+    #[test]
+    fn custom_video_workflow_and_default_14b_moe() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.pipeline.workflow_profile, "z_image_turbo");
+        assert_eq!(cfg.pipeline.video_workflow_profile, "wan22_i2v_14b_moe");
+
+        let wf_def = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("hero.png"), None, None, None, None);
+        assert_eq!(wf_def["1"]["class_type"], "UnetLoaderGGUF");
+        assert_eq!(wf_def["1b"]["class_type"], "UnetLoaderGGUF");
+        assert_eq!(wf_def["7"]["class_type"], "WanImageToVideo");
+        assert_eq!(wf_def["8"]["class_type"], "KSamplerAdvanced");
+        assert_eq!(wf_def["8"]["inputs"]["steps"], json!(4));
+
+        cfg.pipeline.video_workflow_profile = "wan22_ti2v_5b".into();
+        let wf_5b = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, Some("hero.png"), None, None, None, None);
+        assert_eq!(wf_5b["7"]["class_type"], "Wan22ImageToVideoLatent");
+        assert_eq!(wf_5b["8"]["class_type"], "KSampler");
+
+        cfg.pipeline.video_workflow_profile = "custom".into();
+        cfg.pipeline.custom_video_workflow_json = json!({
+            "5": { "class_type": "CLIPTextEncode", "inputs": { "text": "{{prompt}}" } },
+            "7": { "class_type": "LoadImage", "inputs": { "image": "{{image}}" } },
+            "8": { "class_type": "KSampler", "inputs": { "seed": "{{seed}}", "steps": "{{steps}}", "length": "{{length}}" } },
+            "42": { "class_type": "SaveImage", "inputs": { "images": ["8", 0] } }
+        })
+        .to_string();
+        let wf_cust = build_wan_workflow(&cfg, "jump", 512, 512, 33, 555, Some("ninja.png"), Some(6), None, None, None);
+        assert_eq!(wf_cust["5"]["inputs"]["text"], json!("jump"));
+        assert_eq!(wf_cust["7"]["inputs"]["image"], json!("ninja.png"));
+        assert_eq!(wf_cust["8"]["inputs"]["seed"], json!(555));
+        assert_eq!(wf_cust["8"]["inputs"]["steps"], json!(6));
+        assert_eq!(wf_cust["8"]["inputs"]["length"], json!(33));
+        assert_eq!(detect_save_node(&wf_cust, ""), "42");
     }
 }

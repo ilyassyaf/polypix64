@@ -133,6 +133,8 @@ pub struct PipelineSettings {
     pub clip_2: String,
     pub custom_workflow_json: String,
     pub custom_save_node: String,
+    pub custom_video_workflow_json: String,
+    pub custom_video_save_node: String,
 }
 
 impl Default for PipelineSettings {
@@ -151,21 +153,21 @@ impl Default for PipelineSettings {
             negative_prompt: String::new(),
             prompt_prefix: String::new(),
             prompt_suffix: String::new(),
-            wan_unet: "wan2.2_ti2v_5B_fp8.safetensors".to_string(),
-            wan_unet_low: String::new(),
+            wan_unet: "Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf".to_string(),
+            wan_unet_low: "Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf".to_string(),
             wan_clip: "umt5_xxl_fp8_e4m3fn_scaled.safetensors".to_string(),
-            wan_vae: "wan2.2_vae.safetensors".to_string(),
-            wan_shift: 8.0,
-            video_workflow_profile: "wan22_ti2v_5b".to_string(),
-            video_steps: 20,
-            video_cfg: 5.0,
-            video_sampler: "uni_pc".to_string(),
+            wan_vae: "wan_2.1_vae.safetensors".to_string(),
+            wan_shift: 5.0,
+            video_workflow_profile: "wan22_i2v_14b_moe".to_string(),
+            video_steps: 4,
+            video_cfg: 1.0,
+            video_sampler: "ddim".to_string(),
             video_scheduler: "simple".to_string(),
             video_negative_prompt: "stiff, frozen, static pose, deformed, distorted, extra limbs, melting, explosion, blurry, photographic, realistic, camera pan, camera zoom, watermark".to_string(),
-            video_accel_lora_high: String::new(),
-            video_accel_lora_low: String::new(),
+            video_accel_lora_high: "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors".to_string(),
+            video_accel_lora_low: "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors".to_string(),
             video_accel_lora_strength: 1.0,
-            video_lora: String::new(),
+            video_lora: "wan2.2_animate_adapter_model.safetensors".to_string(),
             video_lora_strength: 1.0,
             color_space: "oklab".to_string(),
             key_tolerance: 36,
@@ -177,6 +179,8 @@ impl Default for PipelineSettings {
             clip_2: String::new(),
             custom_workflow_json: String::new(),
             custom_save_node: String::new(),
+            custom_video_workflow_json: String::new(),
+            custom_video_save_node: String::new(),
         }
     }
 }
@@ -406,7 +410,7 @@ impl AppConfig {
         }
         if let Some(v) = map.get("video_workflow_profile").and_then(|v| v.as_str()) {
             let trimmed = v.trim();
-            if matches!(trimmed, "wan22_ti2v_5b" | "wan22_i2v_14b_moe") {
+            if matches!(trimmed, "wan22_ti2v_5b" | "wan22_i2v_14b_moe" | "custom") {
                 self.pipeline.video_workflow_profile = trimmed.to_string();
             }
         }
@@ -471,6 +475,12 @@ impl AppConfig {
         }
         if let Some(v) = map.get("custom_save_node").and_then(|v| v.as_str()) {
             self.pipeline.custom_save_node = v.trim().to_string();
+        }
+        if let Some(v) = map.get("custom_video_workflow_json").and_then(|v| v.as_str()) {
+            self.pipeline.custom_video_workflow_json = v.to_string();
+        }
+        if let Some(v) = map.get("custom_video_save_node").and_then(|v| v.as_str()) {
+            self.pipeline.custom_video_save_node = v.trim().to_string();
         }
 
         self.save_to(cfg_path)

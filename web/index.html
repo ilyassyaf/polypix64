@@ -971,28 +971,43 @@
       <div class="row2">
         <label class="field"><span class="label">Video Profile</span>
           <select id="setVideoProfile">
-            <option value="wan22_ti2v_5b">Wan 2.2 TI2V 5B (Single-stage)</option>
-            <option value="wan22_i2v_14b_moe">Wan 2.2 I2V-14B MoE (GGUF + 4-step)</option>
+            <option value="wan22_i2v_14b_moe">Wan 2.2 I2V-14B MoE (Default)</option>
+            <option value="wan22_ti2v_5b">Wan 2.2 Single-Stage (Legacy 5B)</option>
+            <option value="custom">Custom ComfyUI Video Workflow JSON</option>
           </select>
         </label>
         <label class="field"><span class="label">Wan VAE</span><select id="setWanVae"></select></label>
       </div>
+      <div id="setCustomVidWfBox" hidden>
+        <div class="row-inline" style="justify-content:space-between">
+          <span class="label">Custom Video Workflow JSON (<code>{{image}}</code>, <code>{{prompt}}</code>, <code>{{seed}}</code>, <code>{{length}}</code>)</span>
+          <button class="btn ghost tiny" id="btnImportVideoWorkflow" type="button">Import .json</button>
+          <input type="file" id="vidWfFileInput" accept=".json,application/json" hidden />
+        </div>
+        <textarea id="setCustomVideoWorkflow" rows="4" spellcheck="false" placeholder='{"7":{"class_type":"LoadImage","inputs":{"image":"{{image}}"}}}'></textarea>
+        <label class="field"><span class="label">Video Save / Output Node ID (optional)</span><input id="setCustomVideoSaveNode" placeholder="auto-detect SaveImage" /></label>
+      </div>
       <div class="row2">
-        <label class="field"><span class="label">Wan UNet (High-Noise)</span><select id="setWanUnet"></select></label>
-        <label class="field"><span class="label">Wan UNet (Low-Noise, MoE)</span><select id="setWanUnetLow"></select></label>
+        <label class="field"><span class="label">Wan UNet (High-Noise / Primary)</span><select id="setWanUnet"></select></label>
+        <label class="field" id="setWanUnetLowField"><span class="label">Wan UNet (Low-Noise, MoE)</span><select id="setWanUnetLow"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Wan Text Encoder (CLIP)</span><select id="setWanClip"></select></label>
+        <label class="field"><span class="label">Sprite Video LoRA</span><select id="setVideoLora"></select></label>
       </div>
       <div class="row3">
         <label class="field"><span class="label">Video Steps</span><input type="number" id="setVidSteps" min="1" max="60" /></label>
         <label class="field"><span class="label">Video CFG</span><input type="number" id="setVidCfg" step="0.5" min="0.5" max="20" /></label>
         <label class="field"><span class="label">Wan Shift</span><input type="number" id="setWanShift" step="0.5" min="0.5" max="15" /></label>
       </div>
-      <div class="row2">
+      <div class="row3">
+        <label class="field"><span class="label">Video Sampler</span><select id="setVidSampler"></select></label>
+        <label class="field"><span class="label">Video Scheduler</span><select id="setVidScheduler"></select></label>
+        <label class="field"><span class="label">Video LoRA str</span><input type="number" id="setVideoLoraStr" step="0.05" min="-2" max="2" /></label>
+      </div>
+      <div class="row2" id="setVidAccelRow">
         <label class="field"><span class="label">Accel LoRA (High-Noise)</span><select id="setVidAccelHigh"></select></label>
         <label class="field"><span class="label">Accel LoRA (Low-Noise)</span><select id="setVidAccelLow"></select></label>
-      </div>
-      <div class="row2">
-        <label class="field"><span class="label">Sprite Video LoRA</span><select id="setVideoLora"></select></label>
-        <label class="field"><span class="label">Video LoRA str</span><input type="number" id="setVideoLoraStr" step="0.05" min="-2" max="2" /></label>
       </div>
       <div class="row3">
         <label class="field"><span class="label">Color space</span>

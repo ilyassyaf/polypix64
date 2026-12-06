@@ -1955,12 +1955,15 @@ function wireModals() {
     fillModelOpts('setLora', ['', ...(m.loras || [])], s.lora);
     fillModelOpts('setWanUnet', ['', ...allUnets], s.wan_unet);
     fillModelOpts('setWanUnetLow', ['', ...allUnets], s.wan_unet_low);
+    fillModelOpts('setWanClip', ['', ...(m.text_encoders || [])], s.wan_clip);
     fillModelOpts('setWanVae', ['', ...(m.vae || [])], s.wan_vae);
     fillModelOpts('setVidAccelHigh', ['', ...(m.loras || [])], s.video_accel_lora_high);
     fillModelOpts('setVidAccelLow', ['', ...(m.loras || [])], s.video_accel_lora_low);
     fillModelOpts('setVideoLora', ['', ...(m.loras || [])], s.video_lora);
     fillModelOpts('setSampler', m.samplers, s.sampler);
     fillModelOpts('setScheduler', m.schedulers, s.scheduler);
+    fillModelOpts('setVidSampler', m.samplers, s.video_sampler);
+    fillModelOpts('setVidScheduler', m.schedulers, s.video_scheduler);
   };
 
   const renderHotkeyList = () => {
@@ -2109,6 +2112,14 @@ function wireModals() {
     if ($('setCustomWfBox')) $('setCustomWfBox').hidden = wf !== 'custom';
   };
 
+  const syncVideoWorkflowVisibility = () => {
+    const vp = $('setVideoProfile')?.value || 'wan22_i2v_14b_moe';
+    const isMoe = vp === 'wan22_i2v_14b_moe';
+    if ($('setCustomVidWfBox')) $('setCustomVidWfBox').hidden = vp !== 'custom';
+    if ($('setWanUnetLowField')) $('setWanUnetLowField').hidden = !isMoe;
+    if ($('setVidAccelRow')) $('setVidAccelRow').hidden = !isMoe;
+  };
+
   if ($('setMode')) $('setMode').onchange = syncConnectionVisibility;
   if ($('setWorkflowProfile')) $('setWorkflowProfile').onchange = syncWorkflowVisibility;
   if ($('setCloudProvider')) {
@@ -2140,6 +2151,22 @@ function wireModals() {
         JSON.parse(txt);
         if ($('setCustomWorkflow')) $('setCustomWorkflow').value = txt;
         toast('Loaded workflow JSON');
+      } catch (err) {
+        toast('Invalid JSON: ' + err.message, true);
+      }
+      e.target.value = '';
+    };
+  }
+  if ($('btnImportVideoWorkflow') && $('vidWfFileInput')) {
+    $('btnImportVideoWorkflow').onclick = () => $('vidWfFileInput').click();
+    $('vidWfFileInput').onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const txt = await f.text();
+        JSON.parse(txt);
+        if ($('setCustomVideoWorkflow')) $('setCustomVideoWorkflow').value = txt;
+        toast('Loaded custom video workflow JSON');
       } catch (err) {
         toast('Invalid JSON: ' + err.message, true);
       }
@@ -2242,9 +2269,13 @@ function wireModals() {
     $('setNeg').value = s.negative_prompt || '';
     if ($('setPromptPrefix')) $('setPromptPrefix').value = s.prompt_prefix || '';
     if ($('setPromptSuffix')) $('setPromptSuffix').value = s.prompt_suffix || '';
-    if ($('setVideoProfile')) $('setVideoProfile').value = s.video_workflow_profile || 'wan22_ti2v_5b';
+    if ($('setVideoProfile')) $('setVideoProfile').value = s.video_workflow_profile || 'wan22_i2v_14b_moe';
+    if ($('setCustomVideoWorkflow')) $('setCustomVideoWorkflow').value = s.custom_video_workflow_json || '';
+    if ($('setCustomVideoSaveNode')) $('setCustomVideoSaveNode').value = s.custom_video_save_node || '';
+    syncVideoWorkflowVisibility();
     if ($('setWanUnet')) $('setWanUnet').value = s.wan_unet || '';
     if ($('setWanUnetLow')) $('setWanUnetLow').value = s.wan_unet_low || '';
+    if ($('setWanClip')) $('setWanClip').value = s.wan_clip || '';
     if ($('setWanVae')) $('setWanVae').value = s.wan_vae || '';
     if ($('setVidAccelHigh')) $('setVidAccelHigh').value = s.video_accel_lora_high || '';
     if ($('setVidAccelLow')) $('setVidAccelLow').value = s.video_accel_lora_low || '';
@@ -2263,6 +2294,7 @@ function wireModals() {
   };
   if ($('setVideoProfile')) {
     $('setVideoProfile').onchange = () => {
+      syncVideoWorkflowVisibility();
       if ($('setVideoProfile').value === 'wan22_i2v_14b_moe') {
         if ($('setVidSteps')?.value === '20') $('setVidSteps').value = '4';
         if ($('setVidCfg')?.value === '5') $('setVidCfg').value = '1';
@@ -2307,15 +2339,20 @@ function wireModals() {
       negative_prompt: $('setNeg').value,
       prompt_prefix: $('setPromptPrefix')?.value || '',
       prompt_suffix: $('setPromptSuffix')?.value || '',
-      video_workflow_profile: $('setVideoProfile')?.value || 'wan22_ti2v_5b',
+      video_workflow_profile: $('setVideoProfile')?.value || 'wan22_i2v_14b_moe',
+      custom_video_workflow_json: $('setCustomVideoWorkflow')?.value || '',
+      custom_video_save_node: $('setCustomVideoSaveNode')?.value.trim() || '',
       wan_unet: $('setWanUnet')?.value || undefined,
       wan_unet_low: $('setWanUnetLow')?.value ?? '',
+      wan_clip: $('setWanClip')?.value || undefined,
       wan_vae: $('setWanVae')?.value || undefined,
       video_accel_lora_high: $('setVidAccelHigh')?.value ?? '',
       video_accel_lora_low: $('setVidAccelLow')?.value ?? '',
       video_steps: parseInt($('setVidSteps').value, 10),
       video_cfg: parseFloat($('setVidCfg').value),
       wan_shift: parseFloat($('setWanShift').value),
+      video_sampler: $('setVidSampler')?.value || undefined,
+      video_scheduler: $('setVidScheduler')?.value || undefined,
       video_lora: $('setVideoLora')?.value || '',
       video_lora_strength: parseFloat($('setVideoLoraStr')?.value ?? '1.0'),
       color_space: $('setColorSpace').value,

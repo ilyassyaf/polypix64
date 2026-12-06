@@ -677,7 +677,7 @@ fn tool_schemas() -> Value {
             },
             "required": ["prompt"]
         })),
-        ("animate_with_video", "Animate a sprite or scene using Wan 2.2 TI2V-5B video model.", json!({
+        ("animate_with_video", "Animate a sprite or scene using Wan 2.2 I2V-14B MoE (or configured custom video workflow).", json!({
             "type": "object",
             "properties": {
                 "prompt": { "type": "string" },

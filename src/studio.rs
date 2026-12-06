@@ -1839,7 +1839,7 @@ impl StudioService {
                     negative_prompt: req.negative_prompt.clone(),
                 },
             );
-            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_save_node);
+            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
             let imgs = self.comfy.run_workflow_ws(wf, &save_id, 420).await?;
             pipeline::decode(&imgs[0])?
         };
@@ -2098,13 +2098,14 @@ impl StudioService {
         let data_dir = cfg.data_dir_path();
         let s = &cfg.pipeline;
 
-        let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe")
-            || !s.wan_unet_low.trim().is_empty();
+        let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe");
+        let is_custom_vid = s.video_workflow_profile.eq_ignore_ascii_case("custom");
+        let use_chroma_plate = is_moe || is_custom_vid;
         let frames = req.frames.clamp(2, 24);
         let fps = req.fps.clamp(4, 24);
         let size = req.size.clamp(8, 512);
         let colors = req.colors.clamp(2, 64);
-        let video_size = if is_moe {
+        let video_size = if use_chroma_plate {
             let base = if req.video_size == 480 { 512 } else { req.video_size };
             ((base.clamp(256, 768) / 16) * 16).max(256)
         } else {
@@ -2207,7 +2208,7 @@ impl StudioService {
                 start_hero = Some(im.clone());
                 im.clone()
             };
-            let plate = if is_moe {
+            let plate = if use_chroma_plate {
                 let key_rgb = pipeline::pick_contrasting_key_color(&use_im);
                 pipeline::prepare_wan_start_plate_with_bg(&use_im, video_size, eff_anchor, key_rgb, plate_fill)
             } else {
@@ -2218,7 +2219,7 @@ impl StudioService {
             && cfg.comfy.mode != ConnectionMode::Mock
             && cfg.comfy.mode != ConnectionMode::Cloud
         {
-            let hero_backdrop = if is_moe {
+            let hero_backdrop = if use_chroma_plate {
                 prompt::pick_prompt_chroma_backdrop(&req.prompt)
             } else {
                 "transparent"
@@ -2301,7 +2302,7 @@ impl StudioService {
                 h = pipeline::drop_islands(&h, 0.004);
                 h = pipeline::trim(&h, 0);
                 if h.width() > 2 && h.height() > 2 {
-                    let pl = if is_moe {
+                    let pl = if use_chroma_plate {
                         let key_rgb = pipeline::pick_contrasting_key_color(&h);
                         pipeline::prepare_wan_start_plate_with_bg(&h, video_size, eff_anchor, key_rgb, plate_fill)
                     } else {
@@ -2319,7 +2320,7 @@ impl StudioService {
             None
         };
 
-        if is_moe && !req.raw_prompt && req.custom_prompt.trim().is_empty() {
+        if use_chroma_plate && !req.raw_prompt && req.custom_prompt.trim().is_empty() {
             if let Some(ref hero) = start_hero {
                 let key_rgb = pipeline::pick_contrasting_key_color(hero);
                 let bg_desc = match key_rgb {
@@ -2358,7 +2359,7 @@ impl StudioService {
                 Some(eff_shift),
                 req.negative_prompt.as_deref(),
             );
-            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_save_node);
+            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
             let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
             let mut v = Vec::with_capacity(bytes.len());
             for b in bytes {
@@ -2451,7 +2452,7 @@ impl StudioService {
                 "palette_name": req.palette.as_deref().unwrap_or("auto"),
                 "palette_locked": palette_locked,
                 "width": sheet_img.width(), "height": sheet_img.height(),
-                "model": if is_moe { "wan2.2-i2v-14b-moe" } else { "wan2.2-ti2v-5b" },
+                "model": if is_custom_vid { "custom-video-workflow" } else if is_moe { "wan2.2-i2v-14b-moe" } else { "wan2.2-ti2v-5b" },
                 "frame_files": owned_names,
                 "raw_frame_files": raw_names,
                 "raw_frame_count": raw_frames.len(),
@@ -2797,7 +2798,7 @@ impl StudioService {
                     negative_prompt: req.negative_prompt.clone(),
                 },
             );
-            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_save_node);
+            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
             let bytes = self.comfy.run_workflow_ws(wf, &save_id, 420).await?;
             pipeline::decode(&bytes[0])?
         } else {

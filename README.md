@@ -2,12 +2,12 @@
 
 > **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 20-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI backend.
 
-[![Release v1.1.0](https://img.shields.io/badge/release-v1.1.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.2.0](https://img.shields.io/badge/release-v1.2.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v1.1.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.1 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
+**[Download `polypix64-v1.2.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.4 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
 
 ![PolyPix64 Studio — PolyPix 64 Dark Cartridge Theme](docs/screenshots/studio-dark.png)
 
@@ -51,15 +51,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU** via **ComfyUI + Z
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v1.1.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.2.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.1.0-windows-x86_64.exe serve
+.\polypix64-v1.2.0-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v1.1.0-windows-x86_64.exe serve --mock
+.\polypix64-v1.2.0-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source
@@ -164,6 +164,11 @@ Cargo.toml      Rust crate manifest
 - [x] **Flat Ground Blend vs. Raised Ledge Auto-Tiling**: `FlatBlend` pixel-cluster terrain transitions without dark wall bevels, plus pre-quantization seamless blending & fixed `offset_blend`.
 - [x] **Multi-Tile Biome Sheet Generator**: Single-workflow cohesive ground variants, 2-texture path auto-tile transitions, and scatter props with shared palette, batch progress/cancel (`POST /api/engine/cancel`), `polypix64 tileset --biome`, `make_biome_tileset` (20th MCP tool), `biome.json`, **Tiled `.tsx`**, and **Godot 4 `TileSet` `.tres`**.
 - [x] **Interactive Multi-Brush Paint Grid**: Paint live ground, auto-tiled paths, and scatter props directly in the Studio `Tiles` tab.
+
+### `v1.2.0` — Shipped (Wan 2.2 14B MoE Animation, Clip Frame Picker & Chroma Keying)
+- [x] **Wan 2.2 I2V-A14B MoE 4-Step Pipeline & Multi-View Choreography**: Dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step LoRAs + `Wan2-2-pixel-animate` LoRA with cyclic loop period locking (`21f`) and `style` / `view` (`side`, `top`, `iso`, `front`, `three_quarter`, `back`) choreography for character and destruction (`explode`, `shoot`, `fly`, `jump`, `walk`) animations.
+- [x] **Interactive Post-Generation Clip Frame Picker**: Persists raw Wan clip frames (`raw_00..png`) per animated asset and adds `POST /api/assets/{aid}/repack` + `#clipPickerModal` in Studio to re-pick frames, change frame count (`4/6/8/12`), FPS, and loop/impact timing in ~200–300 ms without GPU re-generation.
+- [x] **Chroma Greenscreen Auto-Backdrop & Hue-Band Keying**: Defaults Create to `chroma_auto` (`#00FF00` / `#FF00FF` contrasting backdrop), adds hue-band green/magenta shadow removal in `chroma_key`, spill suppression in `defringe_matte`, and a dark near-monochrome rubble guard in `strip_floor_line`.
 
 ---
 

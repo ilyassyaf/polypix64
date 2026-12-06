@@ -2,12 +2,12 @@
 
 > **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 20-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI / Cloud BYOK backends.
 
-[![Release v1.2.2](https://img.shields.io/badge/release-v1.2.2-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.2.3](https://img.shields.io/badge/release-v1.2.3-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v1.2.2-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.4 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
+**[Download `polypix64-v1.2.3-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.4 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
 
 ![PolyPix64 Studio — PolyPix 64 Dark Cartridge Theme](docs/screenshots/studio-dark.png)
 
@@ -42,7 +42,7 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 ## Features
 
 ### AI Generation & Wan 2.2 Video Animation
-- **Prompted Sprite Generation**: 12 sprite styles, 10 retro eras, shading/lighting/facing/view controls (`side`, `top`, `iso`, `front`, `three_quarter`, `back`), arbitrary `W×H` resolutions up to `1024×1024`, **Original (AI)** passthrough mode, 1–4 batch variants, editable prompt templates/presets, and `raw prompt` bypass.
+- **Prompted Sprite Generation**: 12 sprite styles, 10 retro eras, shading/lighting/view controls (`side`, `front`, `three_quarter`, `top`, `back`, `iso`) + 8-direction compass **Facing** (`N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW`), arbitrary `W×H` resolutions up to `1024×1024`, **Original (AI)** passthrough mode, 1–4 batch variants, editable prompt templates/presets, and `raw prompt` bypass.
 - **Wan 2.2 I2V-A14B MoE 4-Step Video Animation**: Default dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step distilled LoRAs + `Wan2-2-pixel-animate` LoRA with cyclic loop period locking (`21f`) and multi-view action/destruction choreography (`walk`, `slash`, `jump`, `fly`, `shoot`, `explode`), plus full custom video model & custom ComfyUI Video Workflow JSON support in **Settings → Models & Defaults**.
 - **Character Turnarounds & Masked Edit**: Reference-locked 4-direction and 8-direction RPG character turnarounds, plus in-place masked img2img editing (`blend new colours` option) from brush masks or selections.
 
@@ -76,15 +76,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v1.2.2-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.2.3-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.2.2-windows-x86_64.exe serve
+.\polypix64-v1.2.3-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v1.2.2-windows-x86_64.exe serve --mock
+.\polypix64-v1.2.3-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source

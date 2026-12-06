@@ -1640,6 +1640,7 @@ function remixAsset(it) {
     if (it.title) $('genPrompt').value = it.title;
     if (it.style) document.querySelectorAll('#styleChips .chip').forEach((c) => c.classList.toggle('active', c.dataset.style === it.style));
     if (it.view) $('genView').value = it.view;
+    if (it.facing && $('genFacing')) $('genFacing').value = it.facing;
     if (it.era) $('genEra').value = it.era;
     if (it.original_resolution) $('genSize').value = 'original';
     else if (it.size) $('genSize').value = String(it.size);

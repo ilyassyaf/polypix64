@@ -899,10 +899,11 @@ impl StudioService {
             "transparent" | "chroma_auto" | "chroma_green" | "chroma_magenta"
         ) && req.style != "scene"
             && req.style != "tile";
+        let is_chroma_bd = req.backdrop.starts_with("chroma_");
         let key_sprite = |src_img: &RgbaImage| -> RgbaImage {
             let bg = pipeline::dominant_border_color(src_img);
             let bg_sat = bg[0].max(bg[1]).max(bg[2]).saturating_sub(bg[0].min(bg[1]).min(bg[2]));
-            if bg_sat >= 100 {
+            if bg_sat >= 100 || (is_chroma_bd && bg_sat >= 40) {
                 let g = pipeline::chroma_key(src_img, Some(bg), use_tol.max(64), use_erode, "global");
                 pipeline::defringe_matte(&g, bg, 0.95)
             } else {
@@ -939,10 +940,28 @@ impl StudioService {
                     work = key_sprite(&work);
                     work = pipeline::trim(&work, 0);
                 }
+                let (tw, th) = if req.style != "scene" && req.style != "tile" {
+                    let pad = if omode != "none" && omode != "inline" && w >= 16 && h >= 16 {
+                        2u32
+                    } else {
+                        0u32
+                    };
+                    let max_w = w.saturating_sub(pad).max(1);
+                    let max_h = h.saturating_sub(pad).max(1);
+                    let ww = work.width().max(1) as f32;
+                    let wh = work.height().max(1) as f32;
+                    let scale = (max_w as f32 / ww).min(max_h as f32 / wh);
+                    (
+                        ((ww * scale).round() as u32).clamp(1, max_w),
+                        ((wh * scale).round() as u32).clamp(1, max_h),
+                    )
+                } else {
+                    (w, h)
+                };
                 let (mut art, meta) = pipeline::to_pixel_art(
                     &work,
-                    Some(w),
-                    if h != w { Some(h) } else { None },
+                    Some(tw),
+                    Some(th),
                     colors,
                     fixed_pal.as_deref(),
                     req.dither,

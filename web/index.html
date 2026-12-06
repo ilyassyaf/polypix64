@@ -91,8 +91,17 @@
         <label class="field"><span class="label">Era / Style</span>
           <select id="genEra"></select>
         </label>
+        <label class="field">
+          <span class="label">Palette</span>
+          <select id="genPalette"></select>
+        </label>
+      </div>
+      <div class="row2">
         <label class="field"><span class="label">View</span>
           <select id="genView"></select>
+        </label>
+        <label class="field"><span class="label">Facing</span>
+          <select id="genFacing"></select>
         </label>
       </div>
       <div class="row3">
@@ -122,16 +131,10 @@
         <label class="field"><span class="label">Custom W</span><input type="number" id="genCustomW" min="8" max="1024" value="256" /></label>
         <label class="field"><span class="label">Custom H</span><input type="number" id="genCustomH" min="8" max="1024" value="256" /></label>
       </div>
-      <div class="row2">
-        <label class="field">
-          <span class="label">Colours <b id="colorsVal">24</b></span>
-          <input type="range" id="genColors" min="2" max="64" value="24" />
-        </label>
-        <label class="field">
-          <span class="label">Palette</span>
-          <select id="genPalette"></select>
-        </label>
-      </div>
+      <label class="field">
+        <span class="label">Colours <b id="colorsVal">24</b></span>
+        <input type="range" id="genColors" min="2" max="64" value="24" />
+      </label>
       <div class="row2">
         <label class="field"><span class="label">Outline</span>
           <select id="genOutlineMode">
@@ -171,18 +174,15 @@
           <label class="field"><span class="label">Shading</span><select id="genShading"></select></label>
           <label class="field"><span class="label">Lighting</span><select id="genLighting"></select></label>
         </div>
-        <div class="row2">
-          <label class="field"><span class="label">Facing</span><select id="genFacing"></select></label>
-          <label class="field"><span class="label">Backdrop</span>
-            <select id="genBackdrop">
-              <option value="chroma_auto" selected>Chroma Auto (Greenscreen)</option>
-              <option value="chroma_green">Chroma Green (#00FF00)</option>
-              <option value="chroma_magenta">Chroma Magenta (#FF00FF)</option>
-              <option value="transparent">White (#FFFFFF)</option>
-              <option value="scene">Scene</option>
-            </select>
-          </label>
-        </div>
+        <label class="field"><span class="label">Backdrop</span>
+          <select id="genBackdrop">
+            <option value="chroma_auto" selected>Chroma Auto (Greenscreen)</option>
+            <option value="chroma_green">Chroma Green (#00FF00)</option>
+            <option value="chroma_magenta">Chroma Magenta (#FF00FF)</option>
+            <option value="transparent">White (#FFFFFF)</option>
+            <option value="scene">Scene</option>
+          </select>
+        </label>
         <div class="row2">
           <label class="field"><span class="label">Symmetry</span>
             <select id="genSymmetry"><option value="none">None</option><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option><option value="both">Both</option></select>

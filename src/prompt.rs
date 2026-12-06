@@ -9,11 +9,11 @@ pub struct StyleSpec {
 }
 
 pub const STYLES: &[StyleSpec] = &[
-    StyleSpec { id: "character", name: "Character sprite", blurb: "Full-body game character, transparent", subject: "video game character sprite", extra: "full body, readable silhouette, chunky pixels" },
-    StyleSpec { id: "creature", name: "Creature", blurb: "Monster / animal sprite for RPGs", subject: "video game creature sprite", extra: "full body, expressive pose, chunky pixels" },
+    StyleSpec { id: "character", name: "Character sprite", blurb: "Full-body game character, transparent", subject: "video game character sprite", extra: "full head-to-toe body completely inside frame with margin above head and below feet, consistent standing scale, readable silhouette, chunky pixels" },
+    StyleSpec { id: "creature", name: "Creature", blurb: "Monster / animal sprite for RPGs", subject: "video game creature sprite", extra: "full body completely inside frame with margin on all sides, consistent scale, expressive pose, chunky pixels" },
     StyleSpec { id: "item", name: "Item / icon", blurb: "Inventory icon, single object, centred", subject: "video game inventory item icon", extra: "single object, centred, no background elements" },
-    StyleSpec { id: "portrait", name: "Portrait", blurb: "Character bust for dialogue boxes", subject: "pixel art character portrait bust", extra: "head and shoulders, facing the viewer, expressive face" },
-    StyleSpec { id: "prop", name: "Prop / object", blurb: "Chest, barrel, statue, furniture", subject: "video game prop sprite", extra: "single object, centred, three-quarter view" },
+    StyleSpec { id: "portrait", name: "Portrait", blurb: "Character bust for dialogue boxes", subject: "pixel art character portrait bust", extra: "head and shoulders, crisp readable details" },
+    StyleSpec { id: "prop", name: "Prop / object", blurb: "Chest, barrel, statue, furniture", subject: "video game prop sprite", extra: "single object, centred, clean silhouette" },
     StyleSpec { id: "weapon", name: "Weapon / gear", blurb: "Sword, staff, bow, shield, armour", subject: "video game weapon equipment sprite", extra: "single weapon, diagonal or upright presentation, crisp metallic highlights" },
     StyleSpec { id: "effect", name: "VFX / spell", blurb: "Explosion, slash arc, aura, projectile", subject: "pixel art game visual effect sprite", extra: "dynamic energy shape, bright core, crisp pixel clusters" },
     StyleSpec { id: "building", name: "Building", blurb: "House, tower, shop, dungeon gate", subject: "pixel art game building sprite", extra: "clean architectural silhouette, distinct roof and doorway" },
@@ -34,10 +34,33 @@ pub const VIEWS: &[(&str, &str)] = &[
 
 pub const FACINGS: &[(&str, &str, &str)] = &[
     ("auto", "Auto", ""),
-    ("right", "Facing right", "facing right"),
-    ("left", "Facing left", "facing left"),
-    ("front", "Facing viewer", "facing forward"),
+    ("north", "North (N / Back)", "facing north away from the camera, seen strictly from behind, back of head and shoulders visible, turned 180 degrees away, no face or eyes visible"),
+    ("northeast", "North-East (NE)", "facing right and away toward the top-right corner, three-quarter rear view turned right and away from the camera showing the back and right side, face not visible, facing northeast"),
+    ("east", "East (E / Right)", "facing right directly toward the right side of the frame, head and torso oriented strictly right, facing east"),
+    ("southeast", "South-East (SE)", "facing right and forward toward the bottom-right corner, head and torso turned to the right, looking toward the right, three-quarter front view facing southeast"),
+    ("south", "South (S / Front)", "facing straight forward toward the viewer, symmetrical front-facing head and torso looking directly ahead, facing south"),
+    ("southwest", "South-West (SW)", "facing left and forward toward the bottom-left corner, head and torso turned to the left, looking toward the left side of the frame, three-quarter front view facing southwest"),
+    ("west", "West (W / Left)", "facing left directly toward the left side of the frame, head and torso oriented strictly left, facing west"),
+    ("northwest", "North-West (NW)", "facing left and away toward the top-left corner, three-quarter rear view turned left and away from the camera showing the back and left side, face not visible, facing northwest"),
 ];
+
+pub fn normalize_facing(facing: &str) -> &str {
+    match facing.trim().to_ascii_lowercase().as_str() {
+        "north" | "n" | "back" => "north",
+        "northeast" | "ne" => "northeast",
+        "east" | "e" | "right" => "east",
+        "southeast" | "se" => "southeast",
+        "south" | "s" | "front" => "south",
+        "southwest" | "sw" => "southwest",
+        "west" | "w" | "left" => "west",
+        "northwest" | "nw" => "northwest",
+        _ => "auto",
+    }
+}
+
+fn is_rear_facing(nf: &str) -> bool {
+    matches!(nf, "north" | "northeast" | "northwest")
+}
 
 pub const ERAS: &[(&str, &str, &str)] = &[
     ("16bit", "16-bit SNES/GBA", "16-bit SNES pixel art style, rich colour ramps"),
@@ -93,9 +116,29 @@ pub const NEGATIVE_PRESETS: &[(&str, &str, &str)] = &[
 
 pub const TRANSPARENT_BACKDROP: &str = "isolated on a plain flat solid white background, the background is empty white #FFFFFF edge to edge, no scenery, no frame, no border, no ground, no shadow";
 
-pub const CHROMA_GREEN_BACKDROP: &str = "isolated on a flat shadowless studio chroma greenscreen #00FF00 background, completely shadowless, the entire background is flat solid green #00FF00 edge to edge including empty space between legs and arms, even neutral studio lighting with no green reflection on character, no scenery, no frame, no border, no floor, no ground line, no drop shadow";
-
-pub const CHROMA_MAGENTA_BACKDROP: &str = "isolated on a flat shadowless studio chroma magenta screen #FF00FF background, completely shadowless, the entire background is flat solid magenta #FF00FF edge to edge including empty space between legs and arms, even neutral studio lighting with no pink reflection on character, no scenery, no frame, no border, no floor, no ground line, no drop shadow";
+pub fn chroma_backdrop_clause(backdrop: &str, style: &str) -> String {
+    let is_char = matches!(style, "character" | "creature");
+    let is_ui = style == "ui";
+    let (color_name, hex, spill_word) = if backdrop == "chroma_magenta" {
+        ("magenta screen", "#FF00FF", "pink")
+    } else {
+        ("greenscreen", "#00FF00", "green")
+    };
+    let gap_note = if is_char {
+        " including empty space between legs and arms"
+    } else {
+        ""
+    };
+    let target_word = if is_char { "character" } else { "subject" };
+    let frame_note = if is_ui {
+        "no scenery, no floor, no ground line, no drop shadow"
+    } else {
+        "no scenery, no frame, no border, no floor, no ground line, no drop shadow"
+    };
+    format!(
+        "isolated on a flat shadowless studio chroma {color_name} {hex} background, completely shadowless, the entire background is flat solid {hex} edge to edge{gap_note}, even neutral studio lighting with no {spill_word} reflection on {target_word}, {frame_note}"
+    )
+}
 
 pub fn pick_prompt_chroma_backdrop(subject: &str) -> &'static str {
     let low = subject.to_ascii_lowercase();
@@ -135,15 +178,73 @@ fn view_clause(view: &str, facing: &str, style: &str) -> String {
     if style == "scene" || style == "tile" {
         return v.to_string();
     }
-    let v_or_side = if v.is_empty() { "side view" } else { v };
-    let mut f = lookup_triple(FACINGS, facing);
-    if f.is_empty() && view == "side" {
-        f = "facing right";
+    let nf = normalize_facing(facing);
+    let f = lookup_triple(FACINGS, nf);
+    if matches!(style, "item" | "weapon" | "effect" | "ui") {
+        let base = match view {
+            "front" => "straight-on orthographic front view, centered presentation",
+            "top" => "top-down overhead view",
+            "iso" => "true 2:1 isometric projection view",
+            "three_quarter" => "three-quarter 45-degree angled view",
+            "back" => "rear back view",
+            _ => "straight-on side view",
+        };
+        return if nf == "auto" || f.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base}, {f}")
+        };
     }
-    if f.is_empty() {
-        v_or_side.to_string()
-    } else {
-        format!("{v_or_side}, {f}")
+    match view {
+        "back" => match nf {
+            "northeast" | "northwest" => format!("strict rear back view from behind, {f}"),
+            "auto" | "north" => "strict rear back view from behind, seen completely from behind showing the back of the head, shoulders, cape and back, turned 180 degrees away from the camera, face and eyes completely hidden".to_string(),
+            _ => format!("rear back view from behind, {f}"),
+        },
+        "front" => match nf {
+            "auto" | "south" => "strict straight-on front view, symmetrical forward-facing pose looking directly at the camera".to_string(),
+            _ if is_rear_facing(nf) => format!("straight-on view, {f}"),
+            _ => format!("strict straight-on front view, {f}"),
+        },
+        "top" => {
+            let dir = match nf {
+                "north" => "oriented upward (north) showing back of head and shoulders",
+                "northeast" => "oriented diagonally top-right (northeast)",
+                "east" => "oriented right (east)",
+                "southeast" => "oriented diagonally bottom-right (southeast)",
+                "south" => "oriented downward (south)",
+                "southwest" => "oriented diagonally bottom-left (southwest)",
+                "west" => "oriented left (west)",
+                "northwest" => "oriented diagonally top-left (northwest)",
+                _ => "overhead perspective",
+            };
+            format!("high-angle 75-degree overhead top-down 2D RPG view, camera high above looking straight down at the crown of the head and top of the shoulders, foreshortened body seen from above, {dir}")
+        }
+        "iso" => {
+            let dir = if f.is_empty() {
+                "facing southeast diagonally toward the bottom-right, three-quarter front view turned toward bottom-right"
+            } else {
+                f
+            };
+            format!("true 2:1 isometric projection game sprite, elevated 30-degree orthographic camera from above at an isometric diamond angle, {dir}")
+        }
+        "three_quarter" => {
+            let dir = if f.is_empty() {
+                "facing southeast diagonally toward the bottom-right"
+            } else {
+                f
+            };
+            format!("three-quarter 45-degree angled view, {dir}")
+        }
+        _ => {
+            // "side" or fallback
+            let dir = if f.is_empty() {
+                "facing east directly to the right, oriented right"
+            } else {
+                f
+            };
+            format!("strict 90-degree side profile view, full lateral silhouette, {dir}")
+        }
     }
 }
 
@@ -182,22 +283,34 @@ pub fn build_sprite_prompt(
     } else {
         backdrop
     };
-    let bd = match resolved_backdrop {
-        "scene" => "detailed pixel art background",
-        "chroma_green" => CHROMA_GREEN_BACKDROP,
-        "chroma_magenta" => CHROMA_MAGENTA_BACKDROP,
-        _ => TRANSPARENT_BACKDROP,
+    let bd = if style == "scene" {
+        "detailed full-bleed pixel art background filling the entire frame edge to edge, no border, no frame".to_string()
+    } else if style == "tile" {
+        "seamless full-bleed repeating texture filling the entire frame edge to edge, no isolated object, no border, no frame, no grid lines".to_string()
+    } else {
+        match resolved_backdrop {
+            "scene" => "detailed pixel art background".to_string(),
+            "chroma_green" | "chroma_magenta" => chroma_backdrop_clause(resolved_backdrop, style),
+            _ => TRANSPARENT_BACKDROP.to_string(),
+        }
+    };
+    let nf = normalize_facing(facing);
+    let rear_reinforce = if style != "scene" && style != "tile" && (view == "back" || is_rear_facing(nf)) {
+        "strictly from behind, back turned toward the viewer, no face visible"
+    } else {
+        ""
     };
     let mut parts: Vec<String> = vec![
         "Pixel art style.".into(),
         format!("{}, {}", subject.trim().trim_end_matches('.'), st.subject),
-        era_clause(era).into(),
         view_clause(view, facing, style),
+        era_clause(era).into(),
         st.extra.into(),
         sh.into(),
         lt.into(),
         pixel_rules(colors),
         format!("designed for a {size}x{h} sprite, bold shapes that read at small size"),
+        rear_reinforce.into(),
         bd.into(),
         "no text, no watermark, no signature".into(),
     ];
@@ -319,9 +432,14 @@ fn format_beats(beats: &[&str], target_frames: u32) -> String {
 }
 
 pub fn build_keyframe_sequence(motion: &str, frames: u32, facing: &str, impact: bool) -> String {
-    let dir_lbl = match facing.trim().to_ascii_lowercase().as_str() {
-        "left" => "facing left",
-        "front" => "facing forward",
+    let dir_lbl = match normalize_facing(facing) {
+        "west" => "facing left",
+        "south" => "facing forward",
+        "north" => "facing away (back view)",
+        "northeast" => "facing northeast",
+        "southeast" => "facing southeast",
+        "southwest" => "facing southwest",
+        "northwest" => "facing northwest",
         _ => "facing right",
     };
     if !impact {
@@ -1041,5 +1159,67 @@ mod tests {
 
         let no_imp = compute_beat_durations("slash", 6, 10, false);
         assert!(no_imp.iter().all(|&d| d == 100));
+    }
+
+    #[test]
+    fn views_and_compass_facings_emit_unambiguous_clauses() {
+        let back = build_sprite_prompt("a knight", "character", "back", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "auto", None, "");
+        assert!(back.contains("strict rear back view from behind"));
+        assert!(back.contains("no face visible"));
+        assert!(!back.contains("facing the viewer"));
+
+        let top = build_sprite_prompt("a knight", "character", "top", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "north", None, "");
+        assert!(top.contains("overhead top-down"));
+        assert!(top.contains("oriented upward (north)"));
+
+        let iso = build_sprite_prompt("a knight", "character", "iso", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "northwest", None, "");
+        assert!(iso.contains("2:1 isometric projection"));
+        assert!(iso.contains("facing northwest"));
+        assert!(iso.contains("no face visible"));
+
+        let sw = build_sprite_prompt("a knight", "character", "three_quarter", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "southwest", None, "");
+        assert!(sw.contains("facing left"));
+        assert!(sw.contains("facing southwest"));
+
+        for (alias, expected) in [
+            ("right", "east"),
+            ("e", "east"),
+            ("left", "west"),
+            ("w", "west"),
+            ("front", "south"),
+            ("s", "south"),
+            ("back", "north"),
+            ("n", "north"),
+            ("ne", "northeast"),
+            ("se", "southeast"),
+            ("sw", "southwest"),
+            ("nw", "northwest"),
+        ] {
+            assert_eq!(normalize_facing(alias), expected);
+        }
+    }
+
+    #[test]
+    fn scene_and_tile_ignore_chroma_backdrop() {
+        let sc = build_sprite_prompt("a sunset castle", "scene", "front", 24, 128, "", "chroma_auto", "16bit", "auto", "auto", "auto", None, "");
+        assert!(sc.contains("full-bleed pixel art background"));
+        assert!(!sc.contains("#00FF00"));
+        assert!(!sc.contains("#FF00FF"));
+        assert!(!sc.contains("#FFFFFF"));
+
+        let tl = build_sprite_prompt("cobblestone floor", "tile", "top", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "auto", None, "");
+        assert!(tl.contains("seamless full-bleed repeating texture"));
+        assert!(!tl.contains("#00FF00"));
+        assert!(!tl.contains("#FF00FF"));
+        assert!(!tl.contains("#FFFFFF"));
+
+        let fx = build_sprite_prompt("fire burst", "effect", "front", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "auto", None, "");
+        assert!(!fx.contains("legs and arms"));
+        assert!(!fx.contains("on character"));
+
+        let ui = build_sprite_prompt("dialogue box", "ui", "front", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "auto", None, "");
+        assert!(!ui.contains("legs and arms"));
+        assert!(!ui.contains("no frame, no border"));
+        assert!(!ui.contains("pose looking"));
     }
 }

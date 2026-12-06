@@ -334,9 +334,12 @@ pub fn remove_enclosed_pure_bg(img: &RgbaImage, key: Rgb, tol: i32) -> RgbaImage
 }
 
 fn detect_chroma_kind(key: Rgb) -> Option<&'static str> {
-    if key[1] >= 150 && (key[1] as i32 - key[0].max(key[2]) as i32) >= 90 {
+    let (r, g, b) = (key[0] as i32, key[1] as i32, key[2] as i32);
+    let max_rb = r.max(b);
+    let min_rb = r.min(b);
+    if g >= 110 && (g - max_rb) >= 45 && g * 100 >= max_rb * 145 {
         Some("green")
-    } else if key[0] >= 150 && key[2] >= 150 && (key[0].min(key[2]) as i32 - key[1] as i32) >= 90 {
+    } else if min_rb >= 110 && (min_rb - g) >= 45 && min_rb * 100 >= g * 145 && (r - b).abs() <= 55 {
         Some("magenta")
     } else {
         None
@@ -712,16 +715,45 @@ pub fn detect_grid(img: &RgbaImage, target_cells: Option<u32>) -> GridInfo {
 pub fn snap_to_grid(img: &RgbaImage, grid: &GridInfo, method: &str) -> RgbaImage {
     let cols = grid.cols.max(1);
     let rows = grid.rows.max(1);
+    let (w, h) = img.dimensions();
+    let full_extent = grid.ox == 0 && grid.oy == 0 && w > 0 && h > 0;
+    let x_bounds = |rx: u32| -> (u32, u32) {
+        if full_extent {
+            let x0 = ((rx as u64 * w as u64) / cols as u64) as u32;
+            let x1 = (((rx as u64 + 1) * w as u64) / cols as u64) as u32;
+            (x0.min(w), x1.max(x0 + 1).min(w))
+        } else {
+            let x0 = (grid.ox + rx * grid.cell_w).min(w);
+            (x0, (x0 + grid.cell_w).min(w))
+        }
+    };
+    let y_bounds = |ry: u32| -> (u32, u32) {
+        if full_extent {
+            let y0 = ((ry as u64 * h as u64) / rows as u64) as u32;
+            let y1 = (((ry as u64 + 1) * h as u64) / rows as u64) as u32;
+            (y0.min(h), y1.max(y0 + 1).min(h))
+        } else {
+            let y0 = (grid.oy + ry * grid.cell_h).min(h);
+            (y0, (y0 + grid.cell_h).min(h))
+        }
+    };
     match method {
         "nearest" => imageops::resize(img, cols, rows, FilterType::Nearest),
         "box" => imageops::resize(img, cols, rows, FilterType::Triangle),
         "center" => {
             let mut out = RgbaImage::new(cols, rows);
-            let (w, h) = img.dimensions();
             for ry in 0..rows {
                 for rx in 0..cols {
-                    let sx = (grid.ox + rx * grid.cell_w + grid.cell_w / 2).min(w.saturating_sub(1));
-                    let sy = (grid.oy + ry * grid.cell_h + grid.cell_h / 2).min(h.saturating_sub(1));
+                    let sx = if full_extent {
+                        (((rx as u64 * 2 + 1) * w as u64) / (cols as u64 * 2)).min(w.saturating_sub(1) as u64) as u32
+                    } else {
+                        (grid.ox + rx * grid.cell_w + grid.cell_w / 2).min(w.saturating_sub(1))
+                    };
+                    let sy = if full_extent {
+                        (((ry as u64 * 2 + 1) * h as u64) / (rows as u64 * 2)).min(h.saturating_sub(1) as u64) as u32
+                    } else {
+                        (grid.oy + ry * grid.cell_h + grid.cell_h / 2).min(h.saturating_sub(1))
+                    };
                     let p = *img.get_pixel(sx, sy);
                     let a = if p[3] > 127 { 255 } else { 0 };
                     out.put_pixel(rx, ry, if a == 0 { Rgba([0, 0, 0, 0]) } else { Rgba([p[0], p[1], p[2], 255]) });
@@ -731,13 +763,10 @@ pub fn snap_to_grid(img: &RgbaImage, grid: &GridInfo, method: &str) -> RgbaImage
         }
         "dominant" => {
             let mut out = RgbaImage::new(cols, rows);
-            let (w, h) = img.dimensions();
             for ry in 0..rows {
+                let (y0, y1) = y_bounds(ry);
                 for rx in 0..cols {
-                    let x0 = (grid.ox + rx * grid.cell_w).min(w);
-                    let y0 = (grid.oy + ry * grid.cell_h).min(h);
-                    let x1 = (x0 + grid.cell_w).min(w);
-                    let y1 = (y0 + grid.cell_h).min(h);
+                    let (x0, x1) = x_bounds(rx);
                     let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
                     let mut opaque = 0usize;
                     let mut total = 0usize;
@@ -762,13 +791,10 @@ pub fn snap_to_grid(img: &RgbaImage, grid: &GridInfo, method: &str) -> RgbaImage
         }
         _ => {
             let mut out = RgbaImage::new(cols, rows);
-            let (w, h) = img.dimensions();
             for ry in 0..rows {
+                let (y0, y1) = y_bounds(ry);
                 for rx in 0..cols {
-                    let x0 = (grid.ox + rx * grid.cell_w).min(w);
-                    let y0 = (grid.oy + ry * grid.cell_h).min(h);
-                    let x1 = (x0 + grid.cell_w).min(w);
-                    let y1 = (y0 + grid.cell_h).min(h);
+                    let (x0, x1) = x_bounds(rx);
                     let (mut sr, mut sg, mut sb, mut opaque, mut total) = (0u64, 0u64, 0u64, 0u64, 0u64);
                     for y in y0..y1 {
                         for x in x0..x1 {
@@ -2561,7 +2587,16 @@ pub fn to_pixel_art(
 ) -> (RgbaImage, PixelMeta) {
     let grid = detect_grid(img, target_w);
     let mut snapped = if let (Some(tw), Some(th)) = (target_w, target_h) {
-        imageops::resize(img, tw, th, if snap_mode == "nearest" { FilterType::Nearest } else { FilterType::Triangle })
+        let g = GridInfo {
+            cell_w: (img.width() / tw.max(1)).max(1),
+            cell_h: (img.height() / th.max(1)).max(1),
+            ox: 0,
+            oy: 0,
+            cols: tw.max(1),
+            rows: th.max(1),
+            reliable: true,
+        };
+        snap_to_grid(img, &g, snap_mode)
     } else if let Some(tw) = target_w {
         let th = ((img.height() as f32 * (tw as f32 / img.width().max(1) as f32)).round() as u32).max(1);
         let g = GridInfo {
@@ -2569,7 +2604,7 @@ pub fn to_pixel_art(
             cell_h: (img.height() / th.max(1)).max(1),
             ox: 0,
             oy: 0,
-            cols: tw,
+            cols: tw.max(1),
             rows: th,
             reliable: true,
         };
@@ -2589,6 +2624,16 @@ pub fn to_pixel_art(
     }
     let omode = outline_mode.unwrap_or(if outline { "dark" } else { "none" });
     if omode != "none" {
+        if omode != "inline" {
+            let (qw, qh) = q.dimensions();
+            let touches_border = (0..qw).any(|x| q.get_pixel(x, 0)[3] > 0 || q.get_pixel(x, qh.saturating_sub(1))[3] > 0)
+                || (0..qh).any(|y| q.get_pixel(0, y)[3] > 0 || q.get_pixel(qw.saturating_sub(1), y)[3] > 0);
+            if touches_border && qw > 0 && qh > 0 {
+                let mut padded = RgbaImage::new(qw + 2, qh + 2);
+                imageops::overlay(&mut padded, &q, 1, 1);
+                q = padded;
+            }
+        }
         q = add_outline(&q, outline_color, omode, outline_corners);
     }
     if symmetry != "none" {
@@ -3155,5 +3200,32 @@ mod tests {
         let cleaned = strip_floor_line(&img);
         assert_eq!(cleaned.get_pixel(10, 14)[3], 255, "colorful rubble must stay");
         assert_eq!(cleaned.get_pixel(10, 18)[3], 0, "dark floor bar must be stripped");
+    }
+
+    #[test]
+    fn snap_to_grid_preserves_bottom_and_right_edges() {
+        let mut img = RgbaImage::new(700, 685);
+        for y in 670..685 {
+            for x in 100..600 {
+                img.put_pixel(x, y, Rgba([200, 40, 40, 255]));
+            }
+        }
+        for y in 100..600 {
+            for x in 685..700 {
+                img.put_pixel(x, y, Rgba([40, 80, 220, 255]));
+            }
+        }
+        let g = GridInfo {
+            cell_w: 700 / 64,
+            cell_h: 685 / 62,
+            ox: 0,
+            oy: 0,
+            cols: 64,
+            rows: 62,
+            reliable: true,
+        };
+        let snapped = snap_to_grid(&img, &g, "auto");
+        assert_eq!(snapped.get_pixel(30, 61)[3], 255, "bottom boot row must be preserved");
+        assert_eq!(snapped.get_pixel(63, 30)[3], 255, "right edge col must be preserved");
     }
 }

@@ -200,6 +200,167 @@ pub fn remove_enclosed_bg(
     out
 }
 
+pub fn remove_enclosed_pure_bg(img: &RgbaImage, key: Rgb, tol: i32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 4 || h < 4 {
+        return img.clone();
+    }
+    let total = (w as usize) * (h as usize);
+    let max_area = (total / 4).max(12);
+    let tol_sq = tol.max(1) * tol.max(1);
+    let fringe_skip_sq = (tol.max(1) * 2) * (tol.max(1) * 2);
+    let halo_clear_sq = (tol.max(1) * 4) * (tol.max(1) * 4);
+    let mut is_cand = vec![false; total];
+    let mut total_opaque = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let p = img.get_pixel(x, y);
+            if p[3] > 127 {
+                total_opaque += 1;
+            }
+            if p[3] > 0 && rgb_dist_sq([p[0], p[1], p[2]], key) <= tol_sq {
+                is_cand[(y as usize) * (w as usize) + (x as usize)] = true;
+            }
+        }
+    }
+
+    let mut visited = vec![false; total];
+    let mut out = img.clone();
+    let mut q = VecDeque::new();
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let idx = y * (w as usize) + x;
+            if visited[idx] || !is_cand[idx] {
+                continue;
+            }
+            visited[idx] = true;
+            q.push_back((x, y));
+            let mut comp = Vec::new();
+            let mut touches_edge = false;
+            while let Some((cx, cy)) = q.pop_front() {
+                comp.push((cx, cy));
+                if cx == 0 || cy == 0 || cx + 1 == w as usize || cy + 1 == h as usize {
+                    touches_edge = true;
+                }
+                for (nx, ny) in [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ] {
+                    if nx < w as usize && ny < h as usize {
+                        let nidx = ny * (w as usize) + nx;
+                        if !visited[nidx] && is_cand[nidx] {
+                            visited[nidx] = true;
+                            q.push_back((nx, ny));
+                        }
+                    }
+                }
+            }
+            if touches_edge || comp.len() < 12 || comp.len() > max_area {
+                continue;
+            }
+            let mut in_comp = vec![false; total];
+            for &(px, py) in &comp {
+                in_comp[py * (w as usize) + px] = true;
+            }
+            let mut dark_neighbors = 0usize;
+            let mut total_neighbors = 0usize;
+            let mut seen_ring = vec![false; total];
+            for &(cx, cy) in &comp {
+                let is_boundary = [
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
+                ]
+                .into_iter()
+                .any(|(nx, ny)| nx < w as usize && ny < h as usize && !in_comp[ny * (w as usize) + nx]);
+                if !is_boundary {
+                    continue;
+                }
+                for dy in -3i32..=3 {
+                    for dx in -3i32..=3 {
+                        let nx = cx as i32 + dx;
+                        let ny = cy as i32 + dy;
+                        if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                            continue;
+                        }
+                        let (nxu, nyu) = (nx as usize, ny as usize);
+                        let nidx = nyu * (w as usize) + nxu;
+                        if in_comp[nidx] || seen_ring[nidx] {
+                            continue;
+                        }
+                        seen_ring[nidx] = true;
+                        let np = img.get_pixel(nxu as u32, nyu as u32);
+                        if np[3] > 127 && rgb_dist_sq([np[0], np[1], np[2]], key) > fringe_skip_sq {
+                            let luma = (299 * (np[0] as u64) + 587 * (np[1] as u64) + 114 * (np[2] as u64)) / 1000;
+                            total_neighbors += 1;
+                            if luma < 110 {
+                                dark_neighbors += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if total_neighbors > 0 {
+                let dark_frac = dark_neighbors as f32 / total_neighbors as f32;
+                let large_pocket = comp.len() * 100 >= total_opaque.max(1) * 4 && dark_frac >= 0.30;
+                if large_pocket {
+                    for &(px, py) in &comp {
+                        out.put_pixel(px as u32, py as u32, Rgba([0, 0, 0, 0]));
+                    }
+                    // Clear 1-2px anti-aliased inner rim adjacent to the erased pocket
+                    for &(cx, cy) in &comp {
+                        for dy in -2i32..=2 {
+                            for dx in -2i32..=2 {
+                                let nx = cx as i32 + dx;
+                                let ny = cy as i32 + dy;
+                                if nx >= 0 && ny >= 0 && nx < w as i32 && ny < h as i32 {
+                                    let (nxu, nyu) = (nx as u32, ny as u32);
+                                    let np = *out.get_pixel(nxu, nyu);
+                                    if np[3] > 0 && rgb_dist_sq([np[0], np[1], np[2]], key) <= halo_clear_sq {
+                                        out.put_pixel(nxu, nyu, Rgba([0, 0, 0, 0]));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn detect_chroma_kind(key: Rgb) -> Option<&'static str> {
+    if key[1] >= 150 && (key[1] as i32 - key[0].max(key[2]) as i32) >= 90 {
+        Some("green")
+    } else if key[0] >= 150 && key[2] >= 150 && (key[0].min(key[2]) as i32 - key[1] as i32) >= 90 {
+        Some("magenta")
+    } else {
+        None
+    }
+}
+
+fn is_chroma_match(px: Rgb, key_rgb: Rgb, tol_sq: i32, chroma_kind: Option<&str>) -> bool {
+    if rgb_dist_sq(px, key_rgb) <= tol_sq {
+        return true;
+    }
+    let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
+    match chroma_kind {
+        Some("green") => {
+            let max_rb = r.max(b);
+            g >= 34 && (g - max_rb) >= 24 && g * 100 >= max_rb * 135
+        }
+        Some("magenta") => {
+            let min_rb = r.min(b);
+            min_rb >= 34 && (min_rb - g) >= 28 && min_rb * 100 >= g * 135 && (r - b).abs() <= 55
+        }
+        _ => false,
+    }
+}
+
 pub fn chroma_key(
     img: &RgbaImage,
     key: Option<Rgb>,
@@ -236,11 +397,12 @@ pub fn chroma_key(
     }
     let key_rgb = key.unwrap_or_else(|| dominant_border_color(img));
     let tol_sq = (tolerance as i32) * (tolerance as i32);
+    let chroma_kind = detect_chroma_kind(key_rgb);
     let mut out = img.clone();
 
     if mode == "global" {
         for p in out.pixels_mut() {
-            if rgb_dist_sq([p[0], p[1], p[2]], key_rgb) <= tol_sq {
+            if is_chroma_match([p[0], p[1], p[2]], key_rgb, tol_sq, chroma_kind) {
                 *p = Rgba([0, 0, 0, 0]);
             }
         }
@@ -251,7 +413,7 @@ pub fn chroma_key(
     let mut visited = vec![false; total];
     let mut q = VecDeque::new();
     let matches = |p: &Rgba<u8>| -> bool {
-        p[3] < 128 || rgb_dist_sq([p[0], p[1], p[2]], key_rgb) <= tol_sq
+        p[3] < 128 || is_chroma_match([p[0], p[1], p[2]], key_rgb, tol_sq, chroma_kind)
     };
 
     for x in 0..w as usize {
@@ -330,6 +492,167 @@ pub fn erode_alpha(img: &RgbaImage, px: u32) -> RgbaImage {
         }
     }
     cur
+}
+
+pub fn defringe_matte(img: &RgbaImage, key: Rgb, strength: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 2 || h < 2 {
+        return img.clone();
+    }
+    let str_clamped = strength.clamp(0.0, 1.0);
+    let mut is_boundary = vec![false; (w as usize) * (h as usize)];
+    for y in 0..h {
+        for x in 0..w {
+            if img.get_pixel(x, y)[3] == 0 {
+                continue;
+            }
+            let on_edge = x == 0
+                || y == 0
+                || x + 1 == w
+                || y + 1 == h
+                || img.get_pixel(x - 1, y)[3] == 0
+                || img.get_pixel(x + 1, y)[3] == 0
+                || img.get_pixel(x, y - 1)[3] == 0
+                || img.get_pixel(x, y + 1)[3] == 0;
+            if on_edge {
+                is_boundary[(y as usize) * (w as usize) + (x as usize)] = true;
+            }
+        }
+    }
+
+    let mut out = img.clone();
+    for y in 0..h {
+        for x in 0..w {
+            if !is_boundary[(y as usize) * (w as usize) + (x as usize)] {
+                continue;
+            }
+            let p = *img.get_pixel(x, y);
+            let self_rgb = [p[0], p[1], p[2]];
+            let d_self = (rgb_dist_sq(self_rgb, key) as f32).sqrt();
+
+            let mut n4 = 0u32;
+            for (nx, ny) in [
+                (x.wrapping_sub(1), y),
+                (x + 1, y),
+                (x, y.wrapping_sub(1)),
+                (x, y + 1),
+            ] {
+                if nx < w && ny < h && img.get_pixel(nx, ny)[3] > 0 {
+                    n4 += 1;
+                }
+            }
+            if n4 <= 1 && d_self < 55.0 {
+                out.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                continue;
+            }
+
+            let mut inner_sum = [0u32; 3];
+            let mut inner_cnt = 0u32;
+            let mut fallback_sum = [0u32; 3];
+            let mut fallback_cnt = 0u32;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                        continue;
+                    }
+                    let np = *img.get_pixel(nx as u32, ny as u32);
+                    if np[3] == 0 {
+                        continue;
+                    }
+                    let nidx = (ny as usize) * (w as usize) + (nx as usize);
+                    if !is_boundary[nidx] {
+                        inner_sum[0] += np[0] as u32;
+                        inner_sum[1] += np[1] as u32;
+                        inner_sum[2] += np[2] as u32;
+                        inner_cnt += 1;
+                    } else {
+                        let d_n = (rgb_dist_sq([np[0], np[1], np[2]], key) as f32).sqrt();
+                        if d_n > d_self + 10.0 {
+                            fallback_sum[0] += np[0] as u32;
+                            fallback_sum[1] += np[1] as u32;
+                            fallback_sum[2] += np[2] as u32;
+                            fallback_cnt += 1;
+                        }
+                    }
+                }
+            }
+
+            let (sum, cnt) = if inner_cnt > 0 {
+                (inner_sum, inner_cnt)
+            } else {
+                (fallback_sum, fallback_cnt)
+            };
+            if cnt == 0 {
+                continue;
+            }
+            let inner_rgb = [
+                (sum[0] / cnt) as u8,
+                (sum[1] / cnt) as u8,
+                (sum[2] / cnt) as u8,
+            ];
+            let d_inner = (rgb_dist_sq(inner_rgb, key) as f32).sqrt();
+            let key_sat = key[0].max(key[1]).max(key[2]).saturating_sub(key[0].min(key[1]).min(key[2]));
+            let (t_strong, t_soft, g_strong, g_soft) = if key_sat >= 120 {
+                (95.0, 175.0, 15.0, 25.0)
+            } else {
+                (65.0, 130.0, 20.0, 35.0)
+            };
+            let blend = if d_self < t_strong && d_inner > d_self + g_strong {
+                str_clamped
+            } else if d_self < t_soft && d_inner > d_self + g_soft {
+                (str_clamped * 0.78).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if blend > 0.0 {
+                let mut nr = (p[0] as f32 * (1.0 - blend) + inner_rgb[0] as f32 * blend)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let mut ng = (p[1] as f32 * (1.0 - blend) + inner_rgb[1] as f32 * blend)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let mut nb = (p[2] as f32 * (1.0 - blend) + inner_rgb[2] as f32 * blend)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                match detect_chroma_kind(key) {
+                    Some("green") if ng > nr.max(nb) => {
+                        let cap = nr.max(nb) as f32;
+                        ng = (ng as f32 * (1.0 - str_clamped) + cap * str_clamped)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                    }
+                    Some("magenta") if nr.min(nb) > ng && (nr as i32 - nb as i32).abs() <= 50 => {
+                        let cap = (ng.max(inner_rgb[0].min(inner_rgb[2]))) as f32;
+                        nr = (nr as f32 * (1.0 - str_clamped) + cap * str_clamped).round().clamp(0.0, 255.0) as u8;
+                        nb = (nb as f32 * (1.0 - str_clamped) + cap * str_clamped).round().clamp(0.0, 255.0) as u8;
+                    }
+                    _ => {}
+                }
+                out.put_pixel(x, y, Rgba([nr, ng, nb, p[3]]));
+            } else {
+                match detect_chroma_kind(key) {
+                    Some("green") if p[1] > p[0].max(p[2]) => {
+                        let cap = p[0].max(p[2]) as f32;
+                        let ng = (p[1] as f32 * (1.0 - str_clamped) + cap * str_clamped).round().clamp(0.0, 255.0) as u8;
+                        out.put_pixel(x, y, Rgba([p[0], ng, p[2], p[3]]));
+                    }
+                    Some("magenta") if p[0].min(p[2]) > p[1] && (p[0] as i32 - p[2] as i32).abs() <= 50 => {
+                        let cap = p[1] as f32;
+                        let nr = (p[0] as f32 * (1.0 - str_clamped) + cap * str_clamped).round().clamp(0.0, 255.0) as u8;
+                        let nb = (p[2] as f32 * (1.0 - str_clamped) + cap * str_clamped).round().clamp(0.0, 255.0) as u8;
+                        out.put_pixel(x, y, Rgba([nr, p[1], nb, p[3]]));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn trim(img: &RgbaImage, pad: u32) -> RgbaImage {
@@ -1233,7 +1556,15 @@ pub fn fit_canvas_common(frames: &[RgbaImage], w: u32, h: u32, anchor: &str) -> 
             let scaled = if scale < 1.0 {
                 let nw = ((f.width() as f32 * scale).round() as u32).max(1);
                 let nh = ((f.height() as f32 * scale).round() as u32).max(1);
-                imageops::resize(f, nw, nh, FilterType::Nearest)
+                let mut sm = imageops::resize(f, nw, nh, FilterType::Triangle);
+                for px in sm.pixels_mut() {
+                    if px[3] > 127 {
+                        px[3] = 255;
+                    } else {
+                        *px = Rgba([0, 0, 0, 0]);
+                    }
+                }
+                sm
             } else {
                 f.clone()
             };
@@ -1262,25 +1593,82 @@ pub fn checker_preview(img: &RgbaImage, scale: u32) -> RgbaImage {
 }
 
 pub fn frames_from_sheet(sheet: &RgbaImage, n: usize) -> Vec<RgbaImage> {
+    frames_from_sheet_positioned(sheet, n)
+        .into_iter()
+        .map(|(img, _)| img)
+        .collect()
+}
+
+pub fn strip_floor_line(img: &RgbaImage) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w < 16 || h < 16 {
+        return img.clone();
+    }
+    let y_start = (h as f32 * 0.60).floor() as u32;
+    let min_cov = ((w as f32 * 0.65).ceil() as u32).max(1);
+    let max_bar_h = (h / 20).max(8);
+
+    let mut is_bar_row = vec![false; h as usize];
+    for y in y_start..h {
+        let mut opaque = 0u32;
+        let mut dark_mono = 0u32;
+        for x in 0..w {
+            let p = img.get_pixel(x, y);
+            if p[3] > 20 {
+                opaque += 1;
+                let luma = (299 * (p[0] as u32) + 587 * (p[1] as u32) + 114 * (p[2] as u32)) / 1000;
+                let sat = p[0].max(p[1]).max(p[2]).saturating_sub(p[0].min(p[1]).min(p[2]));
+                if luma < 70 && sat < 40 {
+                    dark_mono += 1;
+                }
+            }
+        }
+        if opaque >= min_cov && dark_mono * 100 >= opaque * 80 {
+            is_bar_row[y as usize] = true;
+        }
+    }
+
+    let mut out = img.clone();
+    let mut y = y_start as usize;
+    while y < h as usize {
+        if !is_bar_row[y] {
+            y += 1;
+            continue;
+        }
+        let ys = y;
+        while y < h as usize && is_bar_row[y] {
+            y += 1;
+        }
+        let band_h = (y - ys) as u32;
+        if band_h <= max_bar_h {
+            for ry in ys..y {
+                for x in 0..w {
+                    out.put_pixel(x, ry as u32, Rgba([0, 0, 0, 0]));
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn frames_from_sheet_positioned(sheet: &RgbaImage, n: usize) -> Vec<(RgbaImage, u32)> {
     let (w, h) = sheet.dimensions();
     if w == 0 || h == 0 || n == 0 {
         return vec![];
     }
     let mx = ((w as f32 * 0.04) as u32).max(2).min(w / 10);
     let my = ((h as f32 * 0.04) as u32).max(2).min(h / 10);
-    let mut col_sum = vec![0usize; w as usize];
     let mut row_sum = vec![0usize; h as usize];
     for y in my..h.saturating_sub(my) {
         for x in mx..w.saturating_sub(mx) {
             if sheet.get_pixel(x, y)[3] > 20 {
-                col_sum[x as usize] += 1;
                 row_sum[y as usize] += 1;
             }
         }
     }
 
-    // Detect row bands
-    let mut y_bands = Vec::new();
+    // Detect row bands with noise-band filtering
+    let mut raw_bands: Vec<(u32, u32, usize)> = Vec::new();
     let mut in_band = false;
     let mut start = 0usize;
     for (y, &cnt) in row_sum.iter().enumerate() {
@@ -1290,19 +1678,53 @@ pub fn frames_from_sheet(sheet: &RgbaImage, n: usize) -> Vec<RgbaImage> {
         } else if cnt == 0 && in_band {
             in_band = false;
             if y - start > 4 {
-                y_bands.push((start as u32, y as u32));
+                let mass: usize = row_sum[start..y].iter().sum();
+                raw_bands.push((start as u32, y as u32, mass));
             }
         }
     }
     if in_band && h as usize - start > 4 {
-        y_bands.push((start as u32, h));
-    }
-    if y_bands.is_empty() {
-        y_bands.push((0, h));
+        let mass: usize = row_sum[start..h as usize].iter().sum();
+        raw_bands.push((start as u32, h, mass));
     }
 
+    let min_bh = (h / 12).max(5);
+    let max_mass = raw_bands.iter().map(|b| b.2).max().unwrap_or(0);
+    let mut y_bands: Vec<(u32, u32)> = raw_bands
+        .iter()
+        .filter(|&&(y0, y1, mass)| (y1 - y0) >= min_bh && mass * 10 >= max_mass)
+        .map(|&(y0, y1, _)| (y0, y1))
+        .collect();
+    if y_bands.is_empty() {
+        if let Some(&(y0, y1, _)) = raw_bands.iter().max_by_key(|b| b.2) {
+            y_bands.push((y0, y1));
+        } else {
+            y_bands.push((0, h));
+        }
+    } else if y_bands.len() > 1 {
+        // Single-row jump/fly sheets can have a vertical gap between midair apex poses and grounded poses;
+        // merge into one band so left-to-right frame order and shared floor baseline are preserved.
+        let min_y0 = y_bands.iter().map(|b| b.0).min().unwrap_or(0);
+        let max_y1 = y_bands.iter().map(|b| b.1).max().unwrap_or(h);
+        y_bands = vec![(min_y0, max_y1)];
+    }
+
+    let band_count = y_bands.len().max(1);
+    let max_gap = (w as usize / (n.max(1) * 12)).max(2);
     let mut pieces = Vec::new();
-    for (y0, y1) in y_bands {
+
+    for (bi, &(y0, y1)) in y_bands.iter().enumerate() {
+        let target_for_band = if band_count == 1 {
+            n
+        } else {
+            let rem = n.saturating_sub(pieces.len());
+            if bi + 1 == band_count {
+                rem.max(1)
+            } else {
+                (n / band_count).max(1)
+            }
+        };
+
         let mut r_cols = vec![0usize; w as usize];
         for y in y0..y1 {
             for x in mx..w.saturating_sub(mx) {
@@ -1311,7 +1733,7 @@ pub fn frames_from_sheet(sheet: &RgbaImage, n: usize) -> Vec<RgbaImage> {
                 }
             }
         }
-        let mut runs = Vec::new();
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
         let mut in_run = false;
         let mut xs = 0usize;
         for (x, &cnt) in r_cols.iter().enumerate() {
@@ -1320,26 +1742,138 @@ pub fn frames_from_sheet(sheet: &RgbaImage, n: usize) -> Vec<RgbaImage> {
                 xs = x;
             } else if cnt == 0 && in_run {
                 in_run = false;
-                if x - xs > 4 {
-                    runs.push((xs, x));
+                if x - xs > 2 {
+                    let mass: usize = r_cols[xs..x].iter().sum();
+                    runs.push((xs, x, mass));
                 }
             }
         }
-        if in_run && w as usize - xs > 4 {
-            runs.push((xs, w as usize));
+        if in_run && w as usize - xs > 2 {
+            let mass: usize = r_cols[xs..w as usize].iter().sum();
+            runs.push((xs, w as usize, mass));
         }
 
-        // If fewer runs than expected, split widest run at minimum column density valley
-        while runs.len() < n && !runs.is_empty() {
-            let (idx, &(rx0, rx1)) = runs
+        // Merge tiny adjacent satellite runs (e.g., detached weapon tips/sparks) into nearest neighbor
+        let mut merged = true;
+        while merged && runs.len() > 1 {
+            merged = false;
+            for i in 0..runs.len() {
+                let (a0, a1, am) = runs[i];
+                let mut best_nbr: Option<(usize, usize)> = None; // (nbr_idx, gap)
+                if i > 0 {
+                    let gap = a0.saturating_sub(runs[i - 1].1);
+                    if gap <= max_gap {
+                        best_nbr = Some((i - 1, gap));
+                    }
+                }
+                if i + 1 < runs.len() {
+                    let gap = runs[i + 1].0.saturating_sub(a1);
+                    if gap <= max_gap && best_nbr.is_none_or(|(_, bg)| gap < bg) {
+                        best_nbr = Some((i + 1, gap));
+                    }
+                }
+                if let Some((ni, _)) = best_nbr {
+                    let (b0, b1, bm) = runs[ni];
+                    let small = am.min(bm);
+                    let large = am.max(bm).max(1);
+                    if small * 100 < large * 15 {
+                        let lo = i.min(ni);
+                        let hi = i.max(ni);
+                        runs[lo] = (a0.min(b0), a1.max(b1), am + bm);
+                        runs.remove(hi);
+                        merged = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Drop isolated tiny noise runs as long as at least 1 run remains
+        if runs.len() > 1 {
+            let max_run_mass = runs.iter().map(|r| r.2).max().unwrap_or(0);
+            let filtered: Vec<(usize, usize, usize)> = runs
+                .iter()
+                .copied()
+                .filter(|&(rx0, rx1, mass)| (rx1 - rx0) > 4 && mass * 100 >= max_run_mass * 8)
+                .collect();
+            if !filtered.is_empty() {
+                runs = filtered;
+            }
+        }
+
+        // If more runs than target_for_band: first merge only small satellite fragments, then evenly subsample
+        if runs.len() > target_for_band && runs.len() > 1 {
+            let mut masses: Vec<usize> = runs.iter().map(|r| r.2).collect();
+            masses.sort_unstable();
+            let median_mass = masses[masses.len() / 2].max(1);
+            let mut merged_sat = true;
+            while runs.len() > target_for_band && runs.len() > 1 && merged_sat {
+                merged_sat = false;
+                let mut best: Option<(usize, usize, usize)> = None; // (small_idx, nbr_idx, gap)
+                for i in 0..runs.len() {
+                    if runs[i].2 * 100 >= median_mass * 35 {
+                        continue;
+                    }
+                    if i > 0 {
+                        let gap = runs[i].0.saturating_sub(runs[i - 1].1);
+                        if gap <= max_gap * 2 && best.is_none_or(|(_, _, bg)| gap < bg) {
+                            best = Some((i, i - 1, gap));
+                        }
+                    }
+                    if i + 1 < runs.len() {
+                        let gap = runs[i + 1].0.saturating_sub(runs[i].1);
+                        if gap <= max_gap * 2 && best.is_none_or(|(_, _, bg)| gap < bg) {
+                            best = Some((i, i + 1, gap));
+                        }
+                    }
+                }
+                if let Some((si, ni, _)) = best {
+                    let lo = si.min(ni);
+                    let hi = si.max(ni);
+                    let a = runs[lo];
+                    let b = runs[hi];
+                    runs[lo] = (a.0.min(b.0), a.1.max(b.1), a.2 + b.2);
+                    runs.remove(hi);
+                    merged_sat = true;
+                }
+            }
+            if runs.len() > target_for_band {
+                let total_r = runs.len();
+                let sampled: Vec<(usize, usize, usize)> = (0..target_for_band)
+                    .map(|i| {
+                        let idx = if target_for_band <= 1 {
+                            0
+                        } else {
+                            ((i as f32 * (total_r - 1) as f32) / (target_for_band - 1) as f32).round() as usize
+                        };
+                        runs[idx.min(total_r - 1)]
+                    })
+                    .collect();
+                runs = sampled;
+            }
+        }
+
+        // If fewer runs than expected, only split a run that is genuinely multi-pose (>= 1.65x median width)
+        while runs.len() < target_for_band && !runs.is_empty() {
+            let mut widths: Vec<usize> = runs.iter().map(|&(a, b, _)| b - a).collect();
+            widths.sort_unstable();
+            let ref_w = if widths.len() == 2 {
+                widths[0].max(1) as f32
+            } else if widths.len() % 2 == 0 && widths.len() >= 2 {
+                ((widths[widths.len() / 2 - 1] + widths[widths.len() / 2]) as f32 * 0.5).max(1.0)
+            } else {
+                widths[widths.len() / 2].max(1) as f32
+            };
+            let (idx, &(rx0, rx1, _)) = runs
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, (a, b))| b - a)
+                .max_by_key(|(_, (a, b, _))| b - a)
                 .unwrap();
-            if rx1 - rx0 < 16 {
+            let rw = rx1 - rx0;
+            if rw < 16 || (runs.len() > 1 && (rw as f32) < ref_w * 1.65) {
                 break;
             }
-            let margin = (rx1 - rx0) / 5;
+            let margin = rw / 5;
             let search_lo = rx0 + margin;
             let search_hi = rx1 - margin;
             if search_lo >= search_hi {
@@ -1348,12 +1882,60 @@ pub fn frames_from_sheet(sheet: &RgbaImage, n: usize) -> Vec<RgbaImage> {
             let split_x = (search_lo..search_hi)
                 .min_by_key(|&x| r_cols[x])
                 .unwrap_or((rx0 + rx1) / 2);
-            runs.splice(idx..=idx, [(rx0, split_x), (split_x + 1, rx1)]);
+            let m0: usize = r_cols[rx0..split_x].iter().sum();
+            let m1: usize = r_cols[split_x + 1..rx1].iter().sum();
+            runs.splice(idx..=idx, [(rx0, split_x, m0), (split_x + 1, rx1, m1)]);
         }
 
-        for (x0, x1) in runs {
-            let crop = imageops::crop_imm(sheet, x0 as u32, y0, (x1 - x0) as u32, y1 - y0).to_image();
-            pieces.push(trim(&crop, 0));
+        // Find lowest opaque pixel in this band as the band floor baseline
+        let mut band_bottom = y0;
+        for y in (y0..y1).rev() {
+            let any = (mx..w.saturating_sub(mx)).any(|x| sheet.get_pixel(x, y)[3] > 20);
+            if any {
+                band_bottom = y;
+                break;
+            }
+        }
+
+        for (x0, x1, _) in runs {
+            let mut crop = imageops::crop_imm(sheet, x0 as u32, y0, (x1 - x0) as u32, y1 - y0).to_image();
+            let (cw, ch) = crop.dimensions();
+            if cw >= 5 && ch >= 2 {
+                let mask: Vec<bool> = crop.pixels().map(|p| p[3] > 20).collect();
+                let comps = components(&mask, cw as usize, ch as usize);
+                if comps.len() > 1 {
+                    let max_area = comps.iter().map(|c| c.len()).max().unwrap_or(0);
+                    let mid_lo = (cw as usize) / 5;
+                    let mid_hi = (cw as usize).saturating_sub(mid_lo);
+                    for comp in comps {
+                        if comp.len() * 100 < max_area * 15 {
+                            let touches_cut = comp.iter().any(|&(x, _)| x == 0 || x + 1 == cw as usize);
+                            let enters_mid = comp.iter().any(|&(x, _)| x >= mid_lo && x < mid_hi);
+                            if touches_cut && !enters_mid {
+                                for (px, py) in comp {
+                                    crop.put_pixel(px as u32, py as u32, Rgba([0, 0, 0, 0]));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut max_oy = 0u32;
+            let mut any_op = false;
+            for py in 0..crop.height() {
+                for px in 0..crop.width() {
+                    if crop.get_pixel(px, py)[3] > 0 {
+                        any_op = true;
+                        max_oy = max_oy.max(py);
+                    }
+                }
+            }
+            let elev = if any_op {
+                band_bottom.saturating_sub(y0 + max_oy)
+            } else {
+                0
+            };
+            pieces.push((trim(&crop, 0), elev));
         }
     }
 
@@ -1361,28 +1943,542 @@ pub fn frames_from_sheet(sheet: &RgbaImage, n: usize) -> Vec<RgbaImage> {
         let cw = (w / n as u32).max(1);
         for i in 0..n as u32 {
             let crop = imageops::crop_imm(sheet, i * cw, 0, cw.min(w - i * cw), h).to_image();
-            pieces.push(trim(&crop, 0));
+            pieces.push((trim(&crop, 0), 0));
         }
     }
     pieces.truncate(n);
     pieces
 }
 
-pub fn align_frames(frames: &[RgbaImage], pad: u32) -> Vec<RgbaImage> {
+pub fn stabilize_frames(
+    frames: &[RgbaImage],
+    normalize_height: bool,
+    anchor: &str,
+    pad: u32,
+) -> Vec<RgbaImage> {
+    let pairs: Vec<(RgbaImage, u32)> = frames.iter().map(|f| (f.clone(), 0)).collect();
+    stabilize_frames_with_elevations(&pairs, normalize_height, anchor, false, pad)
+}
+
+pub fn stabilize_frames_with_elevations(
+    frames: &[(RgbaImage, u32)],
+    normalize_height: bool,
+    anchor: &str,
+    preserve_elevation: bool,
+    pad: u32,
+) -> Vec<RgbaImage> {
     if frames.is_empty() {
         return vec![];
     }
-    let mw = frames.iter().map(|f| f.width()).max().unwrap_or(1) + 2 * pad;
-    let mh = frames.iter().map(|f| f.height()).max().unwrap_or(1) + 2 * pad;
-    frames
+    let mut trimmed: Vec<RgbaImage> = frames.iter().map(|(f, _)| trim(f, 0)).collect();
+    let elevs: Vec<u32> = frames.iter().map(|(_, e)| *e).collect();
+
+    if normalize_height && !preserve_elevation && trimmed.len() >= 2 {
+        let mut heights: Vec<u32> = trimmed
+            .iter()
+            .filter(|f| f.pixels().any(|p| p[3] > 127))
+            .map(|f| f.height())
+            .filter(|&h| h > 0)
+            .collect();
+        if heights.len() >= 2 {
+            heights.sort_unstable();
+            let mid = heights.len() / 2;
+            let median_h = if heights.len() % 2 == 1 {
+                heights[mid] as f32
+            } else {
+                (heights[mid - 1] as f32 + heights[mid] as f32) * 0.5
+            };
+            for f in &mut trimmed {
+                let (fw, fh) = f.dimensions();
+                if fh == 0 || fw == 0 {
+                    continue;
+                }
+                let s = (median_h / fh as f32).clamp(0.82, 1.22);
+                if (s - 1.0).abs() > 0.03 {
+                    let nw = ((fw as f32 * s).round() as u32).max(1);
+                    let nh = ((fh as f32 * s).round() as u32).max(1);
+                    let mut rs = imageops::resize(f, nw, nh, FilterType::Triangle);
+                    for px in rs.pixels_mut() {
+                        if px[3] > 127 {
+                            px[3] = 255;
+                        } else {
+                            *px = Rgba([0, 0, 0, 0]);
+                        }
+                    }
+                    *f = trim(&rs, 0);
+                }
+            }
+        }
+    }
+
+    // Horizontal center-of-mass (column-squared-weighted torso centroid)
+    let mut cx_list = Vec::with_capacity(trimmed.len());
+    let mut max_left = 1u32;
+    let mut max_right = 1u32;
+    for f in &trimmed {
+        let (fw, fh) = f.dimensions();
+        let mut wsum = 0.0f64;
+        let mut xwsum = 0.0f64;
+        for x in 0..fw {
+            let mut col_cnt = 0usize;
+            for y in 0..fh {
+                if f.get_pixel(x, y)[3] > 127 {
+                    col_cnt += 1;
+                }
+            }
+            if col_cnt > 0 {
+                let wt = (col_cnt as f64) * (col_cnt as f64);
+                wsum += wt;
+                xwsum += (x as f64) * wt;
+            }
+        }
+        let cx = if wsum > 0.0 {
+            xwsum / wsum
+        } else {
+            fw as f64 * 0.5
+        };
+        let left_ext = (cx.ceil() as u32).max(1);
+        let right_ext = ((fw as f64 - cx).ceil().max(0.0) as u32).max(1);
+        max_left = max_left.max(left_ext);
+        max_right = max_right.max(right_ext);
+        cx_list.push(cx);
+    }
+    let mw = (max_left + max_right).max(1) + 2 * pad;
+
+    // Vertical anchoring
+    let mut y_offsets = Vec::with_capacity(trimmed.len());
+    let mh = if preserve_elevation {
+        let max_total = trimmed
+            .iter()
+            .zip(elevs.iter())
+            .map(|(f, &e)| f.height().saturating_add(e))
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let mh = max_total + 2 * pad;
+        for (f, &e) in trimmed.iter().zip(elevs.iter()) {
+            let yi = mh.saturating_sub(pad + f.height() + e);
+            y_offsets.push(yi);
+        }
+        mh
+    } else {
+        match anchor {
+            "center" => {
+                let mut cy_list = Vec::with_capacity(trimmed.len());
+                let mut max_top = 1u32;
+                let mut max_bot = 1u32;
+                for f in &trimmed {
+                    let (fw, fh) = f.dimensions();
+                    let mut wsum = 0.0f64;
+                    let mut ywsum = 0.0f64;
+                    for y in 0..fh {
+                        let mut row_cnt = 0usize;
+                        for x in 0..fw {
+                            if f.get_pixel(x, y)[3] > 127 {
+                                row_cnt += 1;
+                            }
+                        }
+                        if row_cnt > 0 {
+                            let wt = row_cnt as f64;
+                            wsum += wt;
+                            ywsum += (y as f64) * wt;
+                        }
+                    }
+                    let cy = if wsum > 0.0 { ywsum / wsum } else { fh as f64 * 0.5 };
+                    let top_ext = (cy.ceil() as u32).max(1);
+                    let bot_ext = ((fh as f64 - cy).ceil().max(0.0) as u32).max(1);
+                    max_top = max_top.max(top_ext);
+                    max_bot = max_bot.max(bot_ext);
+                    cy_list.push(cy);
+                }
+                let mh = (max_top + max_bot).max(1) + 2 * pad;
+                for (i, f) in trimmed.iter().enumerate() {
+                    let yi = (pad + max_top)
+                        .saturating_sub(cy_list[i].round() as u32)
+                        .min(mh.saturating_sub(f.height()));
+                    y_offsets.push(yi);
+                }
+                mh
+            }
+            "top_center" => {
+                let mh = trimmed.iter().map(|f| f.height()).max().unwrap_or(1) + 2 * pad;
+                y_offsets.resize(trimmed.len(), pad);
+                mh
+            }
+            _ => {
+                let mut above_list = Vec::with_capacity(trimmed.len());
+                let mut max_above = 1u32;
+                let mut max_below = 0u32;
+                for f in &trimmed {
+                    let (fw, fh) = f.dimensions();
+                    let mut row_counts = vec![0usize; fh as usize];
+                    let mut total_opaque = 0usize;
+                    for y in 0..fh {
+                        let mut rc = 0usize;
+                        for x in 0..fw {
+                            if f.get_pixel(x, y)[3] > 127 {
+                                rc += 1;
+                            }
+                        }
+                        row_counts[y as usize] = rc;
+                        total_opaque += rc;
+                    }
+                    let foot_y = if total_opaque == 0 {
+                        fh.saturating_sub(1)
+                    } else {
+                        let thresh = ((total_opaque as f32 * 0.015).round() as usize).max(2);
+                        let mut cum = 0usize;
+                        let mut found = fh.saturating_sub(1);
+                        for y in (0..fh).rev() {
+                            cum += row_counts[y as usize];
+                            if cum >= thresh {
+                                found = y;
+                                break;
+                            }
+                        }
+                        found.max(fh.saturating_sub(5))
+                    };
+                    let above = (foot_y + 1).min(fh);
+                    let below = fh.saturating_sub(above);
+                    max_above = max_above.max(above);
+                    max_below = max_below.max(below);
+                    above_list.push(above);
+                }
+                let mh = (max_above + max_below).max(1) + 2 * pad;
+                for (i, f) in trimmed.iter().enumerate() {
+                    let yi = (pad + max_above)
+                        .saturating_sub(above_list[i])
+                        .min(mh.saturating_sub(f.height()));
+                    y_offsets.push(yi);
+                }
+                mh
+            }
+        }
+    };
+
+    trimmed
         .iter()
-        .map(|f| {
+        .enumerate()
+        .map(|(i, f)| {
             let mut canvas = RgbaImage::new(mw, mh);
-            let x = ((mw - f.width()) / 2) as i64;
-            let y = (mh - pad - f.height()) as i64;
-            imageops::overlay(&mut canvas, f, x, y);
+            let xi = (pad + max_left)
+                .saturating_sub(cx_list[i].round() as u32)
+                .min(mw.saturating_sub(f.width()));
+            let yi = y_offsets[i];
+            imageops::overlay(&mut canvas, f, xi as i64, yi as i64);
             canvas
         })
+        .collect()
+}
+
+#[allow(dead_code)]
+pub fn align_frames(frames: &[RgbaImage], pad: u32) -> Vec<RgbaImage> {
+    stabilize_frames(frames, false, "bottom_center", pad)
+}
+
+pub fn pick_contrasting_key_color(sprite: &RgbaImage) -> Rgb {
+    let candidates: [Rgb; 3] = [[0, 230, 64], [240, 0, 240], [0, 180, 255]];
+    let (w, h) = sprite.dimensions();
+    let total = (w as usize) * (h as usize);
+    let step = (total / 4000).max(1);
+    let samples: Vec<Rgb> = sprite
+        .pixels()
+        .step_by(step)
+        .filter(|p| p[3] > 127)
+        .map(|p| [p[0], p[1], p[2]])
+        .collect();
+    if samples.is_empty() {
+        return candidates[0];
+    }
+    let p5_idx = (samples.len() / 20).min(samples.len() - 1);
+    let mut best = candidates[0];
+    let mut best_score = 0u64;
+    for cand in candidates {
+        let mut dists: Vec<i32> = samples.iter().map(|&px| rgb_dist_sq(px, cand)).collect();
+        dists.sort_unstable();
+        let score = (dists[p5_idx] as u64) * 3 + (dists[0] as u64);
+        if score > best_score {
+            best_score = score;
+            best = cand;
+        }
+    }
+    best
+}
+
+pub fn prepare_wan_start_plate_with_bg(
+    sprite: &RgbaImage,
+    video_size: u32,
+    anchor: &str,
+    bg: Rgb,
+    fill_ratio: f32,
+) -> RgbaImage {
+    let sz = video_size.max(64);
+    let mut plate = RgbaImage::from_pixel(sz, sz, Rgba([bg[0], bg[1], bg[2], 255]));
+    let clean = trim(sprite, 0);
+    if clean.width() == 0 || clean.height() == 0 {
+        return plate;
+    }
+    let ratio = fill_ratio.clamp(0.25, 0.90);
+    let target = (sz as f32 * ratio).round().max(16.0);
+    let scale = (target / clean.width().max(1) as f32).min(target / clean.height().max(1) as f32);
+    let nw = ((clean.width() as f32 * scale).round() as u32).max(1);
+    let nh = ((clean.height() as f32 * scale).round() as u32).max(1);
+    let resized = imageops::resize(&clean, nw, nh, FilterType::Nearest);
+    let x = ((sz.saturating_sub(nw)) / 2) as i64;
+    let y = if anchor == "center" {
+        ((sz.saturating_sub(nh)) / 2) as i64
+    } else if anchor == "top_center" {
+        ((sz as f32 * 0.14).round() as i64).min(sz.saturating_sub(nh) as i64)
+    } else {
+        let floor_y = (sz as f32 * 0.86).round() as i64;
+        (floor_y - nh as i64).max(0)
+    };
+    imageops::overlay(&mut plate, &resized, x, y);
+    plate
+}
+
+pub fn prepare_wan_start_plate(sprite: &RgbaImage, video_size: u32, anchor: &str) -> RgbaImage {
+    prepare_wan_start_plate_with_bg(sprite, video_size, anchor, [255, 255, 255], 0.56)
+}
+
+#[allow(dead_code)]
+pub fn pick_video_keyframes(raw_frames: &[RgbaImage], target_n: usize, loop_anim: bool) -> Vec<RgbaImage> {
+    pick_video_keyframes_ex(raw_frames, target_n, loop_anim, false)
+}
+
+pub fn pick_video_keyframes_ex(
+    raw_frames: &[RgbaImage],
+    target_n: usize,
+    loop_anim: bool,
+    cyclic: bool,
+) -> Vec<RgbaImage> {
+    pick_video_keyframe_indices(raw_frames, target_n, loop_anim, cyclic)
+        .into_iter()
+        .map(|idx| raw_frames[idx].clone())
+        .collect()
+}
+
+pub fn pick_video_keyframe_indices(
+    raw_frames: &[RgbaImage],
+    target_n: usize,
+    loop_anim: bool,
+    cyclic: bool,
+) -> Vec<usize> {
+    if raw_frames.is_empty() || target_n == 0 {
+        return vec![];
+    }
+    let n = target_n.min(raw_frames.len());
+    if n == 1 {
+        return vec![0];
+    }
+
+    let l1_region = |a: &RgbaImage, b: &RgbaImage, y_start_frac: f32| -> f64 {
+        let (aw, ah) = a.dimensions();
+        let (bw, bh) = b.dimensions();
+        if aw != bw || ah != bh || aw == 0 || ah == 0 {
+            return f64::MAX;
+        }
+        let step_x = (aw / 48).max(1);
+        let step_y = (ah / 48).max(1);
+        let y0 = ((ah as f32 * y_start_frac).floor() as u32).min(ah.saturating_sub(1));
+        let mut sum = 0u64;
+        let mut cnt = 0u64;
+        for y in (y0..ah).step_by(step_y as usize) {
+            for x in (0..aw).step_by(step_x as usize) {
+                let pa = a.get_pixel(x, y);
+                let pb = b.get_pixel(x, y);
+                sum += (pa[0] as i32 - pb[0] as i32).unsigned_abs() as u64
+                    + (pa[1] as i32 - pb[1] as i32).unsigned_abs() as u64
+                    + (pa[2] as i32 - pb[2] as i32).unsigned_abs() as u64;
+                cnt += 3;
+            }
+        }
+        sum as f64 / cnt.max(1) as f64
+    };
+    let l1_dist = |a: &RgbaImage, b: &RgbaImage| -> f64 { l1_region(a, b, 0.0) };
+
+    let m = raw_frames.len();
+    if cyclic && loop_anim && m >= n + 4 {
+        let cycle_dist = |a: &RgbaImage, b: &RgbaImage| -> f64 {
+            0.4 * l1_region(a, b, 0.0) + 0.6 * l1_region(a, b, 0.5)
+        };
+        let mut d0 = Vec::with_capacity(m);
+        for f in raw_frames {
+            let d = cycle_dist(&raw_frames[0], f);
+            d0.push(if d.is_finite() { d } else { 0.0 });
+        }
+        let peak_d0 = d0.iter().skip(1).copied().fold(0.0f64, f64::max);
+        let min_peak_t = (n / 2).max(3).min(m - 1);
+        let mut peak_t = min_peak_t;
+        if peak_d0 > 0.0 {
+            for t in min_peak_t..m {
+                if d0[t] >= peak_d0 * 0.70 {
+                    let next_drop = t + 1 == m || d0[t] >= d0[t + 1];
+                    if next_drop {
+                        peak_t = t;
+                        break;
+                    }
+                }
+            }
+        }
+        let scan_start = (peak_t + 3).max(n).min(m - 1);
+        let mut period_t = None;
+        if peak_d0 > 0.0 {
+            for t in scan_start..m {
+                let is_min = d0[t] <= d0[t - 1] && (t + 1 == m || d0[t] <= d0[t + 1]);
+                if is_min && d0[t] <= peak_d0 * 0.72 {
+                    period_t = Some(t);
+                    break;
+                }
+            }
+        }
+        let t_end = period_t.unwrap_or_else(|| {
+            let fallback_hi = (n * 3).max(16).min(m - 1);
+            let mut best_t = scan_start;
+            let mut best_v = f64::MAX;
+            for t in scan_start..=fallback_hi {
+                if d0[t] < best_v {
+                    best_v = d0[t];
+                    best_t = t;
+                }
+            }
+            best_t
+        }).max(n);
+
+        let mut cum = vec![0.0f64; t_end + 1];
+        let mut step_sum = 0.0f64;
+        let mut steps = Vec::with_capacity(t_end);
+        for k in 1..=t_end {
+            let d = l1_dist(&raw_frames[k - 1], &raw_frames[k]);
+            let v = if d.is_finite() { d } else { 0.0 };
+            steps.push(v);
+            step_sum += v;
+        }
+        let floor_d = ((step_sum / t_end.max(1) as f64) * 0.05).max(1e-6);
+        for k in 1..=t_end {
+            cum[k] = cum[k - 1] + steps[k - 1].max(floor_d);
+        }
+        let total_arc = cum[t_end].max(1e-6);
+
+        let mut indices = Vec::with_capacity(n);
+        indices.push(0usize);
+        for i in 1..n {
+            let target_arc = (i as f64 / n as f64) * total_arc;
+            let prev = *indices.last().unwrap();
+            let lo = prev + 1;
+            let hi = (t_end - 1) - (n - 1 - i);
+            let mut best_k = lo.min(t_end - 1);
+            let mut best_err = f64::MAX;
+            for k in lo..=hi.max(lo).min(t_end - 1) {
+                let err = (cum[k] - target_arc).abs();
+                if err < best_err {
+                    best_err = err;
+                    best_k = k;
+                }
+            }
+            indices.push(best_k);
+        }
+        return indices;
+    }
+    let mut delta = vec![0.0f64; m];
+    for k in 1..m {
+        let d = l1_dist(&raw_frames[k - 1], &raw_frames[k]);
+        delta[k] = if d.is_finite() { d } else { 0.0 };
+    }
+
+    let (peak_idx, &peak_delta) = delta
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap_or((0, &0.0));
+
+    let mut end_idx = m - 1;
+    if peak_delta > 0.0 {
+        let thresh = peak_delta * 0.12;
+        while end_idx > peak_idx.max(n - 1) && delta[end_idx] < thresh {
+            end_idx -= 1;
+        }
+    }
+
+    if loop_anim && end_idx >= 8 {
+        let search_start = ((end_idx as f32 * 0.65).floor() as usize)
+            .max(n - 1)
+            .min(end_idx);
+        let mut best_i = end_idx;
+        let mut best_d = f64::MAX;
+        for i in search_start..=end_idx {
+            let d = l1_dist(&raw_frames[0], &raw_frames[i]);
+            if d < best_d {
+                best_d = d;
+                best_i = i;
+            }
+        }
+        if best_d < l1_dist(&raw_frames[0], &raw_frames[end_idx]) * 0.92 {
+            end_idx = best_i;
+        }
+    }
+
+    let active_len = end_idx + 1;
+    if active_len <= n {
+        return (0..active_len).collect();
+    }
+
+    let mean_delta = delta[1..=end_idx].iter().sum::<f64>() / (end_idx.max(1) as f64);
+    let floor_d = (mean_delta * 0.05).max(1e-6);
+    let mut cum = vec![0.0f64; active_len];
+    for k in 1..active_len {
+        cum[k] = cum[k - 1] + delta[k].max(floor_d);
+    }
+    let total_arc = cum[end_idx].max(1e-6);
+
+    let mut indices = Vec::with_capacity(n);
+    indices.push(0usize);
+    for i in 1..(n - 1) {
+        let target_arc = (i as f64 / (n - 1) as f64) * total_arc;
+        let prev = *indices.last().unwrap();
+        let lo = prev + 1;
+        let hi = end_idx - (n - 1 - i);
+        let mut best_k = lo;
+        let mut best_err = f64::MAX;
+        for k in lo..=hi {
+            let err = (cum[k] - target_arc).abs();
+            if err < best_err {
+                best_err = err;
+                best_k = k;
+            }
+        }
+        indices.push(best_k);
+    }
+    indices.push(end_idx);
+
+    indices
+}
+
+pub fn compute_frame_elevations(keyed_frames: &[RgbaImage]) -> Vec<u32> {
+    if keyed_frames.is_empty() {
+        return vec![];
+    }
+    let mut bottoms = Vec::with_capacity(keyed_frames.len());
+    let mut global_floor_y = 0u32;
+    for f in keyed_frames {
+        let (w, h) = f.dimensions();
+        let mut bot = None;
+        'outer: for y in (0..h).rev() {
+            for x in 0..w {
+                if f.get_pixel(x, y)[3] > 20 {
+                    bot = Some(y);
+                    break 'outer;
+                }
+            }
+        }
+        if let Some(by) = bot {
+            global_floor_y = global_floor_y.max(by);
+        }
+        bottoms.push(bot);
+    }
+    bottoms
+        .into_iter()
+        .map(|b| b.map(|by| global_floor_y.saturating_sub(by)).unwrap_or(0))
         .collect()
 }
 
@@ -1401,24 +2497,34 @@ pub fn strip(frames: &[RgbaImage], pad: u32) -> RgbaImage {
     out
 }
 
-pub fn make_gif(frames: &[RgbaImage], fps: u32, scale: u32) -> Result<Vec<u8>> {
+pub fn make_gif_with_durations(
+    frames: &[RgbaImage],
+    fps: u32,
+    durations_ms: Option<&[u32]>,
+    scale: u32,
+) -> Result<Vec<u8>> {
     if frames.is_empty() {
         return Ok(vec![]);
     }
     let s = scale.max(1);
     let w = (frames[0].width() * s) as u16;
     let h = (frames[0].height() * s) as u16;
-    let delay = ((100 / fps.max(1)).max(2)) as u16;
+    let default_delay = ((100 / fps.max(1)).max(2)) as u16;
     let mut out = Vec::new();
     {
         let mut encoder = gif::Encoder::new(&mut out, w, h, &[])?;
         encoder.set_repeat(gif::Repeat::Infinite)?;
-        for f in frames {
+        for (idx, f) in frames.iter().enumerate() {
             let scaled = if s > 1 {
                 imageops::resize(f, w as u32, h as u32, FilterType::Nearest)
             } else {
                 f.clone()
             };
+            let delay = durations_ms
+                .and_then(|d| d.get(idx).copied())
+                .filter(|&ms| ms > 0)
+                .map(|ms| ((ms + 5) / 10).max(2) as u16)
+                .unwrap_or(default_delay);
             let mut raw = scaled.into_raw();
             let mut frame = gif::Frame::from_rgba_speed(w, h, &mut raw, 10);
             frame.delay = delay;
@@ -1427,6 +2533,10 @@ pub fn make_gif(frames: &[RgbaImage], fps: u32, scale: u32) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+pub fn make_gif(frames: &[RgbaImage], fps: u32, scale: u32) -> Result<Vec<u8>> {
+    make_gif_with_durations(frames, fps, None, scale)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1691,5 +2801,359 @@ mod tests {
         assert!(!meta.palette.is_empty());
         assert!(pre_seam.total > 50.0);
         assert!(seam_score(&px_tile).total < 15.0);
+    }
+
+    #[test]
+    fn defringe_matte_cleans_white_fringe_preserves_outline() {
+        let mut img = RgbaImage::new(10, 10);
+        // Dark outline at x=2..8, y=2..8; blue interior at x=3..7, y=3..7
+        for y in 2..8 {
+            for x in 2..8 {
+                let is_border = x == 2 || x == 7 || y == 2 || y == 7;
+                img.put_pixel(
+                    x,
+                    y,
+                    if is_border {
+                        Rgba([20, 18, 30, 255])
+                    } else {
+                        Rgba([40, 110, 220, 255])
+                    },
+                );
+            }
+        }
+        // 1px off-white matte spur at (1, 5)
+        img.put_pixel(1, 5, Rgba([242, 240, 244, 255]));
+        // White-ish fringe pixel adjacent to interior at (8, 5)
+        img.put_pixel(8, 5, Rgba([225, 225, 232, 255]));
+        // Also an off-white fringe next to blue at (8, 4)
+        img.put_pixel(8, 4, Rgba([225, 225, 232, 255]));
+
+        let out = defringe_matte(&img, [255, 255, 255], 0.85);
+        // Dark outline untouched
+        assert_eq!(*out.get_pixel(2, 2), Rgba([20, 18, 30, 255]));
+        // 1px matte spur cleared
+        assert_eq!(out.get_pixel(1, 5)[3], 0);
+        // Fringe darkened toward neighbor
+        assert!(out.get_pixel(8, 5)[0] < 200);
+    }
+
+    #[test]
+    fn frames_from_sheet_ignores_noise_band_and_cut_limb() {
+        let mut sheet = RgbaImage::new(160, 80);
+        // Stray 2px noise band near top
+        for x in 20..30 {
+            sheet.put_pixel(x, 6, Rgba([200, 50, 50, 255]));
+            sheet.put_pixel(x, 7, Rgba([200, 50, 50, 255]));
+        }
+        // Two real frames in main row band y=16..64
+        for f in 0..2 {
+            let x0 = 20 + f * 70;
+            for y in 16..64 {
+                for x in x0..x0 + 24 {
+                    sheet.put_pixel(x, y, Rgba([60, 140, 220, 255]));
+                }
+            }
+        }
+        // Small severed edge fragment right next to frame 0's cut border (connected at x=45..47)
+        for y in 30..34 {
+            for x in 46..48 {
+                sheet.put_pixel(x, y, Rgba([220, 80, 80, 255]));
+            }
+        }
+        let frames = frames_from_sheet(&sheet, 2);
+        assert_eq!(frames.len(), 2);
+        assert!(frames[0].height() >= 40);
+        assert!(frames[1].height() >= 40);
+    }
+
+    #[test]
+    fn stabilize_frames_normalizes_height_and_locks_centroid() {
+        // Frame 0: 12x40 torso centered at x=6
+        let mut f0 = RgbaImage::new(12, 40);
+        for y in 0..40 {
+            for x in 2..10 {
+                f0.put_pixel(x, y, Rgba([50, 120, 220, 255]));
+            }
+        }
+        // Frame 1: 28x50 torso at x=2..10 with a 1px-tall protruding sword blade out to x=27
+        let mut f1 = RgbaImage::new(28, 50);
+        for y in 0..50 {
+            for x in 2..10 {
+                f1.put_pixel(x, y, Rgba([50, 120, 220, 255]));
+            }
+        }
+        for x in 10..28 {
+            f1.put_pixel(x, 22, Rgba([220, 220, 240, 255]));
+            f1.put_pixel(x, 23, Rgba([220, 220, 240, 255]));
+        }
+
+        let stab = stabilize_frames(&[f0, f1], true, "bottom_center", 2);
+        assert_eq!(stab.len(), 2);
+        assert_eq!(stab[0].dimensions(), stab[1].dimensions());
+
+        // Check torso center column in both stabilized frames is within 2px of each other
+        let torso_cx = |im: &RgbaImage| -> f64 {
+            let mut ws = 0.0;
+            let mut xws = 0.0;
+            for x in 0..im.width() {
+                let c = (0..im.height()).filter(|&y| im.get_pixel(x, y)[3] > 127).count();
+                if c > 0 {
+                    let w = (c as f64) * (c as f64);
+                    ws += w;
+                    xws += (x as f64) * w;
+                }
+            }
+            xws / ws
+        };
+        assert!((torso_cx(&stab[0]) - torso_cx(&stab[1])).abs() <= 2.0);
+        let gif = make_gif_with_durations(&stab, 10, Some(&[120, 60]), 1).unwrap();
+        assert!(gif.starts_with(b"GIF89a"));
+    }
+
+    #[test]
+    fn frames_from_sheet_does_not_shear_single_pose_sword() {
+        let mut sheet = RgbaImage::new(320, 64);
+        // 4 poses of width 24
+        for i in 0..4 {
+            let x0 = 20 + i * 56;
+            for y in 12..52 {
+                for x in x0..x0 + 24 {
+                    sheet.put_pixel(x, y, Rgba([60, 140, 220, 255]));
+                }
+            }
+        }
+        // Pose 5: width 32 (~1.33x median width) due to extended sword
+        let x4 = 20 + 4 * 56;
+        for y in 12..52 {
+            for x in x4..x4 + 22 {
+                sheet.put_pixel(x, y, Rgba([60, 140, 220, 255]));
+            }
+        }
+        for x in x4 + 22..x4 + 32 {
+            sheet.put_pixel(x, 28, Rgba([220, 220, 240, 255]));
+        }
+        let frames = frames_from_sheet(&sheet, 6);
+        assert_eq!(frames.len(), 5);
+        assert!(frames[4].width() >= 30);
+    }
+
+    #[test]
+    fn frames_from_sheet_subsamples_extra_poses_without_fusing() {
+        let mut sheet = RgbaImage::new(360, 64);
+        for i in 0..9 {
+            let x0 = 18 + i * 36;
+            for y in 12..52 {
+                for x in x0..x0 + 18 {
+                    sheet.put_pixel(x, y, Rgba([200, 70, 90, 255]));
+                }
+            }
+        }
+        let frames = frames_from_sheet(&sheet, 6);
+        assert_eq!(frames.len(), 6);
+        for f in &frames {
+            assert!(f.width() <= 20, "expected single pose width, got {}", f.width());
+        }
+    }
+
+    #[test]
+    fn strip_floor_line_removes_spanning_bar_preserves_feet() {
+        let mut sheet = RgbaImage::new(200, 64);
+        // Two sprites standing on a 2px continuous black floor bar at y=50..52
+        for s in 0..2 {
+            let x0 = 30 + s * 100;
+            for y in 20..50 {
+                for x in x0..x0 + 20 {
+                    sheet.put_pixel(x, y, Rgba([60, 120, 220, 255]));
+                }
+            }
+        }
+        for y in 50..52 {
+            for x in 0..200 {
+                sheet.put_pixel(x, y, Rgba([10, 10, 15, 255]));
+            }
+        }
+        let cleaned = strip_floor_line(&sheet);
+        assert_eq!(cleaned.get_pixel(90, 50)[3], 0);
+        assert_eq!(cleaned.get_pixel(35, 49)[3], 255);
+        assert_eq!(frames_from_sheet(&cleaned, 2).len(), 2);
+    }
+
+    #[test]
+    fn stabilize_frames_with_elevations_preserves_jump_height() {
+        let f_ground = RgbaImage::from_pixel(16, 20, Rgba([50, 150, 220, 255]));
+        let f_air = RgbaImage::from_pixel(16, 20, Rgba([50, 150, 220, 255]));
+        let stab = stabilize_frames_with_elevations(&[(f_ground, 0), (f_air, 24)], false, "bottom_center", true, 2);
+        assert_eq!(stab.len(), 2);
+        assert_eq!(stab[0].dimensions(), stab[1].dimensions());
+        let top_opaque = |im: &RgbaImage| -> u32 {
+            (0..im.height()).find(|&y| (0..im.width()).any(|x| im.get_pixel(x, y)[3] > 127)).unwrap_or(999)
+        };
+        assert!(top_opaque(&stab[1]) + 20 <= top_opaque(&stab[0]));
+    }
+
+    #[test]
+    fn prepare_wan_start_plate_pads_on_white_with_margin() {
+        let sprite = RgbaImage::from_pixel(32, 32, Rgba([40, 180, 240, 255]));
+        let plate = prepare_wan_start_plate(&sprite, 256, "bottom_center");
+        assert_eq!(plate.dimensions(), (256, 256));
+        assert_eq!(*plate.get_pixel(0, 0), Rgba([255, 255, 255, 255]));
+        assert_eq!(*plate.get_pixel(128, 160), Rgba([40, 180, 240, 255]));
+    }
+
+    #[test]
+    fn pick_video_keyframes_captures_full_arc_and_loop_end() {
+        let mut raw = Vec::new();
+        for i in 0..17 {
+            let v = if i <= 8 { (i * 25) as u8 } else { ((16 - i) * 25) as u8 };
+            raw.push(RgbaImage::from_pixel(16, 16, Rgba([v, v, v, 255])));
+        }
+        let picked = pick_video_keyframes(&raw, 6, true);
+        assert_eq!(picked.len(), 6);
+        assert_eq!(picked[0].get_pixel(0, 0)[0], 0);
+        assert_eq!(picked[5].get_pixel(0, 0)[0], 0);
+    }
+
+    #[test]
+    fn compute_frame_elevations_detects_jump_height() {
+        let mut f0 = RgbaImage::new(32, 64);
+        let mut f1 = RgbaImage::new(32, 64);
+        for y in 40..60 {
+            for x in 10..20 {
+                f0.put_pixel(x, y, Rgba([200, 100, 50, 255]));
+            }
+        }
+        for y in 16..36 {
+            for x in 10..20 {
+                f1.put_pixel(x, y, Rgba([200, 100, 50, 255]));
+            }
+        }
+        let elevs = compute_frame_elevations(&[f0, f1]);
+        assert_eq!(elevs, vec![0, 24]);
+    }
+
+    #[test]
+    fn pick_video_keyframes_skips_frozen_stretch_and_captures_motion_peak() {
+        let mut raw = Vec::new();
+        // Frames 0..10: frozen at value 0
+        for _ in 0..11 {
+            raw.push(RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 255])));
+        }
+        // Frames 11..20: rapid motion ramp 25..250
+        for j in 1..=10 {
+            let v = (j * 25).min(250) as u8;
+            raw.push(RgbaImage::from_pixel(16, 16, Rgba([v, v, v, 255])));
+        }
+        let picked = pick_video_keyframes(&raw, 6, false);
+        assert_eq!(picked.len(), 6);
+        assert_eq!(picked[0].get_pixel(0, 0)[0], 0);
+        // Most interior frames (indices 1..4) must come from the moving stretch (> 0), not all frozen at 0
+        let moving_count = picked[1..5].iter().filter(|im| im.get_pixel(0, 0)[0] > 0).count();
+        assert!(moving_count >= 3, "expected >= 3 moving keyframes, got {moving_count}");
+        assert_eq!(picked[5].get_pixel(0, 0)[0], 250);
+    }
+
+    #[test]
+    fn contrasting_key_color_avoids_sprite_palette() {
+        let green_slime = RgbaImage::from_pixel(16, 16, Rgba([10, 225, 60, 255]));
+        assert_ne!(pick_contrasting_key_color(&green_slime), [0, 230, 64]);
+
+        let crimson_mage = RgbaImage::from_pixel(16, 16, Rgba([200, 25, 45, 255]));
+        assert_ne!(pick_contrasting_key_color(&crimson_mage), [240, 0, 240]);
+
+        let plate = prepare_wan_start_plate_with_bg(&crimson_mage, 256, "bottom_center", [0, 230, 64], 0.68);
+        assert_eq!(*plate.get_pixel(0, 0), Rgba([0, 230, 64, 255]));
+        assert_eq!(*plate.get_pixel(128, 150), Rgba([200, 25, 45, 255]));
+    }
+
+    #[test]
+    fn remove_enclosed_pure_bg_clears_leg_pocket_preserves_armor_highlight() {
+        let mut img = RgbaImage::from_pixel(32, 32, Rgba([120, 125, 135, 255]));
+        // Dark-outlined white pocket with 1px AA light-gray fringe (simulating trapped white bg between legs)
+        for y in 18..29 {
+            for x in 9..20 {
+                let is_outline = y == 18 || y == 28 || x == 9 || x == 19;
+                let is_aa = y == 19 || y == 27 || x == 10 || x == 18;
+                if is_outline {
+                    img.put_pixel(x, y, Rgba([10, 10, 14, 255]));
+                } else if is_aa {
+                    img.put_pixel(x, y, Rgba([205, 205, 205, 255]));
+                } else {
+                    img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+        // Bright armor highlight inside mid-gray armor (< 2% of opaque area, must NOT be erased even next to dark outline)
+        for y in 6..8 {
+            for x in 11..13 {
+                img.put_pixel(x, y, Rgba([252, 252, 255, 255]));
+            }
+        }
+        let cleaned = remove_enclosed_pure_bg(&img, [255, 255, 255], 22);
+        assert_eq!(cleaned.get_pixel(14, 23)[3], 0, "large leg pocket (>= 4% area) should be erased");
+        assert_eq!(cleaned.get_pixel(10, 23)[3], 0, "AA fringe inside leg pocket should be erased");
+        assert_eq!(cleaned.get_pixel(11, 6)[3], 255, "small armor highlight must stay opaque");
+    }
+
+    #[test]
+    fn pick_video_keyframes_ex_cyclic_locks_first_period_without_seam_duplicate() {
+        // 33 frames with 2 cycles (period T = 15):
+        // Upper body constant, lower half encodes leg phase with half-cycle dip at t=9 (0.85 * peak)
+        // and true full-cycle return at t=15 and t=30 (0.30 * peak).
+        let vals = [
+            0u8, 40, 80, 120, 160, 200, 190, 175, 165, 160, 170, 185, 150, 100, 50,
+            25, 60, 100, 140, 180, 200, 185, 170, 160, 175, 190, 145, 95, 50, 25,
+            25, 70, 120,
+        ];
+        let mut raw = Vec::new();
+        for &v in &vals {
+            let mut im = RgbaImage::from_pixel(16, 16, Rgba([80, 80, 80, 255]));
+            for y in 8..16 {
+                for x in 0..16 {
+                    im.put_pixel(x, y, Rgba([v, v, v, 255]));
+                }
+            }
+            raw.push(im);
+        }
+        let picked = pick_video_keyframes_ex(&raw, 6, true, true);
+        assert_eq!(picked.len(), 6);
+        assert_eq!(picked[0].get_pixel(0, 12)[0], 0);
+        // Must lock onto Cycle 1 [0..15) so last frame is from recovery before t=15 (not t=0/t=30 duplicate and not t=25+ cycle 2)
+        assert_ne!(picked[5].get_pixel(0, 12)[0], 0);
+        assert!(picked[5].get_pixel(0, 12)[0] == 50 || picked[5].get_pixel(0, 12)[0] == 100);
+    }
+
+    #[test]
+    fn chroma_key_removes_dark_green_shadow_preserves_sprite() {
+        let mut img = RgbaImage::from_pixel(16, 16, Rgba([0, 255, 0, 255]));
+        for x in 4..12 {
+            img.put_pixel(x, 13, Rgba([10, 80, 24, 255])); // #0A5018 dark green cast shadow
+        }
+        for y in 4..12 {
+            for x in 5..11 {
+                img.put_pixel(x, y, Rgba([190, 60, 60, 255])); // red armor
+            }
+        }
+        img.put_pixel(7, 7, Rgba([210, 215, 225, 255])); // silver highlight
+        let keyed = chroma_key(&img, Some([0, 255, 0]), 64, 0, "global");
+        assert_eq!(keyed.get_pixel(0, 0)[3], 0);
+        assert_eq!(keyed.get_pixel(6, 13)[3], 0, "dark-green shadow should be keyed");
+        assert_eq!(keyed.get_pixel(7, 7)[3], 255, "silver highlight must stay opaque");
+        assert_eq!(keyed.get_pixel(6, 6)[3], 255, "red pixel must stay opaque");
+    }
+
+    #[test]
+    fn strip_floor_line_keeps_colorful_rubble_strips_dark_bar() {
+        let mut img = RgbaImage::new(20, 20);
+        // Wide colorful rubble band at y=14 (must NOT be stripped)
+        for x in 1..19 {
+            img.put_pixel(x, 14, Rgba([220, 130, 60, 255]));
+        }
+        // Solid dark floor bar at y=18 (MUST be stripped)
+        for x in 1..19 {
+            img.put_pixel(x, 18, Rgba([12, 12, 16, 255]));
+        }
+        let cleaned = strip_floor_line(&img);
+        assert_eq!(cleaned.get_pixel(10, 14)[3], 255, "colorful rubble must stay");
+        assert_eq!(cleaned.get_pixel(10, 18)[3], 0, "dark floor bar must be stripped");
     }
 }

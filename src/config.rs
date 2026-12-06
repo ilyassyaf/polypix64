@@ -108,14 +108,19 @@ pub struct PipelineSettings {
     pub prompt_prefix: String,
     pub prompt_suffix: String,
     pub wan_unet: String,
+    pub wan_unet_low: String,
     pub wan_clip: String,
     pub wan_vae: String,
     pub wan_shift: f64,
+    pub video_workflow_profile: String,
     pub video_steps: u32,
     pub video_cfg: f64,
     pub video_sampler: String,
     pub video_scheduler: String,
     pub video_negative_prompt: String,
+    pub video_accel_lora_high: String,
+    pub video_accel_lora_low: String,
+    pub video_accel_lora_strength: f64,
     pub video_lora: String,
     pub video_lora_strength: f64,
     pub color_space: String,
@@ -147,14 +152,19 @@ impl Default for PipelineSettings {
             prompt_prefix: String::new(),
             prompt_suffix: String::new(),
             wan_unet: "wan2.2_ti2v_5B_fp8.safetensors".to_string(),
+            wan_unet_low: String::new(),
             wan_clip: "umt5_xxl_fp8_e4m3fn_scaled.safetensors".to_string(),
             wan_vae: "wan2.2_vae.safetensors".to_string(),
             wan_shift: 8.0,
+            video_workflow_profile: "wan22_ti2v_5b".to_string(),
             video_steps: 20,
             video_cfg: 5.0,
             video_sampler: "uni_pc".to_string(),
             video_scheduler: "simple".to_string(),
-            video_negative_prompt: "blurry, photographic, realistic, static, frozen, watermark".to_string(),
+            video_negative_prompt: "stiff, frozen, static pose, deformed, distorted, extra limbs, melting, explosion, blurry, photographic, realistic, camera pan, camera zoom, watermark".to_string(),
+            video_accel_lora_high: String::new(),
+            video_accel_lora_low: String::new(),
+            video_accel_lora_strength: 1.0,
             video_lora: String::new(),
             video_lora_strength: 1.0,
             color_space: "oklab".to_string(),
@@ -380,16 +390,25 @@ impl AppConfig {
             self.pipeline.prompt_suffix = v.to_string();
         }
         if let Some(v) = map.get("wan_unet").and_then(|v| v.as_str()) {
-            self.pipeline.wan_unet = v.to_string();
+            self.pipeline.wan_unet = v.trim().to_string();
+        }
+        if let Some(v) = map.get("wan_unet_low").and_then(|v| v.as_str()) {
+            self.pipeline.wan_unet_low = v.trim().to_string();
         }
         if let Some(v) = map.get("wan_clip").and_then(|v| v.as_str()) {
-            self.pipeline.wan_clip = v.to_string();
+            self.pipeline.wan_clip = v.trim().to_string();
         }
         if let Some(v) = map.get("wan_vae").and_then(|v| v.as_str()) {
-            self.pipeline.wan_vae = v.to_string();
+            self.pipeline.wan_vae = v.trim().to_string();
         }
         if let Some(v) = map.get("wan_shift").and_then(|v| v.as_f64()) {
             self.pipeline.wan_shift = v.clamp(0.5, 15.0);
+        }
+        if let Some(v) = map.get("video_workflow_profile").and_then(|v| v.as_str()) {
+            let trimmed = v.trim();
+            if matches!(trimmed, "wan22_ti2v_5b" | "wan22_i2v_14b_moe") {
+                self.pipeline.video_workflow_profile = trimmed.to_string();
+            }
         }
         if let Some(v) = map.get("video_steps").and_then(|v| v.as_u64()) {
             self.pipeline.video_steps = (v as u32).clamp(1, 60);
@@ -405,6 +424,15 @@ impl AppConfig {
         }
         if let Some(v) = map.get("video_negative_prompt").and_then(|v| v.as_str()) {
             self.pipeline.video_negative_prompt = v.to_string();
+        }
+        if let Some(v) = map.get("video_accel_lora_high").and_then(|v| v.as_str()) {
+            self.pipeline.video_accel_lora_high = v.trim().to_string();
+        }
+        if let Some(v) = map.get("video_accel_lora_low").and_then(|v| v.as_str()) {
+            self.pipeline.video_accel_lora_low = v.trim().to_string();
+        }
+        if let Some(v) = map.get("video_accel_lora_strength").and_then(|v| v.as_f64()) {
+            self.pipeline.video_accel_lora_strength = v.clamp(-2.0, 2.0);
         }
         if let Some(v) = map.get("video_lora").and_then(|v| v.as_str()) {
             self.pipeline.video_lora = v.trim().to_string();

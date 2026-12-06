@@ -174,7 +174,13 @@
         <div class="row2">
           <label class="field"><span class="label">Facing</span><select id="genFacing"></select></label>
           <label class="field"><span class="label">Backdrop</span>
-            <select id="genBackdrop"><option value="transparent">Transparent</option><option value="scene">Scene</option></select>
+            <select id="genBackdrop">
+              <option value="chroma_auto" selected>Chroma Auto (Greenscreen)</option>
+              <option value="chroma_green">Chroma Green (#00FF00)</option>
+              <option value="chroma_magenta">Chroma Magenta (#FF00FF)</option>
+              <option value="transparent">White (#FFFFFF)</option>
+              <option value="scene">Scene</option>
+            </select>
           </label>
         </div>
         <div class="row2">
@@ -261,6 +267,7 @@
             <option>16</option><option>24</option><option>32</option><option>48</option>
             <option selected>64</option><option>96</option><option>128</option><option>192</option>
             <option>256</option><option>512</option>
+            <option value="original">Original (AI)</option>
           </select>
         </label>
         <label class="field"><span class="label">Colours</span>
@@ -276,8 +283,74 @@
         <label class="field"><span class="label">Palette</span><select id="animPalette"></select></label>
       </div>
       <div class="row2">
+        <label class="field"><span class="label">Anchor</span>
+          <select id="animAnchor">
+            <option value="auto" selected>Auto (by motion)</option>
+            <option value="bottom_center">Grounded (feet)</option>
+            <option value="center">Centered (flying/VFX)</option>
+          </select>
+        </label>
         <label class="field"><span class="label">Seed</span><input id="animSeed" placeholder="random" inputmode="numeric" /></label>
-        <label class="check" style="padding-top:18px"><input type="checkbox" id="animOutline" /> 1px outline</label>
+      </div>
+      <div class="toggles">
+        <label class="check" title="Anticipation, action, follow-through &amp; beat timings"><input type="checkbox" id="animImpact" checked /> high impact</label>
+        <label class="check" title="Median height &amp; torso center-of-mass stabilization"><input type="checkbox" id="animStabilize" checked /> stabilize</label>
+        <label class="check" title="Lock palette from active canvas sprite"><input type="checkbox" id="animLockPalette" /> lock canvas palette</label>
+        <label class="check"><input type="checkbox" id="animOutline" /> 1px outline</label>
+        <label class="check"><input type="checkbox" id="animAdvanced" /> more options</label>
+        <label class="check" title="Send prompt verbatim with no automatic clauses"><input type="checkbox" id="animRawPrompt" /> raw prompt</label>
+      </div>
+      <div class="advanced" id="animAdvancedBox">
+        <div class="row2">
+          <label class="field"><span class="label">Outline</span>
+            <select id="animOutlineMode">
+              <option value="none" selected>None</option>
+              <option value="dark">Dark (#14121f)</option>
+              <option value="selective">Selective (tinted)</option>
+              <option value="custom">Custom colour</option>
+              <option value="inline">Inline (inner)</option>
+            </select>
+          </label>
+          <label class="field"><span class="label">Outline colour</span>
+            <input type="color" id="animOutlineColor" value="#14121f" title="Custom outline colour" />
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Key tol <b id="animKeyTolVal">52</b></span>
+            <input type="range" id="animKeyTol" min="10" max="120" value="52" />
+          </label>
+          <label class="field"><span class="label">Erode px</span>
+            <select id="animErode"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Shading</span><select id="animShading"></select></label>
+          <label class="field"><span class="label">Facing</span><select id="animFacing"></select></label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Dither</span>
+            <select id="animDitherMethod">
+              <option value="none" selected>None</option>
+              <option value="bayer2">Bayer 2×2</option>
+              <option value="bayer4">Bayer 4×4</option>
+              <option value="bayer8">Bayer 8×8</option>
+              <option value="floyd">Floyd-Steinberg</option>
+              <option value="atkinson">Atkinson</option>
+            </select>
+          </label>
+          <label class="field"><span class="label">Colour space</span>
+            <select id="animColorSpace">
+              <option value="oklab" selected>Oklab</option>
+              <option value="rgb">RGB</option>
+            </select>
+          </label>
+        </div>
+        <div class="row2">
+          <label class="field"><span class="label">Neg preset</span><select id="animNegPreset"></select></label>
+          <label class="field"><span class="label">Negative prompt</span><input id="animNegative" placeholder="blurry, 3d render…" /></label>
+        </div>
+        <button class="btn ghost tiny" id="btnAnimPreviewPrompt" type="button">Preview compiled prompt</button>
+        <p class="hint" id="animPromptPreviewText" hidden></p>
       </div>
       <label class="check"><input type="checkbox" id="animTurnaround" /> RPG character turnaround (4-dir / 8-dir)</label>
       <div class="video-opts" id="turnOpts" hidden>
@@ -291,12 +364,12 @@
         </div>
         <label class="check"><input type="checkbox" id="animTurnFromCanvas" checked /> reference-lock active canvas sprite</label>
       </div>
-      <label class="check"><input type="checkbox" id="animVideo" /> video model — Wan 2.2 (minutes, real motion)</label>
+      <label class="check"><input type="checkbox" id="animVideo" /> Wan 2.2 Video (real continuous 12-principles motion)</label>
       <div class="video-opts" id="videoOpts" hidden>
-        <label class="check"><input type="checkbox" id="animFromCanvas" /> start from the sprite on the canvas</label>
+        <label class="check"><input type="checkbox" id="animFromCanvas" checked /> start from the sprite on the canvas</label>
         <label class="check"><input type="checkbox" id="animLoop" checked /> seamless loop (matches start &amp; end)</label>
-        <label class="field"><span class="label">Motion gain <b id="animGainVal">1.8</b>×</span>
-          <input type="range" id="animGain" min="1" max="2.5" step="0.1" value="1.8" />
+        <label class="field"><span class="label">Motion gain <b id="animGainVal">1.4</b>×</span>
+          <input type="range" id="animGain" min="1" max="2.0" step="0.1" value="1.4" />
         </label>
         <div class="row2">
           <label class="field"><span class="label">Video res</span>
@@ -616,6 +689,7 @@
 <footer class="timeline">
   <div class="tl-head">
     <span class="tl-title">Frames</span>
+    <button class="btn ghost tiny" id="btnClipPicker" hidden title="Change frame count, FPS, and pick raw frames from the generated clip">🎞 Clip</button>
     <button class="btn ghost tiny" id="btnAddFrame">+ frame</button>
     <button class="btn ghost tiny" id="btnDupFrame">duplicate</button>
     <button class="btn ghost tiny" id="btnMoveFrameL" title="Move frame left">◀</button>
@@ -894,13 +968,30 @@
           <input id="setPromptSuffix" placeholder="e.g. game-ready sprite" />
         </label>
       </div>
+      <div class="row2">
+        <label class="field"><span class="label">Video Profile</span>
+          <select id="setVideoProfile">
+            <option value="wan22_ti2v_5b">Wan 2.2 TI2V 5B (Single-stage)</option>
+            <option value="wan22_i2v_14b_moe">Wan 2.2 I2V-14B MoE (GGUF + 4-step)</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Wan VAE</span><select id="setWanVae"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Wan UNet (High-Noise)</span><select id="setWanUnet"></select></label>
+        <label class="field"><span class="label">Wan UNet (Low-Noise, MoE)</span><select id="setWanUnetLow"></select></label>
+      </div>
       <div class="row3">
         <label class="field"><span class="label">Video Steps</span><input type="number" id="setVidSteps" min="1" max="60" /></label>
         <label class="field"><span class="label">Video CFG</span><input type="number" id="setVidCfg" step="0.5" min="0.5" max="20" /></label>
         <label class="field"><span class="label">Wan Shift</span><input type="number" id="setWanShift" step="0.5" min="0.5" max="15" /></label>
       </div>
       <div class="row2">
-        <label class="field"><span class="label">Video LoRA (4-step distilled)</span><select id="setVideoLora"></select></label>
+        <label class="field"><span class="label">Accel LoRA (High-Noise)</span><select id="setVidAccelHigh"></select></label>
+        <label class="field"><span class="label">Accel LoRA (Low-Noise)</span><select id="setVidAccelLow"></select></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Sprite Video LoRA</span><select id="setVideoLora"></select></label>
         <label class="field"><span class="label">Video LoRA str</span><input type="number" id="setVideoLoraStr" step="0.05" min="-2" max="2" /></label>
       </div>
       <div class="row3">
@@ -991,6 +1082,31 @@
     </label>
     <button class="btn primary" id="palImportSave">Save palette</button>
     <button class="btn ghost" id="palImportClose">close</button>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ clip picker modal -->
+<div class="modal" id="clipPickerModal">
+  <div class="modal-card clip-modal-card">
+    <h2>Pick Clip Frames &amp; Timing</h2>
+    <div class="clip-toolbar">
+      <span class="label">Auto count:</span>
+      <button class="chip" type="button" data-auto-frames="4">4</button>
+      <button class="chip" type="button" data-auto-frames="6">6</button>
+      <button class="chip" type="button" data-auto-frames="8">8</button>
+      <button class="chip" type="button" data-auto-frames="12">12</button>
+      <label class="fps" style="margin-left:8px">FPS <input type="number" id="clipFps" value="10" min="4" max="30" style="width:52px" /></label>
+      <label class="check"><input type="checkbox" id="clipLoop" checked /> loop</label>
+      <label class="check"><input type="checkbox" id="clipImpact" checked /> impact</label>
+      <span class="spacer"></span>
+      <span class="hint" id="clipSelCount">0 selected</span>
+      <button class="btn ghost tiny" id="clipClear" type="button">Clear</button>
+    </div>
+    <div class="clip-grid" id="clipGrid"></div>
+    <div class="row2">
+      <button class="btn primary" id="clipApply" type="button">Apply Selection</button>
+      <button class="btn ghost" id="clipClose" type="button">Close</button>
+    </div>
   </div>
 </div>
 

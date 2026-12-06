@@ -71,17 +71,17 @@ pub const LIGHTINGS: &[(&str, &str, &str)] = &[
     ("even", "Even / Diffuse", "soft even ambient lighting, no harsh cast shadows"),
 ];
 
-pub const MOTION_PRESETS: &[(&str, &str, &str, u32, u32)] = &[
-    ("walk", "Walk", "walking cycle, smooth loop", 6, 10),
-    ("idle", "Idle", "subtle breathing idle stance, gentle bob, smooth loop", 4, 6),
-    ("run", "Run", "fast running sprint cycle, leaning forward, smooth loop", 6, 12),
-    ("jump", "Jump", "jump sequence: crouch anticipation, leap up, midair, landing", 6, 10),
-    ("slash", "Slash", "melee weapon slash: wind up, wide swing arc, follow through, recover", 6, 12),
-    ("cast", "Cast", "spell casting: raise arms, gather glowing energy, release burst", 6, 10),
-    ("hurt", "Hurt", "hit reaction recoil, stagger back, recover stance", 4, 10),
-    ("death", "Death", "defeat collapse, fall to the ground, fade", 6, 8),
-    ("fly", "Fly / Hover", "wing flap or hovering bob in place, smooth loop", 6, 10),
-    ("spin", "Spin", "360-degree spinning rotation loop", 8, 12),
+pub const MOTION_PRESETS: &[(&str, &str, &str, u32, u32, &str)] = &[
+    ("walk", "Walk", "continuous walking cycle: right step contact, passing stride, left step contact, passing stride back to start", 6, 10, "bottom_center"),
+    ("idle", "Idle", "subtle breathing idle stance: neutral ready pose, slight inhale rise, gentle exhale settle back to start", 4, 6, "bottom_center"),
+    ("run", "Run", "continuous sprinting cycle: forward lean drive, airborne stretch, opposite stride drive, smooth loop to start", 6, 12, "bottom_center"),
+    ("jump", "Jump", "continuous jump sequence: crouch anticipation, upward launch, midair apex, crouched landing reaction, rise back to ready", 6, 10, "bottom_center"),
+    ("slash", "Slash", "continuous melee slash: ready stance, coiled backswing anticipation, forward sword slash action, low lunge follow-through, weight shift reaction, recover to ready stance", 6, 12, "bottom_center"),
+    ("cast", "Cast", "continuous spell casting: ready stance, crouched charge anticipation, forward cast thrust action, recoil follow-through, recover to ready stance", 6, 10, "bottom_center"),
+    ("hurt", "Hurt", "continuous hit reaction: knockback impact flinch, staggered reaction, bracing follow-through, recover to ready stance", 4, 10, "bottom_center"),
+    ("death", "Death", "sequential defeat collapse: hit recoil, buckling knees anticipation, falling mid-collapse, ground impact reaction, settled defeated pose", 6, 8, "bottom_center"),
+    ("fly", "Fly / Hover", "continuous hovering flight cycle: neutral hover, wing upstroke anticipation, downstroke lift, apex follow-through, buoyant dip back to start", 6, 10, "center"),
+    ("spin", "Spin", "continuous 360-degree rotation loop: evenly stepped turn through front, side, back, opposite side, returning to start", 8, 12, "center"),
 ];
 
 pub const NEGATIVE_PRESETS: &[(&str, &str, &str)] = &[
@@ -92,6 +92,24 @@ pub const NEGATIVE_PRESETS: &[(&str, &str, &str)] = &[
 ];
 
 pub const TRANSPARENT_BACKDROP: &str = "isolated on a plain flat solid white background, the background is empty white #FFFFFF edge to edge, no scenery, no frame, no border, no ground, no shadow";
+
+pub const CHROMA_GREEN_BACKDROP: &str = "isolated on a flat shadowless studio chroma greenscreen #00FF00 background, completely shadowless, the entire background is flat solid green #00FF00 edge to edge including empty space between legs and arms, even neutral studio lighting with no green reflection on character, no scenery, no frame, no border, no floor, no ground line, no drop shadow";
+
+pub const CHROMA_MAGENTA_BACKDROP: &str = "isolated on a flat shadowless studio chroma magenta screen #FF00FF background, completely shadowless, the entire background is flat solid magenta #FF00FF edge to edge including empty space between legs and arms, even neutral studio lighting with no pink reflection on character, no scenery, no frame, no border, no floor, no ground line, no drop shadow";
+
+pub fn pick_prompt_chroma_backdrop(subject: &str) -> &'static str {
+    let low = subject.to_ascii_lowercase();
+    const GREEN_WORDS: &[&str] = &[
+        "green", "emerald", "forest", "slime", "goblin", "orc", "leaf", "leaves", "plant", "tree",
+        "frog", "moss", "jade", "toxic", "poison", "ranger", "elf", "druid", "cactus", "turtle",
+        "lizard", "vine", "grass",
+    ];
+    if has_word(&low, GREEN_WORDS) {
+        "chroma_magenta"
+    } else {
+        "chroma_green"
+    }
+}
 
 fn lookup_triple<'a>(table: &'a [(&str, &str, &str)], id: &str) -> &'a str {
     table
@@ -159,10 +177,16 @@ pub fn build_sprite_prompt(
     let h = height.unwrap_or(size);
     let sh = lookup_triple(SHADINGS, shading);
     let lt = lookup_triple(LIGHTINGS, lighting);
-    let bd = if backdrop == "scene" {
-        "detailed pixel art background"
+    let resolved_backdrop = if backdrop == "chroma_auto" {
+        pick_prompt_chroma_backdrop(subject)
     } else {
-        TRANSPARENT_BACKDROP
+        backdrop
+    };
+    let bd = match resolved_backdrop {
+        "scene" => "detailed pixel art background",
+        "chroma_green" => CHROMA_GREEN_BACKDROP,
+        "chroma_magenta" => CHROMA_MAGENTA_BACKDROP,
+        _ => TRANSPARENT_BACKDROP,
     };
     let mut parts: Vec<String> = vec![
         "Pixel art style.".into(),
@@ -183,6 +207,284 @@ pub fn build_sprite_prompt(
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
+pub fn resolve_anim_anchor(anchor: &str, style: &str, motion: &str) -> &'static str {
+    match anchor.trim().to_ascii_lowercase().as_str() {
+        "center" | "centered" => "center",
+        "bottom_center" | "grounded" | "bottom" => "bottom_center",
+        "top_center" | "top" => "top_center",
+        _ => {
+            if matches!(style, "effect" | "item" | "weapon" | "ui") {
+                return "center";
+            }
+            let m = motion.to_ascii_lowercase();
+            let words: Vec<&str> = m
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            const FLOATING_WORDS: &[&str] = &[
+                "fly", "flying", "hover", "hovering", "float", "floating",
+                "spin", "spinning", "rotate", "rotating", "orb", "orbs",
+                "fireball", "ghost", "wing", "wings", "winged", "spell",
+                "vfx", "aura", "projectile",
+            ];
+            if words.iter().any(|w| FLOATING_WORDS.contains(w)) {
+                "center"
+            } else {
+                "bottom_center"
+            }
+        }
+    }
+}
+
+pub fn compute_beat_durations(motion: &str, frames: usize, fps: u32, impact: bool) -> Vec<u32> {
+    if frames == 0 {
+        return vec![];
+    }
+    let base_ms = (1000.0 / fps.clamp(1, 60) as f32).round().max(20.0) as u32;
+    if !impact || frames < 3 {
+        return vec![base_ms; frames];
+    }
+    let m = motion.to_ascii_lowercase();
+    let curve: &[f32] = if ["slash", "attack", "swing", "strike", "punch", "kick", "shoot"]
+        .iter()
+        .any(|k| m.contains(k))
+    {
+        &[0.75, 1.40, 0.55, 1.45, 0.75, 0.80]
+    } else if ["jump", "leap", "hop", "bounce"].iter().any(|k| m.contains(k)) {
+        &[0.95, 1.30, 0.70, 1.25, 1.30, 0.95]
+    } else if ["cast", "spell", "magic", "charge", "beam", "burst"]
+        .iter()
+        .any(|k| m.contains(k))
+    {
+        &[0.95, 1.30, 0.60, 1.40, 0.90, 1.00]
+    } else if ["hurt", "hit", "recoil", "stagger", "damage"]
+        .iter()
+        .any(|k| m.contains(k))
+    {
+        &[1.55, 0.65, 0.95, 1.15]
+    } else if ["death", "die", "defeat", "collapse", "fall"]
+        .iter()
+        .any(|k| m.contains(k))
+    {
+        &[1.25, 0.75, 0.70, 1.15, 1.35, 1.80]
+    } else if ["explode", "explosion", "blast", "shatter", "crumble", "destroy"]
+        .iter()
+        .any(|k| m.contains(k))
+    {
+        &[1.10, 0.55, 0.55, 0.90, 1.25, 1.65]
+    } else {
+        return vec![base_ms; frames];
+    };
+
+    (0..frames)
+        .map(|i| {
+            let t = (i as f32 / (frames - 1) as f32) * (curve.len() - 1) as f32;
+            let i0 = (t.floor() as usize).min(curve.len() - 1);
+            let i1 = (i0 + 1).min(curve.len() - 1);
+            let frac = t - i0 as f32;
+            let mult = curve[i0] * (1.0 - frac) + curve[i1] * frac;
+            ((base_ms as f32 * mult).round() as u32).clamp(35, 2000)
+        })
+        .collect()
+}
+
+fn has_word(haystack: &str, words: &[&str]) -> bool {
+    haystack
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .any(|w| words.contains(&w))
+}
+
+fn format_beats(beats: &[&str], target_frames: u32) -> String {
+    let n = target_frames.max(2) as usize;
+    if n == beats.len() {
+        return beats
+            .iter()
+            .enumerate()
+            .map(|(i, b)| format!("frame {}: {b}", i + 1))
+            .collect::<Vec<_>>()
+            .join("; ");
+    }
+    (0..n)
+        .map(|i| {
+            let bi = if n == 1 {
+                0
+            } else {
+                ((i as f32 * (beats.len() - 1) as f32) / (n - 1) as f32).round() as usize
+            };
+            format!("frame {}: {}", i + 1, beats[bi.min(beats.len() - 1)])
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub fn build_keyframe_sequence(motion: &str, frames: u32, facing: &str, impact: bool) -> String {
+    let dir_lbl = match facing.trim().to_ascii_lowercase().as_str() {
+        "left" => "facing left",
+        "front" => "facing forward",
+        _ => "facing right",
+    };
+    if !impact {
+        return format!(
+            "continuous {frames}-frame sequence reading left to right ({dir_lbl}), subtle smooth transitions ending back at frame 1 pose"
+        );
+    }
+    let m = motion.to_ascii_lowercase();
+    if has_word(&m, &["slash", "attack", "swing", "strike", "punch", "kick", "sword", "blade"]) {
+        if frames <= 4 {
+            return format_beats(
+                &[
+                    "(anticipation) coiled backswing pulling weapon behind shoulder",
+                    "(action) explosive forward slash arc",
+                    "(follow-through) full forward lunge momentum with weapon extended low",
+                    "(recovery) pulling weapon back up to balanced ready stance",
+                ],
+                frames,
+            );
+        }
+        if frames <= 6 {
+            let ready = format!("(ready) balanced combat stance {dir_lbl} holding weapon ready");
+            let beats5: Vec<&str> = vec![
+                &ready,
+                "(anticipation) coiled backswing, torso twisted back, weapon raised behind shoulder",
+                "(action) explosive forward lunge slicing weapon in a clean wide arc",
+                "(follow-through) full forward momentum overshoot, weapon extended low ahead",
+                "(recovery) shifting weight back and returning smoothly to balanced ready stance matching frame 1",
+            ];
+            let beats6: Vec<&str> = vec![
+                &ready,
+                "(anticipation) coiled backswing, torso twisted back, weapon raised behind shoulder",
+                "(action) explosive forward lunge slicing weapon in a clean wide arc",
+                "(follow-through) full forward momentum overshoot, weapon extended low ahead",
+                "(reaction) shifting weight back, lifting weapon from low follow-through",
+                "(recovery) returning smoothly to balanced ready stance matching frame 1",
+            ];
+            return format_beats(if frames == 5 { &beats5 } else { &beats6 }, frames);
+        }
+        let ready = format!("(ready) balanced combat stance {dir_lbl} holding weapon ready");
+        let beats8: Vec<&str> = vec![
+            &ready,
+            "(anticipation) starting backswing, pulling weapon back",
+            "(anticipation peak) full coiled backswing behind shoulder",
+            "(action) explosive forward slash swing",
+            "(action peak) wide extended strike impact",
+            "(follow-through) low forward lunge momentum overshoot",
+            "(reaction) pulling weight back and raising weapon",
+            "(recovery) returning smoothly to balanced ready stance matching frame 1",
+        ];
+        return format_beats(&beats8, frames);
+    }
+    if has_word(&m, &["jump", "leap", "hop", "bounce"]) {
+        return format_beats(
+            &[
+                "(ready) balanced standing pose",
+                "(anticipation) deep crouch squash preparing to spring",
+                "(action) explosive upward launch stretch",
+                "(apex) tucked midair peak",
+                "(reaction) heavy crouched landing absorbing impact",
+                "(recovery) rising smoothly back to standing pose matching frame 1",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["cast", "spell", "magic", "charge", "beam", "burst"]) {
+        return format_beats(
+            &[
+                "(ready) balanced stance",
+                "(anticipation) crouched charge gathering glowing magic",
+                "(action) explosive forward thrust unleashing spell burst",
+                "(follow-through) recoil extension with fading sparks",
+                "(reaction) lowering arms and regaining balance",
+                "(recovery) returning smoothly to ready stance matching frame 1",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["hurt", "hit", "recoil", "stagger", "damage"]) {
+        return format_beats(
+            &[
+                "(action) sudden impact flinch knocked backward",
+                "(reaction) deep staggered pose off-balance",
+                "(follow-through) bracing footwork catching balance",
+                "(recovery) returning smoothly to ready stance",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["death", "die", "defeat", "collapse"]) {
+        return format_beats(
+            &[
+                "(action) sudden impact hit recoil",
+                "(anticipation) buckling knees losing balance",
+                "(fall) collapsing downward mid-fall",
+                "(reaction) heavy ground impact bounce",
+                "(follow-through) limbs settling on ground",
+                "(settled) motionless defeated pose",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["walk", "walking", "stride"]) {
+        return format_beats(
+            &[
+                "(contact) right foot heel strike forward, left arm forward",
+                "(down) weight settling over front leg",
+                "(passing) rear leg swinging past center",
+                "(contact) left foot heel strike forward, right arm forward",
+                "(down) weight settling over left leg",
+                "(passing) rear leg swinging smoothly back toward frame 1",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["run", "running", "sprint", "sprinting"]) {
+        return format_beats(
+            &[
+                "(drive) deep forward lean pushing off right leg",
+                "(stretch) airborne mid-stride extension",
+                "(switch) tucked leg crossover",
+                "(drive) forward lean pushing off left leg",
+                "(stretch) airborne opposite extension",
+                "(recovery) tucked stride returning smoothly toward frame 1",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["idle", "breathing", "stance"]) {
+        return format_beats(
+            &[
+                "(ready) neutral balanced stance",
+                "(anticipation) subtle inhale chest lift",
+                "(reaction) gentle exhale knee dip",
+                "(recovery) smooth settle back to frame 1",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["fly", "flying", "hover", "hovering", "float", "floating"]) {
+        return format_beats(
+            &[
+                "(ready) neutral hovering pose",
+                "(anticipation) high wing upstroke",
+                "(action) strong wing downstroke lift",
+                "(follow-through) high buoyant apex",
+                "(reaction) gentle downward dip",
+                "(recovery) smooth return to frame 1",
+            ],
+            frames,
+        );
+    }
+    if has_word(&m, &["spin", "spinning", "rotate", "rotating"]) {
+        return format!(
+            "continuous {frames}-frame 360-degree rotation ({dir_lbl}) turning evenly step by step and returning cleanly to frame 1"
+        );
+    }
+    let clean_m = motion.trim().trim_end_matches('.');
+    format!(
+        "frame 1 (ready): starting stance ({dir_lbl}); frame 2 (anticipation): coiled wind-up preparing {clean_m}; middle frame (action): peak execution of {clean_m}; next frame (follow-through): momentum overshoot and reaction; frame {frames} (recovery): returning smoothly to frame 1"
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_sheet_prompt(
     subject: &str,
@@ -195,6 +497,8 @@ pub fn build_sheet_prompt(
     era: &str,
     shading: &str,
     facing: &str,
+    impact: bool,
+    anchor: &str,
     custom_prompt: &str,
 ) -> String {
     if !custom_prompt.trim().is_empty() {
@@ -202,16 +506,25 @@ pub fn build_sheet_prompt(
     }
     let st = style_spec(style);
     let sh = lookup_triple(SHADINGS, shading);
+    let eff_anchor = resolve_anim_anchor(anchor, style, motion);
+    let anchor_clause = if eff_anchor == "center" {
+        "consistent scale and centred vertical alignment across all frames, floating cleanly in mid-frame on pure empty white space, no floor line, no ground shadow"
+    } else {
+        "full body, consistent scale, feet aligned at the same vertical level on pure empty white space, no drawn floor line, no ground shadow"
+    };
+    let seq = build_keyframe_sequence(motion, frames, facing, impact);
     let parts = [
         "Pixel art style.".to_string(),
         format!("pixel art sprite sheet of {}, {}", subject.trim().trim_end_matches('.'), st.subject),
         era_clause(era).to_string(),
         format!(
-            "single horizontal row only, never two rows, {frames} completely separated full-body poses side by side with wide empty white space between each pose, generous empty white margin on the left and right edges, no character cut off or touching any edge, same character in every frame showing {} as a smooth loop",
-            motion.trim().trim_end_matches('.')
+            "single horizontal row only, never two rows, {frames} completely separated full-body poses side by side with wide empty white space between each pose, generous empty white margin on the left and right edges, no character cut off or touching any edge"
+        ),
+        format!(
+            "continuous sequential animation reading strictly left to right, strictly identical single character, single weapon, colours, and facing direction in every frame, never add extra weapons or flip direction, follow the 12 principles of animation with continuous pose flow from left to right: {seq}"
         ),
         view_clause(view, facing, style),
-        "full body, identical palette and size across all frames, feet on the same ground line".to_string(),
+        anchor_clause.to_string(),
         sh.to_string(),
         pixel_rules(colors),
         format!("each frame about {size}x{size} pixels"),
@@ -360,23 +673,129 @@ pub fn build_video_prompt(
     motion: &str,
     colors: u32,
     era: &str,
+    impact: bool,
+    anchor: &str,
+    custom_prompt: &str,
+) -> String {
+    build_video_prompt_ex(subject, motion, colors, era, "character", "side", impact, anchor, custom_prompt)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_video_prompt_ex(
+    subject: &str,
+    motion: &str,
+    _colors: u32,
+    era: &str,
+    style: &str,
+    view: &str,
+    impact: bool,
+    anchor: &str,
     custom_prompt: &str,
 ) -> String {
     if !custom_prompt.trim().is_empty() {
         return custom_prompt.trim().to_string();
     }
     let trimmed = motion.trim().trim_end_matches('.');
-    let action = if trimmed.is_empty() { "walking" } else { trimmed };
+    let m_low = trimmed.to_ascii_lowercase();
     let subj = strip_backdrop(subject);
+    let eff_anchor = resolve_anim_anchor(anchor, style, motion);
+    let view_lbl = VIEWS
+        .iter()
+        .find(|(k, _)| *k == view)
+        .map(|(_, n)| *n)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("side view");
+    let is_non_char = matches!(style, "building" | "prop" | "vehicle" | "effect" | "item" | "ui");
+    let noun = match style {
+        "building" => "structure",
+        "vehicle" => "vehicle",
+        "prop" => "object",
+        "creature" => "creature",
+        "effect" => "visual effect",
+        _ => "character",
+    };
+    let subj_prefix = if is_non_char {
+        format!("subject: {subj}")
+    } else {
+        format!("character: {subj}")
+    };
+    let base_align = if is_non_char {
+        "base aligned at the same vertical level"
+    } else {
+        "feet aligned at the same vertical level"
+    };
+    let framing = if eff_anchor == "center" {
+        format!("{view_lbl}, full body, floating centred in frame, consistent scale, no floor line, no ground shadow")
+    } else {
+        format!("{view_lbl}, full body, centred in frame, {base_align}, consistent scale, no floor line, no ground shadow")
+    };
+
+    let temporal_action = if has_word(&m_low, &["explode", "explosion", "blast", "destroy", "crumble", "shatter"]) {
+        format!(
+            "A 2D pixel art {noun} exploding dramatically in {view_lbl}: first brief crack and bright flash at the core, then an explosive fiery orange-yellow blast and billowing smoke cloud with flying pixel debris outward, then smoke clearing into smoldering rubble. Intact perspective, no camera pan or zoom"
+        )
+    } else if has_word(&m_low, &["walk", "walking", "stride"]) {
+        format!(
+            "A 2D pixel art {noun} performing a single smooth {view_lbl} two-step walking cycle in place at a steady unhurried pace, left leg and right leg alternating cleanly from contact stride through passing pose to opposite stride and smoothly back to the exact starting pose, upright torso, weapon held steadily, seamless loop"
+        )
+    } else if has_word(&m_low, &["run", "running", "sprint", "sprinting"]) {
+        format!(
+            "A 2D pixel art {noun} performing a single smooth {view_lbl} two-step running cycle in place, leaning slightly forward with pumping arms and striding legs returning smoothly to the starting pose, intact proportions, seamless loop"
+        )
+    } else if has_word(&m_low, &["idle", "breathing", "stance"]) {
+        format!(
+            "A 2D pixel art {noun} in a subtle breathing idle stance in {view_lbl}, gentle chest rise and slight weapon sway, feet planted steadily, seamless loop"
+        )
+    } else if has_word(&m_low, &["fly", "flying", "hover", "hovering", "float", "floating"]) {
+        format!(
+            "A 2D pixel art {noun} flying smoothly in place in {view_lbl}, rhythmic full wing beats and gentle buoyant up-and-down bob, intact silhouette and wings throughout, seamless loop"
+        )
+    } else if has_word(&m_low, &["spin", "spinning", "rotate", "rotating"]) {
+        format!(
+            "A 2D pixel art {noun} turning smoothly 360 degrees in place in {view_lbl} while staying upright and centered, seamless loop"
+        )
+    } else if !impact {
+        let act = if trimmed.is_empty() { "moving smoothly" } else { trimmed };
+        format!("fluid continuous {act} in {view_lbl}, natural posture and smooth loopable motion")
+    } else if has_word(&m_low, &["slash", "attack", "swing", "strike", "punch", "kick", "sword", "blade"]) {
+        format!(
+            "A 2D pixel art {noun} performing a clean sword slash attack in {view_lbl} while standing firmly on the ground. First the character bends their knees slightly and raises the sword high overhead behind their shoulder; then they step forward slightly and swing the sword cleanly downward and across in front of them in a smooth arc; then they lower the sword in follow-through and bring it smoothly back to ready stance. Both feet stay planted on the ground, body stays upright, intact armor and single sword throughout"
+        )
+    } else if has_word(&m_low, &["shoot", "fire", "laser", "cannon", "beam"]) {
+        format!(
+            "A 2D pixel art {noun} firing a bright energy shot in {view_lbl}: first brief charge glow at the muzzle, then a crisp bright muzzle flash and energetic recoil kickback, then smooth recovery back to ready aim. Intact silhouette throughout"
+        )
+    } else if has_word(&m_low, &["jump", "leap", "hop", "bounce"]) {
+        format!(
+            "A 2D pixel art {noun} performing a clean vertical jump in place in {view_lbl}. First bending knees into a crouch; then leaping straight upward off the ground with knees tucked at the airborne peak; then landing cleanly back on both feet in a brief crouch and standing back upright. Body stays upright and intact throughout"
+        )
+    } else if has_word(&m_low, &["cast", "spell", "magic", "charge", "burst"]) {
+        format!(
+            "A 2D pixel art mage casting a spell in {view_lbl} while standing firmly upright. First the mage raises their staff and free hand upward with a small bright glow at the staff tip; then they extend their arm and staff forward releasing a crisp focused spark of magic; then they lower their arm and staff smoothly back to their standing stance. Body stays upright and intact, robes and staff clearly visible throughout"
+        )
+    } else if has_word(&m_low, &["hurt", "hit", "recoil", "stagger", "damage"]) {
+        format!(
+            "A 2D pixel art {noun} reacting to a hit in {view_lbl} while staying upright, briefly recoiling backward and bracing before returning to ready stance"
+        )
+    } else if has_word(&m_low, &["death", "die", "defeat", "collapse"]) {
+        format!(
+            "A 2D pixel art {noun} defeated in {view_lbl}, knees buckling smoothly as they kneel and fall forward onto the ground"
+        )
+    } else {
+        let act = if trimmed.is_empty() { "performing a dynamic action" } else { trimmed };
+        format!("A 2D pixel art {noun} performing {act} smoothly in {view_lbl} while keeping intact proportions and clear readable motion, returning smoothly to ready stance")
+    };
+
+    let cam = format!(
+        "fixed locked {view_lbl} camera, plain solid pure white #FFFFFF background, no scenery, no floor line, no ground shadow, no text, no watermark"
+    );
     [
-        "Pixel art style.",
-        &format!("a pixel art game character: {subj}, {action}"),
-        era_clause(era),
-        "side view, full body, centred in frame, the character stays the same size",
-        "smooth loopable motion, no camera movement, static camera",
-        "crisp square pixels, hard edges, flat colours, no gradients, no blur",
-        &format!("limited palette of about {} colours", colors.max(2)),
-        "in front of a plain flat solid white background, empty white edge to edge, no scenery, no ground, no shadow, no text, no watermark",
+        "2D pixel art sprite animation,".to_string(),
+        subj_prefix,
+        temporal_action,
+        era_clause(era).to_string(),
+        framing,
+        cam,
     ]
     .join(", ")
 }
@@ -478,7 +897,9 @@ pub fn motion_presets_json() -> Value {
     Value::Array(
         MOTION_PRESETS
             .iter()
-            .map(|(id, name, motion, frames, fps)| json!({"id": id, "name": name, "motion": motion, "frames": frames, "fps": fps}))
+            .map(|(id, name, motion, frames, fps, anchor)| {
+                json!({"id": id, "name": name, "motion": motion, "frames": frames, "fps": fps, "anchor": anchor})
+            })
             .collect(),
     )
 }
@@ -498,7 +919,7 @@ mod tests {
         assert!(sp.contains("64x64 sprite"));
         assert!(sp.contains("#FFFFFF"));
 
-        let sh = build_sheet_prompt("a knight", "walking", 6, "character", "side", 24, 64, "16bit", "auto", "auto", "");
+        let sh = build_sheet_prompt("a knight", "walking", 6, "character", "side", 24, 64, "16bit", "auto", "auto", true, "auto", "");
         assert!(sh.contains("single horizontal row only, never two rows, 6 completely separated"));
 
         let tl = build_tile_prompt("mossy stone", 16, 32, "", "16bit", "even", "");
@@ -536,5 +957,89 @@ mod tests {
         assert!(rt.contains("chunky hand-drawn"));
         let ov = build_tile_role_prompt("grass", TileRole::FlatGround, 16, 32, "", "16bit", "even", "verbatim");
         assert_eq!(ov, "verbatim");
+    }
+
+    #[test]
+    fn sheet_prompt_impact_and_anchor() {
+        let grounded = build_sheet_prompt("a knight", "slash", 6, "character", "side", 24, 64, "16bit", "auto", "auto", true, "auto", "");
+        assert!(grounded.contains("feet aligned at the same vertical level"));
+        assert!(grounded.contains("frame 1"));
+        assert!(grounded.contains("anticipation"));
+        assert!(grounded.contains("follow-through"));
+        assert!(grounded.contains("recovery"));
+        assert!(!grounded.contains("ground line"));
+
+        let floating = build_sheet_prompt("a ghost", "fly", 6, "creature", "side", 24, 64, "16bit", "auto", "auto", true, "auto", "");
+        assert!(!floating.contains("feet aligned"));
+        assert!(floating.contains("floating cleanly"));
+
+        let subtle = build_sheet_prompt("a knight", "idle", 4, "character", "side", 24, 64, "16bit", "auto", "auto", false, "center", "");
+        assert!(subtle.contains("subtle smooth transitions"));
+        assert!(!subtle.contains("feet aligned"));
+
+        assert_eq!(resolve_anim_anchor("auto", "character", "wide blade swing arc with glowing trail"), "bottom_center");
+        assert_eq!(resolve_anim_anchor("auto", "character", "hovering wing beat"), "center");
+    }
+
+    #[test]
+    fn keyframe_sequence_covers_anticipation_action_followthrough_recovery() {
+        for motion in ["slash", "jump", "cast", "hurt"] {
+            let seq = build_keyframe_sequence(motion, 6, "right", true);
+            assert!(seq.contains("frame 1"), "{motion}: {seq}");
+            assert!(seq.contains("action"), "{motion}: {seq}");
+            assert!(seq.contains("follow-through") || seq.contains("reaction"), "{motion}: {seq}");
+            assert!(seq.contains("recovery"), "{motion}: {seq}");
+        }
+        let custom = build_keyframe_sequence("cartwheel", 6, "left", true);
+        assert!(custom.contains("facing left"));
+        assert!(custom.contains("anticipation"));
+        assert!(custom.contains("follow-through"));
+        assert!(custom.contains("recovery"));
+    }
+
+    #[test]
+    fn compute_beat_durations_curves() {
+        let slash = compute_beat_durations("high-impact melee slash", 6, 12, true);
+        assert_eq!(slash.len(), 6);
+        assert!(slash.iter().min() < slash.iter().max());
+
+        let walk = compute_beat_durations("walking cycle", 6, 10, true);
+        assert!(walk.iter().all(|&d| d == 100));
+
+        let vp = build_video_prompt("a knight", "walk", 24, "16bit", false, "auto", "");
+        assert!(vp.contains("single smooth side view two-step walking cycle"));
+
+        assert_eq!(pick_prompt_chroma_backdrop("a green slime"), "chroma_magenta");
+        assert_eq!(pick_prompt_chroma_backdrop("a knight in silver armour"), "chroma_green");
+        let cg = build_sprite_prompt("a knight", "character", "side", 24, 64, "", "chroma_green", "16bit", "auto", "auto", "auto", None, "");
+        assert!(cg.contains("#00FF00"));
+        let cm = build_sprite_prompt("a green slime", "creature", "side", 24, 64, "", "chroma_magenta", "16bit", "auto", "auto", "auto", None, "");
+        assert!(cm.contains("#FF00FF"));
+
+        let ca_white = build_sprite_prompt("a white snow knight", "character", "side", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "auto", None, "");
+        assert!(ca_white.contains("#00FF00"));
+        let ca_green = build_sprite_prompt("a green goblin", "creature", "side", 24, 64, "", "chroma_auto", "16bit", "auto", "auto", "auto", None, "");
+        assert!(ca_green.contains("#FF00FF"));
+
+        let exp = build_video_prompt_ex("a stone tower", "explode", 24, "16bit", "building", "iso", true, "auto", "");
+        assert!(exp.contains("subject: a stone tower"));
+        assert!(exp.contains("isometric view"));
+        assert!(exp.contains("exploding dramatically"));
+        assert!(!exp.contains("feet aligned"));
+
+        let top_w = build_video_prompt_ex("an RPG hero", "walk", 24, "16bit", "character", "top", false, "auto", "");
+        assert!(top_w.contains("top-down view"));
+        assert!(top_w.contains("walking cycle"));
+
+        let fly = build_video_prompt_ex("a red dragon", "fly", 24, "16bit", "creature", "side", false, "auto", "");
+        assert!(fly.contains("flying smoothly"));
+        assert!(fly.contains("floating centred"));
+
+        let shoot = build_video_prompt_ex("a battle mech", "shoot", 24, "scifi", "vehicle", "iso", true, "auto", "");
+        assert!(shoot.contains("subject: a battle mech"));
+        assert!(shoot.contains("firing a bright energy shot"));
+
+        let no_imp = compute_beat_durations("slash", 6, 10, false);
+        assert!(no_imp.iter().all(|&d| d == 100));
     }
 }

@@ -313,6 +313,13 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
                 era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
                 seed: args.get("seed").and_then(|v| v.as_u64()),
+                original_resolution: b_opt(&args, "original_resolution").unwrap_or(false),
+                anchor: s_opt(&args, "anchor").unwrap_or_else(|| "auto".into()),
+                stabilize: b_opt(&args, "stabilize").unwrap_or(true),
+                impact: b_opt(&args, "impact").unwrap_or(true),
+                key_tolerance: u_opt(&args, "key_tolerance"),
+                erode_px: u_opt(&args, "erode_px"),
+                keep_palette: b_opt(&args, "keep_palette").unwrap_or(false),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
@@ -351,6 +358,11 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     raw_prompt: false,
                     custom_prompt: String::new(),
                     negative_prompt: s_opt(&args, "negative_prompt"),
+                    original_resolution: b_opt(&args, "original_resolution").unwrap_or(false),
+                    anchor: s_opt(&args, "anchor").unwrap_or_else(|| "bottom_center".into()),
+                    stabilize: b_opt(&args, "stabilize").unwrap_or(true),
+                    key_tolerance: u_opt(&args, "key_tolerance"),
+                    erode_px: u_opt(&args, "erode_px"),
                 })
                 .await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
@@ -370,6 +382,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 motion: s_opt(&args, "motion").unwrap_or_else(|| "walking to the right".into()),
                 frames: u_opt(&args, "frames").unwrap_or(12),
                 fps: u_opt(&args, "fps").unwrap_or(10),
+                style: s_opt(&args, "style").unwrap_or_else(|| "character".into()),
+                view: s_opt(&args, "view").unwrap_or_else(|| "side".into()),
                 size: u_opt(&args, "size").unwrap_or(64),
                 colors: u_opt(&args, "colors").unwrap_or(24) as usize,
                 palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
@@ -389,6 +403,13 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 negative_prompt: s_opt(&args, "negative_prompt"),
                 raw_prompt: false,
                 custom_prompt: String::new(),
+                original_resolution: b_opt(&args, "original_resolution").unwrap_or(false),
+                anchor: s_opt(&args, "anchor").unwrap_or_else(|| "auto".into()),
+                stabilize: b_opt(&args, "stabilize").unwrap_or(true),
+                impact: b_opt(&args, "impact").unwrap_or(true),
+                key_tolerance: u_opt(&args, "key_tolerance"),
+                erode_px: u_opt(&args, "erode_px"),
+                keep_palette: b_opt(&args, "keep_palette").unwrap_or(false),
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
@@ -677,7 +698,11 @@ fn tool_schemas() -> Value {
                 "fps": { "type": "integer" },
                 "size": { "type": "integer" },
                 "colors": { "type": "integer" },
-                "palette": { "type": "string" }
+                "palette": { "type": "string" },
+                "original_resolution": { "type": "boolean" },
+                "anchor": { "type": "string", "enum": ["auto", "bottom_center", "center"] },
+                "impact": { "type": "boolean" },
+                "stabilize": { "type": "boolean" }
             },
             "required": ["prompt"]
         })),

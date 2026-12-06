@@ -80,6 +80,11 @@ pub struct TurnaroundIn {
     pub raw_prompt: bool,
     pub custom_prompt: String,
     pub negative_prompt: Option<String>,
+    pub original_resolution: bool,
+    pub anchor: String,
+    pub stabilize: bool,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
 }
 
 impl Default for TurnaroundIn {
@@ -105,6 +110,11 @@ impl Default for TurnaroundIn {
             raw_prompt: false,
             custom_prompt: String::new(),
             negative_prompt: None,
+            original_resolution: false,
+            anchor: "bottom_center".into(),
+            stabilize: true,
+            key_tolerance: None,
+            erode_px: None,
         }
     }
 }
@@ -138,6 +148,8 @@ pub struct PromptPreviewIn {
     pub shading: String,
     pub lighting: String,
     pub facing: String,
+    pub impact: bool,
+    pub anchor: String,
     pub raw_prompt: bool,
     pub custom_prompt: String,
 }
@@ -160,6 +172,8 @@ impl Default for PromptPreviewIn {
             shading: "auto".into(),
             lighting: "auto".into(),
             facing: "auto".into(),
+            impact: true,
+            anchor: "auto".into(),
             raw_prompt: false,
             custom_prompt: String::new(),
         }
@@ -298,6 +312,8 @@ pub struct VideoIn {
     pub motion: String,
     pub frames: u32,
     pub fps: u32,
+    pub style: String,
+    pub view: String,
     pub size: u32,
     pub colors: usize,
     pub palette: Option<String>,
@@ -318,6 +334,13 @@ pub struct VideoIn {
     pub negative_prompt: Option<String>,
     pub raw_prompt: bool,
     pub custom_prompt: String,
+    pub original_resolution: bool,
+    pub anchor: String,
+    pub stabilize: bool,
+    pub impact: bool,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub keep_palette: bool,
 }
 
 impl Default for VideoIn {
@@ -327,15 +350,17 @@ impl Default for VideoIn {
             motion: "walking to the right".into(),
             frames: 12,
             fps: 10,
+            style: "character".into(),
+            view: "side".into(),
             size: 64,
             colors: 24,
             palette: Some("auto".into()),
             seed: None,
-            video_size: 480,
+            video_size: 512,
             steps: None,
             image_b64: None,
             loop_anim: true,
-            motion_gain: 1.8,
+            motion_gain: 1.4,
             era: "16bit".into(),
             color_space: None,
             dither_method: None,
@@ -346,6 +371,89 @@ impl Default for VideoIn {
             negative_prompt: None,
             raw_prompt: false,
             custom_prompt: String::new(),
+            original_resolution: false,
+            anchor: "auto".into(),
+            stabilize: true,
+            impact: true,
+            key_tolerance: None,
+            erode_px: None,
+            keep_palette: false,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct AnimateIn {
+    pub prompt: String,
+    pub motion: String,
+    pub frames: u32,
+    pub fps: u32,
+    pub style: String,
+    pub view: String,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub seed: Option<u64>,
+    pub era: String,
+    pub shading: String,
+    pub facing: String,
+    pub color_space: Option<String>,
+    pub dither_method: Option<String>,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+    pub original_resolution: bool,
+    pub anchor: String,
+    pub stabilize: bool,
+    pub impact: bool,
+    pub key_tolerance: Option<u32>,
+    pub erode_px: Option<u32>,
+    pub keep_palette: bool,
+    pub image_b64: Option<String>,
+}
+
+impl Default for AnimateIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            motion: "walking".into(),
+            frames: 6,
+            fps: 10,
+            style: "character".into(),
+            view: "side".into(),
+            size: 64,
+            colors: 24,
+            palette: Some("auto".into()),
+            seed: None,
+            era: "16bit".into(),
+            shading: "auto".into(),
+            facing: "auto".into(),
+            color_space: None,
+            dither_method: None,
+            outline: false,
+            outline_mode: None,
+            outline_color: None,
+            raw_prompt: false,
+            custom_prompt: String::new(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+            original_resolution: false,
+            anchor: "auto".into(),
+            stabilize: true,
+            impact: true,
+            key_tolerance: None,
+            erode_px: None,
+            keep_palette: false,
+            image_b64: None,
         }
     }
 }
@@ -478,6 +586,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/export", post(api_export))
         .route("/api/assets", get(api_assets))
         .route("/api/assets/{aid}", get(api_get_asset).delete(api_delete_asset))
+        .route("/api/assets/{aid}/repack", post(api_repack_asset))
         .route("/api/projects", get(api_list_projects).post(api_save_project))
         .route("/api/projects/export-pp64", post(api_export_pp64))
         .route("/api/projects/import-pp64", post(api_import_pp64))
@@ -565,6 +674,33 @@ async fn api_health(State(st): State<AppState>) -> Json<Value> {
     } else {
         models.checks.iter().filter(|c| c.required).all(|c| c.ok)
     };
+    let video_ready = if cfg.comfy.mode == ConnectionMode::Mock {
+        true
+    } else {
+        let has_m = |list: &[String], target: &str| -> bool {
+            !target.trim().is_empty()
+                && list.iter().any(|m| m.eq_ignore_ascii_case(target) || m.ends_with(target))
+        };
+        let has_unet = |target: &str| -> bool {
+            has_m(&models.diffusion_models, target) || has_m(&models.gguf_models, target)
+        };
+        let is_moe = cfg.pipeline.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe")
+            || !cfg.pipeline.wan_unet_low.trim().is_empty();
+        let low_ok = if is_moe {
+            let low_name = if cfg.pipeline.wan_unet_low.trim().is_empty() {
+                &cfg.pipeline.wan_unet
+            } else {
+                &cfg.pipeline.wan_unet_low
+            };
+            has_unet(low_name)
+        } else {
+            true
+        };
+        has_unet(&cfg.pipeline.wan_unet)
+            && low_ok
+            && has_m(&models.text_encoders, &cfg.pipeline.wan_clip)
+            && has_m(&models.vae, &cfg.pipeline.wan_vae)
+    };
     let engine = if cfg.comfy.mode == ConnectionMode::Mock {
         json!({"running": true, "model": "procedural (mock)"})
     } else {
@@ -589,7 +725,7 @@ async fn api_health(State(st): State<AppState>) -> Json<Value> {
         "comfy": ch,
         "engine": engine,
         "models_ready": models_ready,
-        "video_ready": cfg.comfy.mode == ConnectionMode::Mock,
+        "video_ready": video_ready,
         "time": chrono::Utc::now().timestamp()
     }))
 }
@@ -727,8 +863,8 @@ async fn api_prompt_preview(State(st): State<AppState>, Json(body): Json<PromptP
     let s = &cfg.pipeline;
     let base = match body.kind.as_str() {
         "tile" => prompt::build_tile_prompt(&body.prompt, body.colors, body.size, &body.extra, &body.era, "even", ""),
-        "sheet" => prompt::build_sheet_prompt(&body.prompt, &body.motion, body.frames, &body.style, &body.view, body.colors, body.size, &body.era, &body.shading, &body.facing, ""),
-        "video" => prompt::build_video_prompt(&body.prompt, &body.motion, body.colors, &body.era, ""),
+        "sheet" => prompt::build_sheet_prompt(&body.prompt, &body.motion, body.frames, &body.style, &body.view, body.colors, body.size, &body.era, &body.shading, &body.facing, body.impact, &body.anchor, ""),
+        "video" => prompt::build_video_prompt(&body.prompt, &body.motion, body.colors, &body.era, body.impact, &body.anchor, ""),
         "edit" => prompt::build_edit_prompt(&body.prompt, body.colors, body.size, &body.era, ""),
         _ => prompt::build_sprite_prompt(&body.prompt, &body.style, &body.view, body.colors, body.size, &body.extra, &body.backdrop, &body.era, &body.shading, &body.lighting, &body.facing, body.height, ""),
     };
@@ -799,12 +935,53 @@ async fn api_generate(
 
 async fn api_animate(
     State(st): State<AppState>,
-    Json(body): Json<AnimateReq>,
+    Json(body): Json<AnimateIn>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if body.prompt.trim().is_empty() {
+    if body.prompt.trim().is_empty() && body.custom_prompt.trim().is_empty() {
         return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "prompt is required" }))));
     }
-    st.studio.animate(body).await.map(Json).map_err(err500)
+    let ref_image_bytes = match &body.image_b64 {
+        Some(s) if !s.trim().is_empty() => Some(decode_b64(s)?),
+        _ => None,
+    };
+    st.studio
+        .animate(AnimateReq {
+            prompt: body.prompt,
+            motion: body.motion,
+            frames: body.frames,
+            fps: body.fps,
+            style: body.style,
+            view: body.view,
+            size: body.size,
+            colors: body.colors,
+            palette: body.palette,
+            seed: body.seed,
+            era: body.era,
+            shading: body.shading,
+            facing: body.facing,
+            color_space: body.color_space,
+            dither_method: body.dither_method,
+            outline: body.outline,
+            outline_mode: body.outline_mode,
+            outline_color: body.outline_color,
+            raw_prompt: body.raw_prompt,
+            custom_prompt: body.custom_prompt,
+            negative_prompt: body.negative_prompt,
+            steps: body.steps,
+            cfg: body.cfg,
+            lora_strength: body.lora_strength,
+            original_resolution: body.original_resolution,
+            anchor: body.anchor,
+            stabilize: body.stabilize,
+            impact: body.impact,
+            key_tolerance: body.key_tolerance,
+            erode_px: body.erode_px,
+            keep_palette: body.keep_palette,
+            ref_image_bytes,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
 }
 
 async fn api_animate_video(
@@ -821,6 +998,8 @@ async fn api_animate_video(
             motion: body.motion,
             frames: body.frames,
             fps: body.fps,
+            style: body.style,
+            view: body.view,
             size: body.size,
             colors: body.colors,
             palette: body.palette,
@@ -840,6 +1019,13 @@ async fn api_animate_video(
             negative_prompt: body.negative_prompt,
             raw_prompt: body.raw_prompt,
             custom_prompt: body.custom_prompt,
+            original_resolution: body.original_resolution,
+            anchor: body.anchor,
+            stabilize: body.stabilize,
+            impact: body.impact,
+            key_tolerance: body.key_tolerance,
+            erode_px: body.erode_px,
+            keep_palette: body.keep_palette,
         })
         .await
         .map(Json)
@@ -1002,6 +1188,11 @@ async fn api_turnaround(
             raw_prompt: body.raw_prompt,
             custom_prompt: body.custom_prompt,
             negative_prompt: body.negative_prompt,
+            original_resolution: body.original_resolution,
+            anchor: body.anchor,
+            stabilize: body.stabilize,
+            key_tolerance: body.key_tolerance,
+            erode_px: body.erode_px,
         })
         .await
         .map(Json)
@@ -1264,6 +1455,18 @@ async fn api_delete_asset(
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn api_repack_asset(
+    State(st): State<AppState>,
+    AxumPath(aid): AxumPath<String>,
+    Json(body): Json<crate::studio::RepackVideoReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.studio
+        .repack_video_asset(&aid, body)
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
 async fn api_save_project(
     State(st): State<AppState>,
     Json(body): Json<ProjectIn>,
@@ -1479,9 +1682,25 @@ mod tests {
         assert!(ed["url"].as_str().unwrap().contains("/files/"));
 
         // Animate
-        let (sc, anim) = post_json(&app, "/api/animate", json!({"prompt": "knight", "frames": 4, "size": 32})).await;
+        let (sc, anim) = post_json(&app, "/api/animate", json!({"prompt": "knight", "motion": "slash", "frames": 6, "size": 32, "original_resolution": true, "impact": true, "anchor": "auto", "keep_palette": true, "image_b64": b64})).await;
         assert_eq!(sc, StatusCode::OK);
-        assert_eq!(anim["frame_urls"].as_array().unwrap().len(), 4);
+        assert_eq!(anim["frame_urls"].as_array().unwrap().len(), 6);
+        assert_eq!(anim["original_resolution"], true);
+        assert_eq!(anim["frame_durations"].as_array().unwrap().len(), 6);
+
+        // Animate Video + Turnaround original_resolution + Prompt Preview
+        let (sc, vid) = post_json(&app, "/api/animate-video", json!({"prompt": "knight", "motion": "jump", "frames": 4, "video_size": 256, "original_resolution": true})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(vid["original_resolution"], true);
+
+        let (sc, turn) = post_json(&app, "/api/turnaround", json!({"prompt": "knight", "directions": 4, "original_resolution": true})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(turn["original_resolution"], true);
+
+        let (sc, prev) = post_json(&app, "/api/prompt/preview", json!({"kind": "sheet", "prompt": "a ghost", "motion": "fly", "impact": true, "anchor": "auto"})).await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!(prev["prompt"].as_str().unwrap().contains("floating cleanly"));
+        assert!(!prev["prompt"].as_str().unwrap().contains("feet aligned"));
 
         // Tileset
         let (sc, tile) = post_json(&app, "/api/tileset", json!({"prompt": "stone floor", "size": 32, "mode": "mirror"})).await;

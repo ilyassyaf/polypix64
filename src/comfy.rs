@@ -1030,6 +1030,14 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
     wf
 }
 
+fn unet_loader_node(name: &str) -> Value {
+    if name.trim().to_ascii_lowercase().ends_with(".gguf") {
+        json!({ "class_type": "UnetLoaderGGUF", "inputs": { "unet_name": name } })
+    } else {
+        json!({ "class_type": "UNETLoader", "inputs": { "unet_name": name, "weight_dtype": "default" } })
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_wan_workflow(
     cfg: &AppConfig,
@@ -1041,22 +1049,135 @@ pub fn build_wan_workflow(
     init_image: Option<&str>,
     steps: Option<u32>,
     cfg_override: Option<f64>,
+    shift_override: Option<f64>,
     negative_prompt: Option<&str>,
 ) -> Value {
     let s = &cfg.pipeline;
-    let use_steps = steps.unwrap_or(s.video_steps);
+    let use_steps = steps.unwrap_or(s.video_steps).max(1);
     let use_cfg = cfg_override.unwrap_or(s.video_cfg);
+    let use_shift = shift_override.unwrap_or(s.wan_shift);
     let use_neg = negative_prompt
         .map(str::trim)
         .filter(|x| !x.is_empty())
         .unwrap_or(&s.video_negative_prompt);
+
+    let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe")
+        || !s.wan_unet_low.trim().is_empty();
+
+    if is_moe {
+        let low_unet = if !s.wan_unet_low.trim().is_empty() {
+            s.wan_unet_low.as_str()
+        } else {
+            s.wan_unet.as_str()
+        };
+        let split_step = (use_steps / 2).max(1).min(use_steps.saturating_sub(1).max(1));
+        let mut wf = json!({
+            "1": unet_loader_node(&s.wan_unet),
+            "1b": unet_loader_node(low_unet),
+            "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": s.wan_clip, "type": "wan", "device": "default" } },
+            "3": { "class_type": "VAELoader", "inputs": { "vae_name": s.wan_vae } },
+            "4": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
+            "5": { "class_type": "CLIPTextEncode", "inputs": { "text": use_neg, "clip": ["2", 0] } },
+            "7": {
+                "class_type": "WanImageToVideo",
+                "inputs": {
+                    "positive": ["4", 0],
+                    "negative": ["5", 0],
+                    "vae": ["3", 0],
+                    "width": width,
+                    "height": height,
+                    "length": length,
+                    "batch_size": 1
+                }
+            }
+        });
+        if let Some(init_img) = init_image.filter(|x| !x.is_empty()) {
+            wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
+            wf["7"]["inputs"]["start_image"] = json!(["20", 0]);
+        }
+
+        let mut hi_ref = json!(["1", 0]);
+        if !s.video_accel_lora_high.trim().is_empty() && s.video_accel_lora_strength != 0.0 {
+            wf["11"] = json!({
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": { "lora_name": s.video_accel_lora_high, "strength_model": s.video_accel_lora_strength, "model": hi_ref }
+            });
+            hi_ref = json!(["11", 0]);
+        }
+        if !s.video_lora.trim().is_empty() && s.video_lora_strength != 0.0 {
+            wf["12"] = json!({
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": { "lora_name": s.video_lora, "strength_model": s.video_lora_strength, "model": hi_ref }
+            });
+            hi_ref = json!(["12", 0]);
+        }
+        wf["6"] = json!({ "class_type": "ModelSamplingSD3", "inputs": { "shift": use_shift, "model": hi_ref } });
+
+        let mut lo_ref = json!(["1b", 0]);
+        if !s.video_accel_lora_low.trim().is_empty() && s.video_accel_lora_strength != 0.0 {
+            wf["13"] = json!({
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": { "lora_name": s.video_accel_lora_low, "strength_model": s.video_accel_lora_strength, "model": lo_ref }
+            });
+            lo_ref = json!(["13", 0]);
+        }
+        if !s.video_lora.trim().is_empty() && s.video_lora_strength != 0.0 {
+            wf["14"] = json!({
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": { "lora_name": s.video_lora, "strength_model": s.video_lora_strength, "model": lo_ref }
+            });
+            lo_ref = json!(["14", 0]);
+        }
+        wf["6b"] = json!({ "class_type": "ModelSamplingSD3", "inputs": { "shift": use_shift, "model": lo_ref } });
+
+        wf["8"] = json!({
+            "class_type": "KSamplerAdvanced",
+            "inputs": {
+                "add_noise": "enable",
+                "noise_seed": seed,
+                "steps": use_steps,
+                "cfg": use_cfg,
+                "sampler_name": s.video_sampler,
+                "scheduler": s.video_scheduler,
+                "start_at_step": 0,
+                "end_at_step": split_step,
+                "return_with_leftover_noise": "enable",
+                "model": ["6", 0],
+                "positive": ["7", 0],
+                "negative": ["7", 1],
+                "latent_image": ["7", 2]
+            }
+        });
+        wf["8b"] = json!({
+            "class_type": "KSamplerAdvanced",
+            "inputs": {
+                "add_noise": "disable",
+                "noise_seed": seed,
+                "steps": use_steps,
+                "cfg": use_cfg,
+                "sampler_name": s.video_sampler,
+                "scheduler": s.video_scheduler,
+                "start_at_step": split_step,
+                "end_at_step": use_steps,
+                "return_with_leftover_noise": "disable",
+                "model": ["6b", 0],
+                "positive": ["7", 0],
+                "negative": ["7", 1],
+                "latent_image": ["8", 0]
+            }
+        });
+        wf["9"] = json!({ "class_type": "VAEDecode", "inputs": { "samples": ["8b", 0], "vae": ["3", 0] } });
+        wf["10"] = json!({ "class_type": "SaveImage", "inputs": { "images": ["9", 0], "filename_prefix": "polypix64vid" } });
+        return wf;
+    }
+
     let mut wf = json!({
-        "1": { "class_type": "UNETLoader", "inputs": { "unet_name": s.wan_unet, "weight_dtype": "default" } },
+        "1": unet_loader_node(&s.wan_unet),
         "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": s.wan_clip, "type": "wan", "device": "default" } },
         "3": { "class_type": "VAELoader", "inputs": { "vae_name": s.wan_vae } },
         "4": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["2", 0] } },
         "5": { "class_type": "CLIPTextEncode", "inputs": { "text": use_neg, "clip": ["2", 0] } },
-        "6": { "class_type": "ModelSamplingSD3", "inputs": { "shift": s.wan_shift, "model": ["1", 0] } },
+        "6": { "class_type": "ModelSamplingSD3", "inputs": { "shift": use_shift, "model": ["1", 0] } },
         "7": { "class_type": "Wan22ImageToVideoLatent", "inputs": { "vae": ["3", 0], "width": width, "height": height, "length": length, "batch_size": 1 } },
         "8": {
             "class_type": "KSampler",
@@ -1497,12 +1618,52 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.pipeline.video_lora = "wan2.2_4step.safetensors".into();
         cfg.pipeline.video_lora_strength = 0.85;
-        let wf = build_wan_workflow(&cfg, "walk", 480, 480, 17, 99, None, Some(12), Some(3.5), Some("no blur"));
+        let wf = build_wan_workflow(&cfg, "walk", 480, 480, 17, 99, None, Some(12), Some(3.5), Some(5.5), Some("no blur"));
         assert_eq!(wf["8"]["inputs"]["steps"], json!(12));
         assert_eq!(wf["8"]["inputs"]["cfg"], json!(3.5));
+        assert_eq!(wf["6"]["inputs"]["shift"], json!(5.5));
         assert_eq!(wf["5"]["inputs"]["text"], json!("no blur"));
         assert_eq!(wf["11"]["class_type"], "LoraLoaderModelOnly");
         assert_eq!(wf["6"]["inputs"]["model"], json!(["11", 0]));
+    }
+
+    #[test]
+    fn wan_moe_workflow_builds_gguf_dual_stage_graph() {
+        let mut cfg = AppConfig::default();
+        cfg.pipeline.video_workflow_profile = "wan22_i2v_14b_moe".into();
+        cfg.pipeline.wan_unet = "Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf".into();
+        cfg.pipeline.wan_unet_low = "Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf".into();
+        cfg.pipeline.wan_vae = "wan_2.1_vae.safetensors".into();
+        cfg.pipeline.wan_shift = 5.0;
+        cfg.pipeline.video_steps = 4;
+        cfg.pipeline.video_cfg = 1.0;
+        cfg.pipeline.video_sampler = "ddim".into();
+        cfg.pipeline.video_accel_lora_high = "lightx2v_high.safetensors".into();
+        cfg.pipeline.video_accel_lora_low = "lightx2v_low.safetensors".into();
+        cfg.pipeline.video_lora = "wan2.2_animate_adapter_model.safetensors".into();
+
+        let wf = build_wan_workflow(&cfg, "slash", 512, 512, 33, 42, Some("plate.png"), None, None, None, None);
+        assert_eq!(wf["1"]["class_type"], "UnetLoaderGGUF");
+        assert_eq!(wf["1b"]["class_type"], "UnetLoaderGGUF");
+        assert_eq!(wf["7"]["class_type"], "WanImageToVideo");
+        assert_eq!(wf["7"]["inputs"]["start_image"], json!(["20", 0]));
+        assert_eq!(wf["11"]["inputs"]["lora_name"], json!("lightx2v_high.safetensors"));
+        assert_eq!(wf["12"]["inputs"]["lora_name"], json!("wan2.2_animate_adapter_model.safetensors"));
+        assert_eq!(wf["12"]["inputs"]["model"], json!(["11", 0]));
+        assert_eq!(wf["6"]["inputs"]["model"], json!(["12", 0]));
+        assert_eq!(wf["13"]["inputs"]["lora_name"], json!("lightx2v_low.safetensors"));
+        assert_eq!(wf["14"]["inputs"]["lora_name"], json!("wan2.2_animate_adapter_model.safetensors"));
+        assert_eq!(wf["14"]["inputs"]["model"], json!(["13", 0]));
+        assert_eq!(wf["6b"]["inputs"]["model"], json!(["14", 0]));
+        assert_eq!(wf["8"]["class_type"], "KSamplerAdvanced");
+        assert_eq!(wf["8"]["inputs"]["start_at_step"], json!(0));
+        assert_eq!(wf["8"]["inputs"]["end_at_step"], json!(2));
+        assert_eq!(wf["8"]["inputs"]["noise_seed"], json!(42));
+        assert_eq!(wf["8b"]["class_type"], "KSamplerAdvanced");
+        assert_eq!(wf["8b"]["inputs"]["start_at_step"], json!(2));
+        assert_eq!(wf["8b"]["inputs"]["end_at_step"], json!(4));
+        assert_eq!(wf["8b"]["inputs"]["latent_image"], json!(["8", 0]));
+        assert_eq!(wf["9"]["inputs"]["samples"], json!(["8b", 0]));
     }
 
     #[test]

@@ -254,6 +254,9 @@ function fillConfigUI() {
   fillSelect($('animStyle'), CONFIG.styles, 'character');
   fillSelect($('animView'), CONFIG.views, 'side');
   fillSelect($('animEra'), CONFIG.eras, '16bit');
+  if ($('animShading')) fillSelect($('animShading'), CONFIG.shadings, 'auto');
+  if ($('animFacing')) fillSelect($('animFacing'), CONFIG.facings, 'auto');
+  if ($('animNegPreset')) fillSelect($('animNegPreset'), CONFIG.negative_presets, 'none');
   fillSelect($('tileEra'), CONFIG.eras, '16bit');
 
   // Motion presets
@@ -268,6 +271,7 @@ function fillConfigUI() {
       $('animMotion').value = m.motion;
       if ([...$('animFrames').options].some((o) => +o.value === m.frames)) $('animFrames').value = String(m.frames);
       if ([...$('animFps').options].some((o) => +o.value === m.fps)) $('animFps').value = String(m.fps);
+      if ($('animAnchor')) $('animAnchor').value = 'auto';
     };
     mp.appendChild(b);
   });
@@ -538,7 +542,12 @@ function wireTabs() {
   let animSizeManual = false;
   const syncAnimSize = (target) => {
     const sel = $('animSize');
-    if (!sel || !target || !Number.isFinite(target)) return;
+    if (!sel || target == null) return;
+    if (target === 'original') {
+      if (Array.from(sel.options).some((o) => o.value === 'original')) sel.value = 'original';
+      return;
+    }
+    if (!Number.isFinite(target)) return;
     const clamped = Math.max(16, Math.min(512, Math.round(target)));
     const str = String(clamped);
     const oldCustom = sel.querySelector('option[data-custom="1"]');
@@ -555,8 +564,8 @@ function wireTabs() {
   };
   const activeGenSize = () => {
     const v = $('genSize')?.value || '64';
+    if (v === 'original') return 'original';
     if (v === 'custom') return parseInt($('genCustomW')?.value || '64', 10) || 64;
-    if (v === 'original') return state.project?.w || 64;
     return parseInt(v, 10) || 64;
   };
   const syncAnimFromGen = (force = false) => {
@@ -573,6 +582,60 @@ function wireTabs() {
   });
   if ($('animSize')) {
     $('animSize').onchange = () => { animSizeManual = true; };
+  }
+  if ($('animAdvanced')) {
+    $('animAdvanced').onchange = () => $('animAdvancedBox')?.classList.toggle('on', $('animAdvanced').checked);
+  }
+  if ($('animKeyTol')) {
+    $('animKeyTol').oninput = () => { if ($('animKeyTolVal')) $('animKeyTolVal').textContent = $('animKeyTol').value; };
+  }
+  if ($('animRawPrompt')) {
+    $('animRawPrompt').onchange = () => $('animPrompt')?.classList.toggle('raw-active', $('animRawPrompt').checked);
+  }
+  if ($('animNegPreset')) {
+    $('animNegPreset').onchange = () => {
+      const p = CONFIG?.negative_presets?.find((x) => x.id === $('animNegPreset').value);
+      if (p && $('animNegative')) $('animNegative').value = p.prompt;
+    };
+  }
+  if ($('animOutline') && $('animOutlineMode')) {
+    $('animOutline').onchange = () => {
+      if ($('animOutline').checked && $('animOutlineMode').value === 'none') {
+        $('animOutlineMode').value = 'dark';
+      } else if (!$('animOutline').checked) {
+        $('animOutlineMode').value = 'none';
+      }
+    };
+    $('animOutlineMode').onchange = () => {
+      $('animOutline').checked = $('animOutlineMode').value !== 'none';
+    };
+  }
+  if ($('btnAnimPreviewPrompt')) {
+    $('btnAnimPreviewPrompt').onclick = async () => {
+      const out = $('animPromptPreviewText');
+      if (!out) return;
+      const isVid = $('animVideo')?.checked && !$('animTurnaround')?.checked;
+      const sVal = $('animSize')?.value || '64';
+      const sz = sVal === 'original' ? 1024 : (parseInt(sVal, 10) || 64);
+      const res = await api.promptPreview({
+        kind: isVid ? 'video' : 'sheet',
+        prompt: $('animPrompt').value.trim() || $('genPrompt').value.trim() || 'knight',
+        motion: $('animMotion').value,
+        frames: parseInt($('animFrames').value, 10) || 6,
+        style: $('animStyle').value,
+        view: $('animView').value,
+        size: sz,
+        colors: parseInt($('animColors').value, 10) || 24,
+        era: $('animEra').value,
+        shading: $('animShading')?.value || 'auto',
+        facing: $('animFacing')?.value || 'auto',
+        impact: $('animImpact')?.checked ?? true,
+        anchor: $('animAnchor')?.value || 'auto',
+        raw_prompt: $('animRawPrompt')?.checked || false,
+      });
+      out.textContent = res.prompt;
+      out.hidden = false;
+    };
   }
   $('genColors').oninput = () => { $('colorsVal').textContent = $('genColors').value; };
   $('genDitherStrength').oninput = () => { $('genDitherVal').textContent = $('genDitherStrength').value; };
@@ -1271,7 +1334,15 @@ async function animate() {
   const useTurn = $('animTurnaround')?.checked;
   const useVideo = !useTurn && $('animVideo').checked;
   const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim();
-  if (!prompt && !(useTurn && $('animTurnFromCanvas')?.checked)) { toast('Describe the character first', true); return; }
+  if (!prompt && !(useTurn && $('animTurnFromCanvas')?.checked) && !(useVideo && $('animFromCanvas')?.checked)) { toast('Describe the character first', true); return; }
+  const animSizeVal = $('animSize')?.value || '64';
+  const original_resolution = animSizeVal === 'original';
+  const size = original_resolution ? 1024 : (parseInt(animSizeVal, 10) || 64);
+  const omode = $('animOutlineMode')?.value;
+  const outlineModeVal = omode && omode !== 'none' ? omode : ($('animOutline').checked ? 'dark' : 'none');
+  const lockPal = $('animLockPalette')?.checked || false;
+  const negVal = $('animNegative')?.value.trim() || null;
+
   await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (useVideo ? 'Rendering video' : 'Animating'), async () => {
     if (useTurn) {
       const rec = await api.turnaround({
@@ -1279,12 +1350,25 @@ async function animate() {
         directions: parseInt($('animTurnDirs')?.value, 10) || 4,
         strength: parseFloat($('animTurnStr')?.value) || 0.65,
         image_b64: $('animTurnFromCanvas')?.checked ? frameDataURL() : null,
-        size: parseInt($('animSize').value, 10),
+        size,
+        original_resolution,
         colors: parseInt($('animColors').value, 10),
         style: $('animStyle').value,
         era: $('animEra').value,
+        shading: $('animShading')?.value || 'auto',
         palette: $('animPalette').value,
-        outline: $('animOutline').checked,
+        outline: outlineModeVal !== 'none',
+        outline_mode: outlineModeVal,
+        outline_color: $('animOutlineColor')?.value || '#14121f',
+        color_space: $('animColorSpace')?.value || 'oklab',
+        dither_method: $('animDitherMethod')?.value || 'none',
+        anchor: $('animAnchor')?.value || 'bottom_center',
+        stabilize: $('animStabilize')?.checked ?? true,
+        key_tolerance: $('animKeyTol') ? parseInt($('animKeyTol').value, 10) : null,
+        erode_px: $('animErode') ? parseInt($('animErode').value, 10) : null,
+        keep_palette: lockPal || ($('animTurnFromCanvas')?.checked ?? true),
+        raw_prompt: $('animRawPrompt')?.checked || false,
+        negative_prompt: negVal,
         seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
       });
       await useAnimation(rec);
@@ -1293,23 +1377,39 @@ async function animate() {
       return;
     }
     const body = {
-      prompt,
+      prompt: prompt || 'character sprite',
       motion: $('animMotion').value,
       frames: parseInt($('animFrames').value, 10),
       fps: parseInt($('animFps').value, 10),
-      size: parseInt($('animSize').value, 10),
+      size,
+      original_resolution,
       colors: parseInt($('animColors').value, 10),
       style: $('animStyle').value,
       view: $('animView').value,
       era: $('animEra').value,
+      shading: $('animShading')?.value || 'auto',
+      facing: $('animFacing')?.value || 'auto',
       palette: $('animPalette').value,
-      outline: $('animOutline').checked,
+      outline: outlineModeVal !== 'none',
+      outline_mode: outlineModeVal,
+      outline_color: $('animOutlineColor')?.value || '#14121f',
+      color_space: $('animColorSpace')?.value || 'oklab',
+      dither_method: $('animDitherMethod')?.value || 'none',
+      anchor: $('animAnchor')?.value || 'auto',
+      impact: $('animImpact')?.checked ?? true,
+      stabilize: $('animStabilize')?.checked ?? true,
+      key_tolerance: $('animKeyTol') ? parseInt($('animKeyTol').value, 10) : null,
+      erode_px: $('animErode') ? parseInt($('animErode').value, 10) : null,
+      keep_palette: lockPal,
+      image_b64: lockPal ? frameDataURL() : null,
+      raw_prompt: $('animRawPrompt')?.checked || false,
+      negative_prompt: negVal,
       seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
     };
     const rec = useVideo
       ? await api.animateVideo({
           ...body,
-          image_b64: $('animFromCanvas').checked ? frameDataURL() : null,
+          image_b64: ($('animFromCanvas').checked || lockPal) ? frameDataURL() : null,
           loop: $('animLoop').checked,
           motion_gain: parseFloat($('animGain').value),
           video_size: parseInt($('animVideoSize').value, 10),
@@ -1320,7 +1420,7 @@ async function animate() {
     toast(useVideo
       ? `${rec.frames} frames from a ${rec.video_frames}-frame Wan clip · ${rec.elapsed}s`
         + (rec.warnings && rec.warnings.length ? ` · ⚠ ${rec.warnings[0]}` : '')
-      : `${rec.frames} frames · ${rec.fps} fps`);
+      : `${rec.frames} frames · ${rec.fps} fps${rec.original_resolution ? ' · original' : ''}`);
     loadHistory();
   });
 }
@@ -1391,6 +1491,8 @@ async function useSprite(rec) {
 
 async function useAnimation(rec) {
   clearCompare();
+  state.activeAnimAsset = (rec && Array.isArray(rec.raw_frame_urls) && rec.raw_frame_urls.length) ? rec : null;
+  syncClipPickerBtn();
   const urls = rec.frame_urls || [];
   if (!urls.length) throw new Error('no frames returned');
   const first = await loadImage(urls[0]);
@@ -1399,14 +1501,22 @@ async function useAnimation(rec) {
   const p = newProject(w, h, rec.fps || 10);
   p.name = (rec.title || 'animation').slice(0, 40);
   p.frames = [];
-  for (const u of urls) {
+  const durs = Array.isArray(rec.frame_durations) && rec.frame_durations.length === urls.length
+    ? rec.frame_durations
+    : null;
+  const hasBeat = durs && new Set(durs).size > 1;
+  for (let idx = 0; idx < urls.length; idx++) {
+    const u = urls[idx];
     const img = u === urls[0] ? first : await loadImage(u);
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
     const x = c.getContext('2d');
     x.imageSmoothingEnabled = false;
     x.drawImage(img, 0, 0, w, h);
-    p.frames.push({ layers: [{ name: 'Layer 1', visible: true, opacity: 1, data: x.getImageData(0, 0, w, h).data }] });
+    p.frames.push({
+      duration_ms: hasBeat ? durs[idx] : null,
+      layers: [{ name: 'Layer 1', visible: true, opacity: 1, data: x.getImageData(0, 0, w, h).data }],
+    });
   }
   if (rec.palette) p.palette = [...new Set([...rec.palette, ...p.palette])].slice(0, 64);
   p.current = 0; p.layer = 0;
@@ -1416,6 +1526,68 @@ async function useAnimation(rec) {
   renderPanels();
   render();
   saveLocal();
+}
+
+let clipDraftIndices = [];
+
+function syncClipPickerBtn() {
+  const btn = $('btnClipPicker');
+  if (!btn) return;
+  const rec = state.activeAnimAsset;
+  if (rec && Array.isArray(rec.raw_frame_urls) && rec.raw_frame_urls.length) {
+    btn.hidden = false;
+    btn.textContent = `🎞 Clip (${rec.frames}/${rec.raw_frame_urls.length})`;
+  } else {
+    btn.hidden = true;
+  }
+}
+
+function renderClipGrid() {
+  const rec = state.activeAnimAsset;
+  const grid = $('clipGrid');
+  const cnt = $('clipSelCount');
+  if (!rec || !grid) return;
+  if (cnt) cnt.textContent = `${clipDraftIndices.length} selected`;
+  grid.innerHTML = '';
+  (rec.raw_frame_urls || []).forEach((url, idx) => {
+    const order = clipDraftIndices.indexOf(idx);
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'clip-tile' + (order >= 0 ? ' selected' : '');
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = `F${idx}`;
+    img.loading = 'lazy';
+    const idxTag = document.createElement('span');
+    idxTag.className = 'clip-idx';
+    idxTag.textContent = `F${String(idx).padStart(2, '0')}`;
+    tile.appendChild(img);
+    tile.appendChild(idxTag);
+    if (order >= 0) {
+      const ordTag = document.createElement('span');
+      ordTag.className = 'clip-order';
+      ordTag.textContent = `#${order + 1}`;
+      tile.appendChild(ordTag);
+    }
+    tile.onclick = () => {
+      const pos = clipDraftIndices.indexOf(idx);
+      if (pos >= 0) clipDraftIndices.splice(pos, 1);
+      else clipDraftIndices.push(idx);
+      renderClipGrid();
+    };
+    grid.appendChild(tile);
+  });
+}
+
+function openClipPicker() {
+  const rec = state.activeAnimAsset;
+  if (!rec || !Array.isArray(rec.raw_frame_urls) || !rec.raw_frame_urls.length) return;
+  clipDraftIndices = [...(rec.selected_indices || [])];
+  if ($('clipFps')) $('clipFps').value = rec.fps || 10;
+  if ($('clipLoop')) $('clipLoop').checked = rec.loop ?? true;
+  if ($('clipImpact')) $('clipImpact').checked = rec.impact ?? true;
+  renderClipGrid();
+  $('clipPickerModal')?.classList.add('open');
 }
 
 // ---------------------------------------------------------------- history + gallery
@@ -1459,6 +1631,8 @@ function remixAsset(it) {
     switchTab('animate');
     if (it.title) $('animPrompt').value = it.title;
     if (it.motion_prompt || typeof it.motion === 'string') $('animMotion').value = it.motion_prompt || it.motion;
+    if (it.original_resolution) $('animSize').value = 'original';
+    else if (it.size) $('animSize').value = String(it.size);
     if (it.palette_name) $('animPalette').value = it.palette_name;
     if (it.seed != null) $('animSeed').value = String(it.seed);
   } else {
@@ -1467,7 +1641,8 @@ function remixAsset(it) {
     if (it.style) document.querySelectorAll('#styleChips .chip').forEach((c) => c.classList.toggle('active', c.dataset.style === it.style));
     if (it.view) $('genView').value = it.view;
     if (it.era) $('genEra').value = it.era;
-    if (it.size) $('genSize').value = String(it.size);
+    if (it.original_resolution) $('genSize').value = 'original';
+    else if (it.size) $('genSize').value = String(it.size);
     if (it.colors) { $('genColors').value = it.colors; $('colorsVal').textContent = it.colors; }
     if (it.palette_name) $('genPalette').value = it.palette_name;
     if (it.seed != null) $('genSeed').value = String(it.seed);
@@ -1778,6 +1953,11 @@ function wireModals() {
     fillModelOpts('setClip', m.text_encoders, s.clip);
     fillModelOpts('setVae', m.vae, s.vae);
     fillModelOpts('setLora', ['', ...(m.loras || [])], s.lora);
+    fillModelOpts('setWanUnet', ['', ...allUnets], s.wan_unet);
+    fillModelOpts('setWanUnetLow', ['', ...allUnets], s.wan_unet_low);
+    fillModelOpts('setWanVae', ['', ...(m.vae || [])], s.wan_vae);
+    fillModelOpts('setVidAccelHigh', ['', ...(m.loras || [])], s.video_accel_lora_high);
+    fillModelOpts('setVidAccelLow', ['', ...(m.loras || [])], s.video_accel_lora_low);
     fillModelOpts('setVideoLora', ['', ...(m.loras || [])], s.video_lora);
     fillModelOpts('setSampler', m.samplers, s.sampler);
     fillModelOpts('setScheduler', m.schedulers, s.scheduler);
@@ -2062,6 +2242,12 @@ function wireModals() {
     $('setNeg').value = s.negative_prompt || '';
     if ($('setPromptPrefix')) $('setPromptPrefix').value = s.prompt_prefix || '';
     if ($('setPromptSuffix')) $('setPromptSuffix').value = s.prompt_suffix || '';
+    if ($('setVideoProfile')) $('setVideoProfile').value = s.video_workflow_profile || 'wan22_ti2v_5b';
+    if ($('setWanUnet')) $('setWanUnet').value = s.wan_unet || '';
+    if ($('setWanUnetLow')) $('setWanUnetLow').value = s.wan_unet_low || '';
+    if ($('setWanVae')) $('setWanVae').value = s.wan_vae || '';
+    if ($('setVidAccelHigh')) $('setVidAccelHigh').value = s.video_accel_lora_high || '';
+    if ($('setVidAccelLow')) $('setVidAccelLow').value = s.video_accel_lora_low || '';
     $('setVidSteps').value = s.video_steps;
     $('setVidCfg').value = s.video_cfg;
     $('setWanShift').value = s.wan_shift;
@@ -2075,6 +2261,15 @@ function wireModals() {
     switchSettingsTab('connection');
     $('settingsModal').classList.add('open');
   };
+  if ($('setVideoProfile')) {
+    $('setVideoProfile').onchange = () => {
+      if ($('setVideoProfile').value === 'wan22_i2v_14b_moe') {
+        if ($('setVidSteps')?.value === '20') $('setVidSteps').value = '4';
+        if ($('setVidCfg')?.value === '5') $('setVidCfg').value = '1';
+        if ($('setWanShift')?.value === '8') $('setWanShift').value = '5';
+      }
+    };
+  }
   $('setClose').onclick = () => $('settingsModal').classList.remove('open');
   $('setSave').onclick = async () => {
     const extraRaw = $('setExtraArgs')?.value.trim() || '';
@@ -2112,6 +2307,12 @@ function wireModals() {
       negative_prompt: $('setNeg').value,
       prompt_prefix: $('setPromptPrefix')?.value || '',
       prompt_suffix: $('setPromptSuffix')?.value || '',
+      video_workflow_profile: $('setVideoProfile')?.value || 'wan22_ti2v_5b',
+      wan_unet: $('setWanUnet')?.value || undefined,
+      wan_unet_low: $('setWanUnetLow')?.value ?? '',
+      wan_vae: $('setWanVae')?.value || undefined,
+      video_accel_lora_high: $('setVidAccelHigh')?.value ?? '',
+      video_accel_lora_low: $('setVidAccelLow')?.value ?? '',
       video_steps: parseInt($('setVidSteps').value, 10),
       video_cfg: parseFloat($('setVidCfg').value),
       wan_shift: parseFloat($('setWanShift').value),
@@ -2337,6 +2538,45 @@ function wireTimeline() {
   $('btnMoveFrameL').onclick = () => { pushUndo(); moveFrame(-1); afterFrameEdit(); };
   $('btnMoveFrameR').onclick = () => { pushUndo(); moveFrame(1); afterFrameEdit(); };
   $('btnDelFrame').onclick = () => { pushUndo(); deleteFrame(); afterFrameEdit(); };
+  if ($('btnClipPicker')) $('btnClipPicker').onclick = openClipPicker;
+  if ($('clipClose')) $('clipClose').onclick = () => $('clipPickerModal')?.classList.remove('open');
+  if ($('clipPickerModal')) {
+    $('clipPickerModal').onclick = (e) => { if (e.target === $('clipPickerModal')) $('clipPickerModal').classList.remove('open'); };
+  }
+  if ($('clipClear')) {
+    $('clipClear').onclick = () => { clipDraftIndices = []; renderClipGrid(); };
+  }
+  document.querySelectorAll('[data-auto-frames]').forEach((btn) => {
+    btn.onclick = async () => {
+      const rec = state.activeAnimAsset;
+      if (!rec) return;
+      const n = parseInt(btn.dataset.autoFrames, 10) || 6;
+      const fps = parseInt($('clipFps')?.value, 10) || 10;
+      const loop = $('clipLoop')?.checked ?? true;
+      const impact = $('clipImpact')?.checked ?? true;
+      const updated = await api.repackAsset(rec.id, { frames: n, fps, loop, impact });
+      clipDraftIndices = [...(updated.selected_indices || [])];
+      await useAnimation(updated);
+      renderClipGrid();
+      loadHistory();
+      toast(`Auto-picked ${updated.frames} frames @ ${updated.fps} FPS`);
+    };
+  });
+  if ($('clipApply')) {
+    $('clipApply').onclick = async () => {
+      const rec = state.activeAnimAsset;
+      if (!rec) return;
+      if (!clipDraftIndices.length) return toast('Select at least 2 frames (or click an Auto count)');
+      const fps = parseInt($('clipFps')?.value, 10) || 10;
+      const loop = $('clipLoop')?.checked ?? true;
+      const impact = $('clipImpact')?.checked ?? true;
+      const updated = await api.repackAsset(rec.id, { selected_indices: clipDraftIndices, fps, loop, impact });
+      await useAnimation(updated);
+      loadHistory();
+      $('clipPickerModal')?.classList.remove('open');
+      toast(`Repacked ${updated.frames} frames @ ${updated.fps} FPS`);
+    };
+  }
   $('fpsInput').onchange = (e) => { state.project.fps = Math.max(1, Math.min(30, parseInt(e.target.value, 10) || 10)); scheduleSave(); };
   if ($('frameDurInput')) {
     $('frameDurInput').onchange = (e) => {

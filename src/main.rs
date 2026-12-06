@@ -132,6 +132,14 @@ struct AnimateArgs {
     #[arg(long)]
     seed: Option<u64>,
     #[arg(long)]
+    original_resolution: bool,
+    #[arg(long, default_value = "auto")]
+    anchor: String,
+    #[arg(long)]
+    no_impact: bool,
+    #[arg(long)]
+    no_stabilize: bool,
+    #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
     out: Option<PathBuf>,
@@ -411,6 +419,10 @@ async fn main() -> anyhow::Result<()> {
                     colors: args.colors,
                     palette: Some(args.palette),
                     seed: args.seed,
+                    original_resolution: args.original_resolution,
+                    anchor: args.anchor,
+                    impact: !args.no_impact,
+                    stabilize: !args.no_stabilize,
                     ..Default::default()
                 })
                 .await?;

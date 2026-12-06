@@ -79,6 +79,7 @@ export const api = {
   },
   projects: () => req('/api/projects'),
   project: (id) => req(`/api/projects/${id}`),
+  repackAsset: (id, body) => req(`/api/assets/${id}/repack`, { method: 'POST', body: JSON.stringify(body) }),
   exportAnim: (body) => req('/api/export', { method: 'POST', body: JSON.stringify(body) }),
 };
 

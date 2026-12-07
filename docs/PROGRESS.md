@@ -221,5 +221,12 @@ Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
 - [x] **Pillar 4 — Live `🎮 Playtest` Stage with Action Buttons**
   - Created [playtest.js](file:///e:/PolyPix64/web/js/playtest.js) and `#playtestOverlay` ([index.html](file:///e:/PolyPix64/web/index.html), [app.css](file:///e:/PolyPix64/web/css/app.css)): `WASD`/Arrow movement (4/8-dir tag auto-switching or horizontal flip), dynamic Action Buttons (`Attack`, `Jump`, `Cast`, `Hurt`, `Death`, custom) + `+ Bind Action` from Gallery, hold-on-death + `↺ Respawn`, and Tileset floor selector.
 - **Verification**: `node --check` on all 5 JS modules (`OK`), `cargo test` (**74/74 passed**), `cargo build --release` (**0 warnings**), and live Browser E2E (`127.0.0.1:8101`, **0** console/page/HTTP errors).
+
+## v1.4.1 — Viewport-Sized High-Zoom Canvas Renderer & Right-Click Menu Fix (Shipped)
+- [x] **Viewport-Sized Canvas Renderer (High-Zoom Lag & White-Canvas Fix)**
+  - Replaced giant `(w * zoom) × (h * zoom)` canvases with a fixed viewport-sized renderer (`syncViewportSize`, `ResizeObserver`, visible-rect sprite/onion-skin crop, culled grid lines & selection/mask overlays, O(1) `compBuf` hover sampling, exterior-only drop shadow, and viewport-clamped borders) in [editor.js](file:///e:/PolyPix64/web/js/editor.js), [app.css](file:///e:/PolyPix64/web/css/app.css), and [index.html](file:///e:/PolyPix64/web/index.html), eliminating `~30×` zoom lag and Chromium's `16,384 px` backing-store white-canvas cutoff up to `48×` zoom.
+- [x] **Right-Click Context Menu Overlap Fix**
+  - Moved custom `#ctxMenu` opening from `pointerdown` to `contextmenu` (after `e.preventDefault()`) and prevented native context menus on `#ctxMenu` itself ([editor.js](file:///e:/PolyPix64/web/js/editor.js), [app.js](file:///e:/PolyPix64/web/js/app.js)), so Chrome's native context menu no longer overlaps PolyPix64's menu.
+
 - [ ] **Long-Term Optional Track — Custom Wan 2.2 Pixel-Art LoRA Training**
   - Curated pixel-animation dataset + cloud GPU LoRA training (loaded via existing `video_lora` slot).

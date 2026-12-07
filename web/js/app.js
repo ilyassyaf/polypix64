@@ -101,6 +101,8 @@ function openContextMenu(x, y, items) {
     b.onclick = () => { closeContextMenu(); it.action(); };
     m.appendChild(b);
   });
+  m.style.maxHeight = `${Math.max(120, window.innerHeight - 16)}px`;
+  m.style.overflowY = 'auto';
   m.classList.add('open');
   const rect = m.getBoundingClientRect();
   const px = Math.min(x, window.innerWidth - rect.width - 8);
@@ -187,6 +189,7 @@ async function boot() {
     };
   }
   initEditor();
+  $('ctxMenu')?.addEventListener('contextmenu', (e) => e.preventDefault());
   initPlaytest({ api, state, loadImage, toast });
   if ($('btnPlaytest')) $('btnPlaytest').onclick = openPlaytest;
   loadPrefs();

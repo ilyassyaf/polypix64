@@ -929,10 +929,10 @@ input[type=checkbox]:checked::before {
   cursor: crosshair;
 }
 .canvas-wrap {
-  position: relative;
-  flex-shrink: 0;
-  border: 2px solid var(--line2);
-  box-shadow: 6px 6px 0 var(--shadow);
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   line-height: 0;
 }
 .canvas-wrap canvas {
@@ -942,7 +942,7 @@ input[type=checkbox]:checked::before {
   width: 100%;
   height: 100%;
 }
-.canvas-wrap #gridCanvas { position: relative; z-index: 0; }
+.canvas-wrap #gridCanvas { display: none; }
 #mainCanvas { z-index: 1; }
 #overlayCanvas { z-index: 2; pointer-events: none; }
 

@@ -6,16 +6,19 @@ import {
 
 const $ = (id) => document.getElementById(id);
 let els = null;
-let ctxMain, ctxGrid, ctxOverlay;
+let ctxMain, ctxOverlay;
 let drawing = false, lastCell = null, startCell = null, shape = null, shapeCur = null, shapeConstrain = false, pan = null, rmbErase = false;
 let spaceDown = false, spaceDragged = false;
 let hoverCell = null;
 let offset = { x: 0, y: 0 };
 let raf = 0;
+let vpRaf = 0;
 let overlayRaf = 0;
 let strokeRaf = 0;
+let spriteCanvas = null, spriteCtx = null;
 let compBuf = null, compW = 0, compH = 0, mainImgData = null;
 let onionCanvas = null, onionCtx = null, onionBuf = null, onionImgData = null;
+let vpW = 0, vpH = 0;
 export const hooks = {
   onChange: () => {},
   onColor: () => {},
@@ -232,17 +235,17 @@ function rasterizeLasso(pts, w, h, add = false, sub = false) {
   }
 }
 
-function drawSelectionOverlay() {
-  const p = state.project, z = state.zoom;
-  if (selection && selection.length === p.w * p.h) {
+function drawSelectionOverlay(m) {
+  const { w, h, z, ox, oy, visX0, visY0, visX1, visY1 } = m;
+  if (selection && selection.length === w * h) {
     ctxOverlay.fillStyle = 'rgba(56, 217, 255, 0.22)';
-    for (let y = 0; y < p.h; y++) {
+    for (let y = visY0; y < visY1; y++) {
       let run = -1;
-      for (let x = 0; x <= p.w; x++) {
-        const on = x < p.w && selection[y * p.w + x];
+      for (let x = visX0; x <= visX1; x++) {
+        const on = x < visX1 && selection[y * w + x];
         if (on && run < 0) run = x;
         else if (!on && run >= 0) {
-          ctxOverlay.fillRect(run * z, y * z, (x - run) * z, z);
+          ctxOverlay.fillRect(ox + run * z, oy + y * z, (x - run) * z, z);
           run = -1;
         }
       }
@@ -252,20 +255,21 @@ function drawSelectionOverlay() {
     ctxOverlay.lineWidth = 1;
     ctxOverlay.setLineDash([3, 3]);
     ctxOverlay.beginPath();
-    for (let y = 0; y < p.h; y++) {
-      for (let x = 0; x < p.w; x++) {
-        if (!selection[y * p.w + x]) continue;
-        if (y === 0 || !selection[(y - 1) * p.w + x]) {
-          ctxOverlay.moveTo(x * z, y * z + 0.5); ctxOverlay.lineTo((x + 1) * z, y * z + 0.5);
+    for (let y = visY0; y < visY1; y++) {
+      for (let x = visX0; x < visX1; x++) {
+        if (!selection[y * w + x]) continue;
+        const sx = ox + x * z, sy = oy + y * z;
+        if (y === 0 || !selection[(y - 1) * w + x]) {
+          ctxOverlay.moveTo(sx, sy + 0.5); ctxOverlay.lineTo(sx + z, sy + 0.5);
         }
-        if (y === p.h - 1 || !selection[(y + 1) * p.w + x]) {
-          ctxOverlay.moveTo(x * z, (y + 1) * z - 0.5); ctxOverlay.lineTo((x + 1) * z, (y + 1) * z - 0.5);
+        if (y === h - 1 || !selection[(y + 1) * w + x]) {
+          ctxOverlay.moveTo(sx, sy + z - 0.5); ctxOverlay.lineTo(sx + z, sy + z - 0.5);
         }
-        if (x === 0 || !selection[y * p.w + (x - 1)]) {
-          ctxOverlay.moveTo(x * z + 0.5, y * z); ctxOverlay.lineTo(x * z + 0.5, (y + 1) * z);
+        if (x === 0 || !selection[y * w + (x - 1)]) {
+          ctxOverlay.moveTo(sx + 0.5, sy); ctxOverlay.lineTo(sx + 0.5, sy + z);
         }
-        if (x === p.w - 1 || !selection[y * p.w + (x + 1)]) {
-          ctxOverlay.moveTo((x + 1) * z - 0.5, y * z); ctxOverlay.lineTo((x + 1) * z - 0.5, (y + 1) * z);
+        if (x === w - 1 || !selection[y * w + (x + 1)]) {
+          ctxOverlay.moveTo(sx + z - 0.5, sy); ctxOverlay.lineTo(sx + z - 0.5, sy + z);
         }
       }
     }
@@ -278,16 +282,16 @@ function drawSelectionOverlay() {
     ctxOverlay.lineWidth = 1.5;
     ctxOverlay.setLineDash([4, 3]);
     if (selDrag.mode === 'rect') {
-      const x0 = Math.min(selDrag.start.x, selDrag.cur.x) * z;
-      const y0 = Math.min(selDrag.start.y, selDrag.cur.y) * z;
+      const x0 = ox + Math.min(selDrag.start.x, selDrag.cur.x) * z;
+      const y0 = oy + Math.min(selDrag.start.y, selDrag.cur.y) * z;
       const rw = (Math.abs(selDrag.start.x - selDrag.cur.x) + 1) * z;
       const rh = (Math.abs(selDrag.start.y - selDrag.cur.y) + 1) * z;
       ctxOverlay.strokeRect(x0 + 0.5, y0 + 0.5, rw, rh);
     } else if (selDrag.mode === 'lasso' && selDrag.pts.length > 1) {
       ctxOverlay.beginPath();
-      ctxOverlay.moveTo((selDrag.pts[0].x + 0.5) * z, (selDrag.pts[0].y + 0.5) * z);
+      ctxOverlay.moveTo(ox + (selDrag.pts[0].x + 0.5) * z, oy + (selDrag.pts[0].y + 0.5) * z);
       for (let i = 1; i < selDrag.pts.length; i++) {
-        ctxOverlay.lineTo((selDrag.pts[i].x + 0.5) * z, (selDrag.pts[i].y + 0.5) * z);
+        ctxOverlay.lineTo(ox + (selDrag.pts[i].x + 0.5) * z, oy + (selDrag.pts[i].y + 0.5) * z);
       }
       ctxOverlay.stroke();
     }
@@ -389,33 +393,71 @@ function maskLine(a, b, size, val = 1) {
   }
 }
 
-function drawMaskOverlay() {
-  const p = state.project, z = state.zoom;
-  if (!mask || mask.length !== p.w * p.h) return;
+function drawMaskOverlay(m) {
+  const { w, h, z, ox, oy, visX0, visY0, visX1, visY1 } = m;
+  if (!mask || mask.length !== w * h) return;
   ctxOverlay.fillStyle = 'rgba(255,64,86,0.42)';
-  for (let y = 0; y < p.h; y++) {
+  for (let y = visY0; y < visY1; y++) {
     let run = -1;
-    for (let x = 0; x <= p.w; x++) {
-      const on = x < p.w && mask[y * p.w + x];
+    for (let x = visX0; x <= visX1; x++) {
+      const on = x < visX1 && mask[y * w + x];
       if (on && run < 0) run = x;
       else if (!on && run >= 0) {
-        ctxOverlay.fillRect(run * z, y * z, (x - run) * z, z);
+        ctxOverlay.fillRect(ox + run * z, oy + y * z, (x - run) * z, z);
         run = -1;
       }
     }
   }
 }
 
+function syncViewportSize() {
+  if (!els?.viewport || !els?.main || !els?.overlay) return false;
+  const nw = Math.max(1, Math.floor(els.viewport.clientWidth));
+  const nh = Math.max(1, Math.floor(els.viewport.clientHeight));
+  if (nw !== vpW || nh !== vpH || els.main.width !== nw || els.main.height !== nh) {
+    vpW = nw;
+    vpH = nh;
+    els.main.width = nw;
+    els.main.height = nh;
+    els.overlay.width = nw;
+    els.overlay.height = nh;
+    ctxMain = els.main.getContext('2d');
+    ctxOverlay = els.overlay.getContext('2d');
+    ctxMain.imageSmoothingEnabled = false;
+    return true;
+  }
+  return false;
+}
+
+function getStageMetrics() {
+  const p = state.project;
+  const w = p ? p.w : 1;
+  const h = p ? p.h : 1;
+  const z = state.zoom;
+  const cw = vpW || els?.viewport?.clientWidth || 1;
+  const ch = vpH || els?.viewport?.clientHeight || 1;
+  const cssW = Math.max(1, Math.round(w * z));
+  const cssH = Math.max(1, Math.round(h * z));
+  const ox = Math.round((cw - cssW) / 2 + offset.x);
+  const oy = Math.round((ch - cssH) / 2 + offset.y);
+  const visX0 = Math.max(0, Math.floor(-ox / z));
+  const visY0 = Math.max(0, Math.floor(-oy / z));
+  const visX1 = Math.min(w, Math.ceil((cw - ox) / z));
+  const visY1 = Math.min(h, Math.ceil((ch - oy) / z));
+  return { w, h, z, vpW: cw, vpH: ch, cssW, cssH, ox, oy, visX0, visY0, visX1, visY1 };
+}
+
 export function initEditor() {
   els = {
-    main: $('mainCanvas'), grid: $('gridCanvas'), overlay: $('overlayCanvas'),
+    main: $('mainCanvas'), overlay: $('overlayCanvas'),
     wrap: $('canvasWrap'), viewport: $('viewport'), cursor: $('cursorPos'),
   };
-  ctxMain = els.main.getContext('2d');
-  ctxGrid = els.grid.getContext('2d');
-  ctxOverlay = els.overlay.getContext('2d');
-  ctxMain.imageSmoothingEnabled = false;
-  ctxGrid.imageSmoothingEnabled = false;
+  syncViewportSize();
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => {
+      if (syncViewportSize()) scheduleViewport();
+    }).observe(els.viewport);
+  }
 
   els.main.addEventListener('pointerdown', onDown);
   els.main.addEventListener('pointermove', onMove);
@@ -424,8 +466,21 @@ export function initEditor() {
     hooks.onHover(null, null);
     scheduleOverlay();
   });
-  els.main.addEventListener('contextmenu', (e) => e.preventDefault());
-  els.viewport.addEventListener('contextmenu', (e) => e.preventDefault());
+  els.main.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!state.project) return;
+    const c = cellFromEvent(e);
+    if (!inBounds(c) || (!maskMode && (e.shiftKey || state.rightClickMode === 'menu'))) {
+      hooks.onContextMenu(e.clientX, e.clientY, c);
+    }
+  });
+  els.viewport.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (state.project && e.target !== els.main && !e.target.closest?.('.zoom, .playtest-overlay')) {
+      hooks.onContextMenu(e.clientX, e.clientY, cellFromEvent(e));
+    }
+  });
   els.viewport.addEventListener('pointerdown', (e) => {
     if (!state.project) return;
     if (e.button === 1 || (e.button === 0 && (state.tool === 'pan' || spaceDown) && e.target !== els.main)) {
@@ -436,16 +491,11 @@ export function initEditor() {
       try { els.viewport.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
       return;
     }
-    if (e.button === 2 && e.target !== els.main) {
-      e.preventDefault();
-      e.stopPropagation();
-      hooks.onContextMenu(e.clientX, e.clientY, cellFromEvent(e));
-    }
   });
   els.viewport.addEventListener('pointermove', (e) => {
     if (pan && e.target !== els.main) {
       offset = { x: pan.ox + (e.clientX - pan.x), y: pan.oy + (e.clientY - pan.y) };
-      els.wrap.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+      scheduleViewport();
     }
   });
   window.addEventListener('pointerup', onUp);
@@ -476,11 +526,12 @@ export function initEditor() {
 // ---------------------------------------------------------------- geometry
 function cellFromEvent(e) {
   const p = state.project;
-  const r = els.main.getBoundingClientRect();
-  if (!p || r.width <= 0 || r.height <= 0) return { x: -1, y: -1 };
+  const r = els?.main?.getBoundingClientRect();
+  if (!p || !r || r.width <= 0 || r.height <= 0) return { x: -1, y: -1 };
+  const { ox, oy, z } = getStageMetrics();
   return {
-    x: Math.floor(((e.clientX - r.left) / r.width) * p.w),
-    y: Math.floor(((e.clientY - r.top) / r.height) * p.h),
+    x: Math.floor((e.clientX - r.left - ox) / z),
+    y: Math.floor((e.clientY - r.top - oy) / z),
   };
 }
 
@@ -491,31 +542,19 @@ function inBounds(c) {
 // ---------------------------------------------------------------- render
 export function render() {
   const p = state.project;
-  if (!p) return;
+  if (!p || !els) return;
   const { w, h } = p;
-  const z = state.zoom;
-  const cssW = Math.max(1, Math.round(w * z)), cssH = Math.max(1, Math.round(h * z));
-
-  if (els.main.width !== w || els.main.height !== h) {
-    els.main.width = w; els.main.height = h;
-    ctxMain = els.main.getContext('2d');
-    ctxMain.imageSmoothingEnabled = false;
-  }
-  if (els.grid.width !== cssW || els.grid.height !== cssH) {
-    els.grid.width = cssW; els.grid.height = cssH;
-    els.overlay.width = cssW; els.overlay.height = cssH;
-    ctxGrid = els.grid.getContext('2d');
-    ctxOverlay = els.overlay.getContext('2d');
-  }
-  els.wrap.style.width = cssW + 'px';
-  els.wrap.style.height = cssH + 'px';
-  els.wrap.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+  syncViewportSize();
 
   if (compW !== w || compH !== h || !compBuf) {
     compW = w;
     compH = h;
     compBuf = new Uint8ClampedArray(w * h * 4);
     mainImgData = new ImageData(compBuf, w, h);
+    if (!spriteCanvas) spriteCanvas = document.createElement('canvas');
+    spriteCanvas.width = w;
+    spriteCanvas.height = h;
+    spriteCtx = spriteCanvas.getContext('2d');
     onionBuf = new Uint8ClampedArray(w * h * 4);
     onionImgData = new ImageData(onionBuf, w, h);
     if (!onionCanvas) onionCanvas = document.createElement('canvas');
@@ -524,40 +563,116 @@ export function render() {
     onionCtx = onionCanvas.getContext('2d');
   }
   compositeInto(frame(p), w, h, compBuf);
-  ctxMain.putImageData(mainImgData, 0, 0);
+  spriteCtx.putImageData(mainImgData, 0, 0);
+  renderViewport();
+}
 
-  // onion skin of the previous (and optional next) frame, under the pixel grid
-  ctxGrid.clearRect(0, 0, cssW, cssH);
-  if (state.onion && p.current > 0) {
-    compositeInto(p.frames[p.current - 1], w, h, onionBuf);
-    onionCtx.putImageData(onionImgData, 0, 0);
-    ctxGrid.globalAlpha = 0.28;
-    ctxGrid.imageSmoothingEnabled = false;
-    ctxGrid.drawImage(onionCanvas, 0, 0, cssW, cssH);
-    ctxGrid.globalAlpha = 1;
+function scheduleViewport() {
+  if (vpRaf) return;
+  vpRaf = requestAnimationFrame(() => {
+    vpRaf = 0;
+    renderViewport();
+  });
+}
+
+function renderViewport() {
+  const p = state.project;
+  if (!p || !els || !ctxMain || !spriteCanvas) return;
+  syncViewportSize();
+  const m = getStageMetrics();
+  const { w, h, z, vpW: cw, vpH: ch, cssW, cssH, ox, oy, visX0, visY0, visX1, visY1 } = m;
+
+  ctxMain.clearRect(0, 0, cw, ch);
+
+  // Stage frame exterior shadow (keeps transparent sprite pixels clean) + viewport-clamped border
+  const bx0 = Math.max(-4, ox);
+  const by0 = Math.max(-4, oy);
+  const bx1 = Math.min(cw + 4, ox + cssW);
+  const by1 = Math.min(ch + 4, oy + cssH);
+  ctxMain.fillStyle = 'rgba(0,0,0,0.45)';
+  if (ox + cssW + 2 < cw && ox + cssW + 8 > 0) {
+    const sy0 = Math.max(0, oy + 6);
+    const sy1 = Math.min(ch, oy + cssH + 8);
+    if (sy1 > sy0) ctxMain.fillRect(ox + cssW + 2, sy0, 6, sy1 - sy0);
   }
-  if (state.onion && state.onionNext && p.current < p.frames.length - 1) {
-    compositeInto(p.frames[p.current + 1], w, h, onionBuf);
-    onionCtx.putImageData(onionImgData, 0, 0);
-    ctxGrid.globalAlpha = 0.22;
-    ctxGrid.imageSmoothingEnabled = false;
-    ctxGrid.drawImage(onionCanvas, 0, 0, cssW, cssH);
-    ctxGrid.globalAlpha = 1;
+  if (oy + cssH + 2 < ch && oy + cssH + 8 > 0) {
+    const sx0 = Math.max(0, ox + 6);
+    const sx1 = Math.min(cw, ox + cssW + 2);
+    if (sx1 > sx0) ctxMain.fillRect(sx0, oy + cssH + 2, sx1 - sx0, 6);
   }
-  if (state.showGrid && z >= 5) {
-    ctxGrid.lineWidth = 1;
-    ctxGrid.strokeStyle = 'rgba(255,255,255,0.055)';
-    ctxGrid.beginPath();
-    for (let x = 1; x < w; x++) { ctxGrid.moveTo(x * z + 0.5, 0); ctxGrid.lineTo(x * z + 0.5, cssH); }
-    for (let y = 1; y < h; y++) { ctxGrid.moveTo(0, y * z + 0.5); ctxGrid.lineTo(cssW, y * z + 0.5); }
-    ctxGrid.stroke();
-    ctxGrid.strokeStyle = 'rgba(255,255,255,0.12)';
-    ctxGrid.beginPath();
-    for (let x = 8; x < w; x += 8) { ctxGrid.moveTo(x * z + 0.5, 0); ctxGrid.lineTo(x * z + 0.5, cssH); }
-    for (let y = 8; y < h; y += 8) { ctxGrid.moveTo(0, y * z + 0.5); ctxGrid.lineTo(cssW, y * z + 0.5); }
-    ctxGrid.stroke();
+  if (bx1 > bx0 && by1 > by0) {
+    ctxMain.strokeStyle = '#3f3d56';
+    ctxMain.lineWidth = 2;
+    ctxMain.strokeRect(bx0 - 1, by0 - 1, (bx1 - bx0) + 2, (by1 - by0) + 2);
   }
-  renderOverlay();
+
+  const visW = visX1 - visX0;
+  const visH = visY1 - visY0;
+  if (visW > 0 && visH > 0) {
+    const dx = ox + visX0 * z;
+    const dy = oy + visY0 * z;
+    const dw = visW * z;
+    const dh = visH * z;
+
+    if (state.onion && p.current > 0) {
+      compositeInto(p.frames[p.current - 1], w, h, onionBuf);
+      onionCtx.putImageData(onionImgData, 0, 0);
+      ctxMain.globalAlpha = 0.28;
+      ctxMain.imageSmoothingEnabled = false;
+      ctxMain.drawImage(onionCanvas, visX0, visY0, visW, visH, dx, dy, dw, dh);
+      ctxMain.globalAlpha = 1;
+    }
+    if (state.onion && state.onionNext && p.current < p.frames.length - 1) {
+      compositeInto(p.frames[p.current + 1], w, h, onionBuf);
+      onionCtx.putImageData(onionImgData, 0, 0);
+      ctxMain.globalAlpha = 0.22;
+      ctxMain.imageSmoothingEnabled = false;
+      ctxMain.drawImage(onionCanvas, visX0, visY0, visW, visH, dx, dy, dw, dh);
+      ctxMain.globalAlpha = 1;
+    }
+
+    ctxMain.imageSmoothingEnabled = false;
+    ctxMain.drawImage(spriteCanvas, visX0, visY0, visW, visH, dx, dy, dw, dh);
+
+    if (state.showGrid && z >= 5) {
+      const gx0 = Math.max(0, ox);
+      const gy0 = Math.max(0, oy);
+      const gx1 = Math.min(cw, ox + cssW);
+      const gy1 = Math.min(ch, oy + cssH);
+      const sxStart = Math.max(1, visX0);
+      const sxEnd = Math.min(w - 1, visX1);
+      const syStart = Math.max(1, visY0);
+      const syEnd = Math.min(h - 1, visY1);
+      ctxMain.lineWidth = 1;
+      ctxMain.strokeStyle = 'rgba(255,255,255,0.055)';
+      ctxMain.beginPath();
+      for (let x = sxStart; x <= sxEnd; x++) {
+        const px = ox + x * z + 0.5;
+        ctxMain.moveTo(px, gy0); ctxMain.lineTo(px, gy1);
+      }
+      for (let y = syStart; y <= syEnd; y++) {
+        const py = oy + y * z + 0.5;
+        ctxMain.moveTo(gx0, py); ctxMain.lineTo(gx1, py);
+      }
+      ctxMain.stroke();
+
+      ctxMain.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctxMain.beginPath();
+      const bxStart = Math.max(8, Math.ceil(sxStart / 8) * 8);
+      for (let x = bxStart; x <= sxEnd; x += 8) {
+        const px = ox + x * z + 0.5;
+        ctxMain.moveTo(px, gy0); ctxMain.lineTo(px, gy1);
+      }
+      const byStart = Math.max(8, Math.ceil(syStart / 8) * 8);
+      for (let y = byStart; y <= syEnd; y += 8) {
+        const py = oy + y * z + 0.5;
+        ctxMain.moveTo(gx0, py); ctxMain.lineTo(gx1, py);
+      }
+      ctxMain.stroke();
+    }
+  }
+
+  renderOverlay(m);
   $('docSize').textContent = `${w} × ${h}`;
   $('zoomLabel').textContent = z < 1 ? Math.round(z * 100) + '%' : z + '×';
 }
@@ -570,12 +685,12 @@ function scheduleOverlay() {
   });
 }
 
-function drawBrushOutline(x, y, size, z, strokeOuter, strokeInner) {
+function drawBrushOutline(m, x, y, size, strokeOuter, strokeInner) {
   const half = Math.floor(size / 2);
-  const rx = (x - half) * z;
-  const ry = (y - half) * z;
-  const rw = size * z;
-  const rh = size * z;
+  const rx = m.ox + (x - half) * m.z;
+  const ry = m.oy + (y - half) * m.z;
+  const rw = size * m.z;
+  const rh = size * m.z;
   ctxOverlay.strokeStyle = strokeOuter;
   ctxOverlay.lineWidth = 2;
   ctxOverlay.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
@@ -584,17 +699,15 @@ function drawBrushOutline(x, y, size, z, strokeOuter, strokeInner) {
   ctxOverlay.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
 }
 
-function renderOverlay() {
+function renderOverlay(metrics = null) {
   const p = state.project;
   if (!p || !els || !ctxOverlay) return;
-  const { w, h } = p;
-  const z = state.zoom;
-  const cssW = els.overlay.width;
-  const cssH = els.overlay.height;
-  ctxOverlay.clearRect(0, 0, cssW, cssH);
+  const m = metrics || getStageMetrics();
+  const { w, h, z, vpW: cw, vpH: ch, cssW, cssH, ox, oy } = m;
+  ctxOverlay.clearRect(0, 0, cw, ch);
   if (compareImg) {
     ctxOverlay.imageSmoothingEnabled = false;
-    ctxOverlay.drawImage(compareImg, 0, 0, cssW, cssH);
+    ctxOverlay.drawImage(compareImg, ox, oy, cssW, cssH);
   }
   if (state.symmetry !== 'none') {
     ctxOverlay.save();
@@ -602,22 +715,22 @@ function renderOverlay() {
     ctxOverlay.setLineDash([4, 4]);
     ctxOverlay.lineWidth = 1;
     if (state.symmetry === 'h' || state.symmetry === 'hv') {
-      const mx = Math.floor((w * z) / 2) + 0.5;
-      ctxOverlay.beginPath(); ctxOverlay.moveTo(mx, 0); ctxOverlay.lineTo(mx, cssH); ctxOverlay.stroke();
+      const mx = ox + Math.floor((w * z) / 2) + 0.5;
+      ctxOverlay.beginPath(); ctxOverlay.moveTo(mx, Math.max(0, oy)); ctxOverlay.lineTo(mx, Math.min(ch, oy + cssH)); ctxOverlay.stroke();
     }
     if (state.symmetry === 'v' || state.symmetry === 'hv') {
-      const my = Math.floor((h * z) / 2) + 0.5;
-      ctxOverlay.beginPath(); ctxOverlay.moveTo(0, my); ctxOverlay.lineTo(cssW, my); ctxOverlay.stroke();
+      const my = oy + Math.floor((h * z) / 2) + 0.5;
+      ctxOverlay.beginPath(); ctxOverlay.moveTo(Math.max(0, ox), my); ctxOverlay.lineTo(Math.min(cw, ox + cssW), my); ctxOverlay.stroke();
     }
     ctxOverlay.restore();
   }
-  if (shape) drawShapePreview(shapeCur);
-  if (selection || selDrag) drawSelectionOverlay();
+  if (shape) drawShapePreview(shapeCur, m);
+  if (selection || selDrag) drawSelectionOverlay(m);
   if (maskMode) {
-    drawMaskOverlay();
+    drawMaskOverlay(m);
     if (maskRectStart && maskRectCur) {
-      const x0 = Math.min(maskRectStart.x, maskRectCur.x) * z;
-      const y0 = Math.min(maskRectStart.y, maskRectCur.y) * z;
+      const x0 = ox + Math.min(maskRectStart.x, maskRectCur.x) * z;
+      const y0 = oy + Math.min(maskRectStart.y, maskRectCur.y) * z;
       const rw = (Math.abs(maskRectStart.x - maskRectCur.x) + 1) * z;
       const rh = (Math.abs(maskRectStart.y - maskRectCur.y) + 1) * z;
       ctxOverlay.strokeStyle = maskEraseNow ? '#22d3ee' : '#ff4056';
@@ -628,37 +741,52 @@ function renderOverlay() {
   if (hoverCell && !pan && !drawing && !spaceDown && (maskMode || ['pencil', 'eraser', 'shade'].includes(state.tool))) {
     ctxOverlay.save();
     const inner = maskMode ? '#ff4056' : '#ffffff';
-    drawBrushOutline(hoverCell.x, hoverCell.y, state.brush, z, 'rgba(0,0,0,0.75)', inner);
+    drawBrushOutline(m, hoverCell.x, hoverCell.y, state.brush, 'rgba(0,0,0,0.75)', inner);
     if (!maskMode && state.symmetry !== 'none') {
       if (state.symmetry === 'h' || state.symmetry === 'hv') {
-        drawBrushOutline(p.w - 1 - hoverCell.x, hoverCell.y, state.brush, z, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
+        drawBrushOutline(m, p.w - 1 - hoverCell.x, hoverCell.y, state.brush, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
       }
       if (state.symmetry === 'v' || state.symmetry === 'hv') {
-        drawBrushOutline(hoverCell.x, p.h - 1 - hoverCell.y, state.brush, z, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
+        drawBrushOutline(m, hoverCell.x, p.h - 1 - hoverCell.y, state.brush, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
       }
       if (state.symmetry === 'hv') {
-        drawBrushOutline(p.w - 1 - hoverCell.x, p.h - 1 - hoverCell.y, state.brush, z, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
+        drawBrushOutline(m, p.w - 1 - hoverCell.x, p.h - 1 - hoverCell.y, state.brush, 'rgba(0,0,0,0.45)', 'rgba(34,211,238,0.8)');
       }
     }
     ctxOverlay.restore();
   }
 }
 
-export function setZoom(z, anchor) {
+export function setZoom(z, anchor = null) {
   const p = state.project;
   if (!p) return;
-  state.zoom = z < 1 ? Math.max(0.25, Math.round(z * 4) / 4) : Math.min(48, Math.round(z));
-  render();
+  const oldZ = state.zoom;
+  const nextZ = z < 1 ? Math.max(0.25, Math.round(z * 4) / 4) : Math.min(48, Math.round(z));
+  if (anchor && els?.viewport) {
+    const cw = vpW || els.viewport.clientWidth || 1;
+    const ch = vpH || els.viewport.clientHeight || 1;
+    const oldOx = (cw - p.w * oldZ) / 2 + offset.x;
+    const oldOy = (ch - p.h * oldZ) / 2 + offset.y;
+    const sx = (anchor.x - oldOx) / oldZ;
+    const sy = (anchor.y - oldOy) / oldZ;
+    const newOx = anchor.x - sx * nextZ;
+    const newOy = anchor.y - sy * nextZ;
+    offset.x = Math.round(newOx - (cw - p.w * nextZ) / 2);
+    offset.y = Math.round(newOy - (ch - p.h * nextZ) / 2);
+  }
+  state.zoom = nextZ;
+  scheduleViewport();
 }
 
 export function fitZoom() {
   const p = state.project;
   if (!p || !els) return;
+  syncViewportSize();
   const r = els.viewport.getBoundingClientRect();
   const raw = Math.min((r.width - 80) / p.w, (r.height - 80) / p.h);
   state.zoom = raw >= 1 ? Math.min(40, Math.floor(raw)) : Math.max(0.25, Math.floor(raw * 4) / 4);
   offset = { x: 0, y: 0 };
-  render();
+  scheduleViewport();
 }
 
 // ---------------------------------------------------------------- primitives
@@ -794,7 +922,7 @@ function shapePixels(a, b, kind, size, rgba) {
 function sampleCanvasColor(c) {
   const p = state.project;
   if (!p || !inBounds(c)) return null;
-  const data = composite(frame(p), p.w, p.h);
+  const data = (compBuf && compW === p.w && compH === p.h) ? compBuf : composite(frame(p), p.w, p.h);
   const i = (c.y * p.w + c.x) * 4;
   if (data[i + 3] > 0) return rgbaToHex([data[i], data[i + 1], data[i + 2]]);
   return null;
@@ -833,9 +961,8 @@ function onDown(e) {
     return;
   }
   if (e.button === 2) {
-    if (e.shiftKey || state.rightClickMode === 'menu') {
+    if (!inBounds(c) || e.shiftKey || state.rightClickMode === 'menu') {
       e.stopPropagation();
-      hooks.onContextMenu(e.clientX, e.clientY, c);
       return;
     }
     if (state.rightClickMode === 'eyedropper') {
@@ -905,7 +1032,7 @@ function onMove(e) {
   if (!p || !els) return;
   if (pan) {
     offset = { x: pan.ox + (e.clientX - pan.x), y: pan.oy + (e.clientY - pan.y) };
-    els.wrap.style.transform = `translate(${offset.x}px, ${offset.y}px)`;
+    scheduleViewport();
     return;
   }
   const c = cellFromEvent(e);
@@ -1033,9 +1160,9 @@ function constrainShapeEnd(a, b, kind) {
   };
 }
 
-function drawShapePreview(cur) {
+function drawShapePreview(cur, m = null) {
   if (!shape || !startCell) return;
-  const z = state.zoom;
+  const { z, ox, oy } = m || getStageMetrics();
   const a = startCell;
   let b = cur || startCell;
   if (shapeConstrain) b = constrainShapeEnd(a, b, shape);
@@ -1044,13 +1171,13 @@ function drawShapePreview(cur) {
   ctxOverlay.lineWidth = 1;
   if (shape === 'line') {
     ctxOverlay.beginPath();
-    ctxOverlay.moveTo((a.x + 0.5) * z, (a.y + 0.5) * z);
-    ctxOverlay.lineTo((b.x + 0.5) * z, (b.y + 0.5) * z);
+    ctxOverlay.moveTo(ox + (a.x + 0.5) * z, oy + (a.y + 0.5) * z);
+    ctxOverlay.lineTo(ox + (b.x + 0.5) * z, oy + (b.y + 0.5) * z);
     ctxOverlay.stroke();
     ctxOverlay.restore();
     return;
   }
-  const x0 = Math.min(a.x, b.x) * z, y0 = Math.min(a.y, b.y) * z;
+  const x0 = ox + Math.min(a.x, b.x) * z, y0 = oy + Math.min(a.y, b.y) * z;
   const w = (Math.abs(a.x - b.x) + 1) * z, h = (Math.abs(a.y - b.y) + 1) * z;
   if (shape === 'rect') ctxOverlay.strokeRect(x0 + 0.5, y0 + 0.5, w, h);
   else {
@@ -1074,7 +1201,9 @@ function onWheel(e) {
   } else {
     next = z + dir;
   }
-  setZoom(next);
+  const r = els?.viewport?.getBoundingClientRect();
+  const anchor = r ? { x: e.clientX - r.left, y: e.clientY - r.top } : null;
+  setZoom(next, anchor);
 }
 
 function afterEdit(light = false) {

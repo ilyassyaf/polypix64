@@ -10,6 +10,7 @@ import {
   initEditor, render, fitZoom, setZoom, hooks, frameCanvas, frameDataURL, resetView,
   setMaskMode, maskActive, clearMask, hasMask, maskDataURL, maskPixelCount,
   setCompareImage, clearCompare,
+  startKeyColorPick, cancelKeyColorPick,
   hasSelection, clearSelection, selectAll, deleteSelection,
   copySelection, cutSelection, pasteSelection, nudgeSelection, selectionToEditMask,
 } from './editor.js';
@@ -794,6 +795,7 @@ function readPostParams() {
     majority_passes: $('postMajority')?.checked ? 1 : 0,
     despeckle_strength: $('postDespeckle')?.checked ? 1 : 0,
     key_mode: $('postKeyMode')?.value || 'smart',
+    key_color: postKeyColorIsAuto ? 'auto' : ($('postKeyColor')?.value || 'auto'),
     key_tolerance: parseInt($('postKeyTol')?.value || '52', 10) || 52,
     erode_px: parseInt($('postErode')?.value || '1', 10) || 0,
     anti_boil: parseFloat($('postAntiBoil')?.value || '0') || 0,
@@ -891,6 +893,44 @@ function wireLeft() {
   }
   if ($('btnReprocessPost')) $('btnReprocessPost').onclick = () => runReprocess($('btnReprocessPost'), buildUnifiedReprocessPayload);
   if ($('btnPostPeekRaw')) $('btnPostPeekRaw').onclick = () => $('btnPeekRaw')?.click();
+  if ($('postKeyColor')) {
+    $('postKeyColor').oninput = () => setPostKeyColor($('postKeyColor').value);
+    $('postKeyColor').onchange = () => setPostKeyColor($('postKeyColor').value);
+  }
+  if ($('btnKeyColorAuto')) $('btnKeyColorAuto').onclick = () => setPostKeyColor('auto');
+  if ($('btnPickKeyColor')) {
+    $('btnPickKeyColor').onclick = () => {
+      if ($('btnPickKeyColor').classList.contains('active')) {
+        cancelKeyColorPick();
+        return;
+      }
+      const a = state.activeAsset;
+      const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
+      if (!rawUrl) { toast('Load a raw-backed asset first', true); return; }
+      const wasPeeking = peekingRaw;
+      if (!wasPeeking) setCompareImage(rawUrl);
+      $('btnPickKeyColor').classList.add('active');
+      toast('Click background on raw image to pick chroma key (Esc to cancel)');
+      startKeyColorPick(
+        (hex) => {
+          $('btnPickKeyColor')?.classList.remove('active');
+          setPostKeyColor(hex);
+          if (!wasPeeking) clearCompare();
+          toast('Chroma key set to ' + hex.toUpperCase());
+        },
+        () => {
+          $('btnPickKeyColor')?.classList.remove('active');
+          if (!wasPeeking) clearCompare();
+        },
+      );
+    };
+  }
+  if ($('btnRetryBg')) {
+    $('btnRetryBg').onclick = () => runReprocess($('btnRetryBg'), () => ({
+      ...buildUnifiedReprocessPayload(),
+      label: 'bg-key ' + (postKeyColorIsAuto ? 'auto' : ($('postKeyColor')?.value || 'auto')),
+    }));
+  }
   document.querySelectorAll('[data-open-pixel-lab]').forEach((b) => {
     b.onclick = () => switchRightTab('post');
   });
@@ -1745,6 +1785,9 @@ function syncReprocessButtons() {
       ? `Re-process saved raw ${kind} (instant, no GPU)`
       : 'Generate or load a raw-backed asset first';
   }
+  const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
+  if ($('btnRetryBg')) $('btnRetryBg').disabled = !can;
+  if ($('btnPickKeyColor')) $('btnPickKeyColor').disabled = !rawUrl;
   if ($('postReadyDot')) $('postReadyDot').hidden = !can;
   if ($('postTargetHint')) {
     $('postTargetHint').textContent = can
@@ -1791,6 +1834,7 @@ function syncControlsFromAsset(rec) {
   if (rec.symmetry && $('postSymmetry')) $('postSymmetry').value = rec.symmetry;
   if (rec.anchor && $('postAnchor') && [...$('postAnchor').options].some((o) => o.value === rec.anchor)) $('postAnchor').value = rec.anchor;
   if (rec.key_mode && $('postKeyMode')) $('postKeyMode').value = rec.key_mode;
+  setPostKeyColor(rec.key_color || 'auto');
   if (rec.key_tolerance != null && $('postKeyTol')) {
     $('postKeyTol').value = rec.key_tolerance;
     if ($('postKeyTolVal')) $('postKeyTolVal').textContent = rec.key_tolerance;
@@ -1978,6 +2022,21 @@ function renderVersionBar() {
   });
 }
 
+let postKeyColorIsAuto = true;
+function setPostKeyColor(val) {
+  const s = (val || '').trim();
+  if (!s || s.toLowerCase() === 'auto') {
+    postKeyColorIsAuto = true;
+    if ($('postKeyColorHex')) $('postKeyColorHex').textContent = 'Auto';
+    $('btnKeyColorAuto')?.classList.add('active');
+  } else {
+    postKeyColorIsAuto = false;
+    if ($('postKeyColor')) $('postKeyColor').value = s;
+    if ($('postKeyColorHex')) $('postKeyColorHex').textContent = s.toUpperCase();
+    $('btnKeyColorAuto')?.classList.remove('active');
+  }
+}
+
 function buildUnifiedReprocessPayload() {
   const post = readPostParams();
   const kind = state.activeAsset?.kind || 'sprite';
@@ -1999,6 +2058,7 @@ function buildUnifiedReprocessPayload() {
     snap_mode: post.snap_mode,
     anchor: post.anchor,
     key_mode: post.key_mode,
+    key_color: post.key_color,
     key_tolerance: post.key_tolerance,
     erode_px: post.erode_px,
     majority_passes: post.majority_passes,
@@ -3744,6 +3804,10 @@ function wireKeys() {
         if ($('btnMask')) $('btnMask').textContent = 'Paint mask';
         updateMaskHint();
         updateStatusBar();
+        return;
+      }
+      if ($('btnPickKeyColor')?.classList.contains('active')) {
+        cancelKeyColorPick();
         return;
       }
       if (peekingRaw) {

@@ -364,6 +364,33 @@ fn is_chroma_match(px: Rgb, key_rgb: Rgb, tol_sq: i32, chroma_kind: Option<&str>
     }
 }
 
+/// Returns true when more than half of the image's outer border pixels are transparent.
+pub fn has_transparent_border(img: &RgbaImage) -> bool {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let mut border_total = 0usize;
+    let mut border_trans = 0usize;
+    for x in 0..w {
+        for y in [0, h - 1] {
+            border_total += 1;
+            if img.get_pixel(x, y)[3] < 128 {
+                border_trans += 1;
+            }
+        }
+    }
+    for y in 0..h {
+        for x in [0, w - 1] {
+            border_total += 1;
+            if img.get_pixel(x, y)[3] < 128 {
+                border_trans += 1;
+            }
+        }
+    }
+    border_trans * 2 > border_total
+}
+
 pub fn chroma_key(
     img: &RgbaImage,
     key: Option<Rgb>,
@@ -375,28 +402,8 @@ pub fn chroma_key(
     if w == 0 || h == 0 {
         return img.clone();
     }
-    if key.is_none() {
-        let mut border_total = 0usize;
-        let mut border_trans = 0usize;
-        for x in 0..w {
-            for y in [0, h - 1] {
-                border_total += 1;
-                if img.get_pixel(x, y)[3] < 128 {
-                    border_trans += 1;
-                }
-            }
-        }
-        for y in 0..h {
-            for x in [0, w - 1] {
-                border_total += 1;
-                if img.get_pixel(x, y)[3] < 128 {
-                    border_trans += 1;
-                }
-            }
-        }
-        if border_trans * 2 > border_total {
-            return img.clone();
-        }
+    if key.is_none() && has_transparent_border(img) {
+        return img.clone();
     }
     let key_rgb = key.unwrap_or_else(|| dominant_border_color(img));
     let tol_sq = (tolerance as i32) * (tolerance as i32);
@@ -1728,11 +1735,64 @@ pub fn frames_from_sheet_positioned(sheet: &RgbaImage, n: usize) -> Vec<(RgbaIma
             y_bands.push((0, h));
         }
     } else if y_bands.len() > 1 {
-        // Single-row jump/fly sheets can have a vertical gap between midair apex poses and grounded poses;
-        // merge into one band so left-to-right frame order and shared floor baseline are preserved.
-        let min_y0 = y_bands.iter().map(|b| b.0).min().unwrap_or(0);
-        let max_y1 = y_bands.iter().map(|b| b.1).max().unwrap_or(h);
-        y_bands = vec![(min_y0, max_y1)];
+        // Distinguish a single-row sheet with vertical split (e.g. jump apex vs grounded pose at different X)
+        // from a true multi-row grid (rows stacked at overlapping X columns).
+        let band_cols: Vec<Vec<bool>> = y_bands
+            .iter()
+            .map(|&(y0, y1)| {
+                let mut cols = vec![false; w as usize];
+                for x in mx..w.saturating_sub(mx) {
+                    if (y0..y1).any(|y| sheet.get_pixel(x, y)[3] > 20) {
+                        cols[x as usize] = true;
+                    }
+                }
+                cols
+            })
+            .collect();
+        let mut high_x_overlap = false;
+        for i in 0..band_cols.len().saturating_sub(1) {
+            let c0 = band_cols[i].iter().filter(|&&b| b).count();
+            let c1 = band_cols[i + 1].iter().filter(|&&b| b).count();
+            let min_cols = c0.min(c1).max(1);
+            let overlap = band_cols[i]
+                .iter()
+                .zip(band_cols[i + 1].iter())
+                .filter(|(&a, &b)| a && b)
+                .count();
+            if overlap * 100 >= min_cols * 35 {
+                high_x_overlap = true;
+                break;
+            }
+        }
+        if !high_x_overlap {
+            let min_y0 = y_bands.iter().map(|b| b.0).min().unwrap_or(0);
+            let max_y1 = y_bands.iter().map(|b| b.1).max().unwrap_or(h);
+            y_bands = vec![(min_y0, max_y1)];
+        } else {
+            // If the first row alone already holds >= n distinct poses, slice only row 0 for consistency.
+            let (r0_y0, r0_y1) = y_bands[0];
+            let mut r0_runs = 0usize;
+            let mut in_r = false;
+            let mut r_start = 0u32;
+            for x in mx..w.saturating_sub(mx) {
+                let any = (r0_y0..r0_y1).any(|y| sheet.get_pixel(x, y)[3] > 20);
+                if any && !in_r {
+                    in_r = true;
+                    r_start = x;
+                } else if !any && in_r {
+                    in_r = false;
+                    if x - r_start > 4 {
+                        r0_runs += 1;
+                    }
+                }
+            }
+            if in_r && w.saturating_sub(mx) - r_start > 4 {
+                r0_runs += 1;
+            }
+            if r0_runs >= n {
+                y_bands = vec![(r0_y0, r0_y1)];
+            }
+        }
     }
 
     let band_count = y_bands.len().max(1);
@@ -1751,10 +1811,17 @@ pub fn frames_from_sheet_positioned(sheet: &RgbaImage, n: usize) -> Vec<(RgbaIma
             }
         };
 
+        let band_img = if band_count > 1 {
+            strip_floor_line(&imageops::crop_imm(sheet, 0, y0, w, y1 - y0).to_image())
+        } else {
+            imageops::crop_imm(sheet, 0, y0, w, y1 - y0).to_image()
+        };
+        let bh = band_img.height();
+
         let mut r_cols = vec![0usize; w as usize];
-        for y in y0..y1 {
+        for y in 0..bh {
             for x in mx..w.saturating_sub(mx) {
-                if sheet.get_pixel(x, y)[3] > 20 {
+                if band_img.get_pixel(x, y)[3] > 20 {
                     r_cols[x as usize] += 1;
                 }
             }
@@ -1914,9 +1981,9 @@ pub fn frames_from_sheet_positioned(sheet: &RgbaImage, n: usize) -> Vec<(RgbaIma
         }
 
         // Find lowest opaque pixel in this band as the band floor baseline
-        let mut band_bottom = y0;
-        for y in (y0..y1).rev() {
-            let any = (mx..w.saturating_sub(mx)).any(|x| sheet.get_pixel(x, y)[3] > 20);
+        let mut band_bottom = 0u32;
+        for y in (0..bh).rev() {
+            let any = (mx..w.saturating_sub(mx)).any(|x| band_img.get_pixel(x, y)[3] > 20);
             if any {
                 band_bottom = y;
                 break;
@@ -1924,7 +1991,7 @@ pub fn frames_from_sheet_positioned(sheet: &RgbaImage, n: usize) -> Vec<(RgbaIma
         }
 
         for (x0, x1, _) in runs {
-            let mut crop = imageops::crop_imm(sheet, x0 as u32, y0, (x1 - x0) as u32, y1 - y0).to_image();
+            let mut crop = imageops::crop_imm(&band_img, x0 as u32, 0, (x1 - x0) as u32, bh).to_image();
             let (cw, ch) = crop.dimensions();
             if cw >= 5 && ch >= 2 {
                 let mask: Vec<bool> = crop.pixels().map(|p| p[3] > 20).collect();
@@ -1957,7 +2024,7 @@ pub fn frames_from_sheet_positioned(sheet: &RgbaImage, n: usize) -> Vec<(RgbaIma
                 }
             }
             let elev = if any_op {
-                band_bottom.saturating_sub(y0 + max_oy)
+                band_bottom.saturating_sub(max_oy)
             } else {
                 0
             };
@@ -2204,7 +2271,7 @@ pub fn stabilize_temporal_pixels(frames: &mut [RgbaImage], strength: f32) {
         return;
     }
     let s = strength.clamp(0.0, 1.0);
-    let max_de = s * 0.14;
+    let max_de = s * 0.22;
     let max_de_sq = max_de * max_de;
 
     for t in 1..frames.len() {
@@ -3288,5 +3355,45 @@ mod tests {
         stabilize_temporal_pixels(&mut frames, 0.5);
         assert_eq!(frames[1].get_pixel(0, 0).0, [100, 120, 140, 255], "minor shimmer should snap to frame 0");
         assert_eq!(frames[1].get_pixel(2, 2).0, [240, 60, 40, 255], "real color change must be preserved");
+    }
+
+    #[test]
+    fn has_transparent_border_detects_transparent_and_opaque_sprites() {
+        let mut trans = RgbaImage::new(16, 16);
+        for y in 4..12 {
+            for x in 4..12 {
+                trans.put_pixel(x, y, Rgba([40, 60, 90, 255]));
+            }
+        }
+        assert!(has_transparent_border(&trans));
+
+        let opaque = RgbaImage::from_pixel(16, 16, Rgba([255, 255, 255, 255]));
+        assert!(!has_transparent_border(&opaque));
+    }
+
+    #[test]
+    fn frames_from_sheet_splits_true_multirow_grid_without_stacking() {
+        let mut sheet = RgbaImage::new(160, 120);
+        // 2 rows x 4 columns of 16x24 sprites at overlapping X positions
+        for row in 0..2u32 {
+            let ry = 16 + row * 50;
+            for col in 0..4u32 {
+                let rx = 18 + col * 34;
+                for y in ry..(ry + 24) {
+                    for x in rx..(rx + 16) {
+                        sheet.put_pixel(x, y, Rgba([90, 140, 200, 255]));
+                    }
+                }
+            }
+        }
+        let frames = frames_from_sheet(&sheet, 4);
+        assert_eq!(frames.len(), 4);
+        for f in &frames {
+            assert!(
+                f.height() <= 26,
+                "expected single-row character height (~24), got {}",
+                f.height()
+            );
+        }
     }
 }

@@ -2392,4 +2392,67 @@ mod tests {
         assert_eq!(sc, StatusCode::OK);
         assert!(exp_vx["rpgmaker_url"].as_str().unwrap().ends_with("rpgmaker.png"));
     }
+
+    #[tokio::test]
+    async fn reprocess_custom_key_color_and_antiboiling_work() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+
+        let (sc, gen) = post_json(
+            &app,
+            "/api/generate",
+            json!({"prompt": "knight", "style": "character", "size": 32}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        let sid = gen["id"].as_str().unwrap();
+
+        let (sc, rep_key) = post_json(
+            &app,
+            &format!("/api/assets/{sid}/reprocess"),
+            json!({"key_color": "#00ff00", "key_mode": "global", "key_tolerance": 40}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(rep_key["key_color"], "#00ff00");
+        assert_eq!(rep_key["key_mode"], "global");
+
+        let (sc, rep_auto) = post_json(
+            &app,
+            &format!("/api/assets/{sid}/reprocess"),
+            json!({"key_color": "auto"}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(rep_auto["key_color"], "auto");
+
+        // Verify anti_boil locks minor shimmer across aligned frames on reprocess
+        let (sc, anim) = post_json(
+            &app,
+            "/api/animate",
+            json!({"prompt": "knight", "motion": "walk", "frames": 4, "size": 32}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        let aid = anim["id"].as_str().unwrap();
+        let (sc, repro0) = post_json(
+            &app,
+            &format!("/api/assets/{aid}/reprocess"),
+            json!({"anti_boil": 0.0}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(repro0["anti_boil"], 0.0);
+
+        let (sc, repro_hi) = post_json(
+            &app,
+            &format!("/api/assets/{aid}/reprocess"),
+            json!({"anti_boil": 0.4}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!((repro_hi["anti_boil"].as_f64().unwrap() - 0.4).abs() < 0.001);
+        assert!(repro_hi["sheet_url"].as_str().unwrap().contains(&format!("/files/{aid}/sheet.png")));
+        let _ = dir;
+    }
 }

@@ -524,6 +524,8 @@ pub struct RepackVideoReq {
     pub keep_palette: Option<bool>,
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
+    pub key_mode: Option<String>,
+    pub key_color: Option<String>,
     pub palette: Option<String>,
     pub color_space: Option<String>,
     pub dither_method: Option<String>,
@@ -553,6 +555,7 @@ pub struct ReprocessReq {
     pub snap_mode: Option<String>,
     pub anchor: Option<String>,
     pub key_mode: Option<String>,
+    pub key_color: Option<String>,
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
     pub majority_passes: Option<u32>,
@@ -825,7 +828,7 @@ fn finalize_anim_frames(
             .collect()
     });
 
-    let mut out_frames_raw: Vec<RgbaImage> = resized
+    let out_frames_raw: Vec<RgbaImage> = resized
         .iter()
         .map(|f| {
             let (mut q, _) = pipeline::quantize(f, colors, Some(&fixed), use_cs, use_dm, 1.0);
@@ -836,14 +839,6 @@ fn finalize_anim_frames(
             q
         })
         .collect();
-    if anti_boil > 0.0 {
-        pipeline::stabilize_temporal_pixels(&mut out_frames_raw, anti_boil);
-    }
-    if omode != "none" {
-        for q in &mut out_frames_raw {
-            *q = pipeline::add_outline(q, outline_color, omode, false);
-        }
-    }
     let mut out_frames = pipeline::fit_canvas_common(&out_frames_raw, inner, inner, eff_anchor);
     if margin > 0 {
         out_frames = out_frames
@@ -854,6 +849,14 @@ fn finalize_anim_frames(
                 c
             })
             .collect();
+    }
+    if anti_boil > 0.0 {
+        pipeline::stabilize_temporal_pixels(&mut out_frames, anti_boil);
+    }
+    if omode != "none" {
+        for q in &mut out_frames {
+            *q = pipeline::add_outline(q, outline_color, omode, false);
+        }
     }
     (out_frames, fixed)
 }
@@ -1047,6 +1050,7 @@ impl StudioService {
                 &req.symmetry,
                 &req.anchor,
                 req.original_resolution,
+                None,
             );
 
             let aid = new_id();
@@ -2174,12 +2178,16 @@ impl StudioService {
         };
         let mut start_hero: Option<RgbaImage> = None;
         let start_plate = if let Some(ref im) = init {
-            let bg = pipeline::dominant_border_color(im);
-            let mut clean = pipeline::chroma_key(im, Some(bg), use_tol.min(28), use_erode.min(1), "flood");
-            if clean.get_pixel(0, 0)[3] == 0 {
-                clean = pipeline::remove_enclosed_pure_bg(&clean, bg, 18);
-            }
-            clean = pipeline::defringe_matte(&clean, bg, 0.85);
+            let mut clean = if pipeline::has_transparent_border(im) {
+                im.clone()
+            } else {
+                let bg = pipeline::dominant_border_color(im);
+                let mut k = pipeline::chroma_key(im, Some(bg), use_tol.min(28), use_erode.min(1), "flood");
+                if k.get_pixel(0, 0)[3] == 0 {
+                    k = pipeline::remove_enclosed_pure_bg(&k, bg, 18);
+                }
+                pipeline::defringe_matte(&k, bg, 0.85)
+            };
             clean = pipeline::trim(&clean, 0);
             let has_opaque = clean.width() > 2 && clean.height() > 2 && clean.pixels().any(|p| p[3] > 127);
             let use_im = if has_opaque {
@@ -2409,6 +2417,8 @@ impl StudioService {
                 use_tol,
                 use_erode,
                 req.anti_boil,
+                None,
+                None,
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2578,6 +2588,20 @@ impl StudioService {
         let use_erode = req
             .erode_px
             .unwrap_or_else(|| meta.get("erode_px").and_then(|v| v.as_u64()).unwrap_or(1) as u32);
+        let key_mode_str = req
+            .key_mode
+            .as_deref()
+            .or_else(|| meta.get("key_mode").and_then(|v| v.as_str()))
+            .map(|s| s.to_string());
+        let key_color_str = req
+            .key_color
+            .as_deref()
+            .or_else(|| meta.get("key_color").and_then(|v| v.as_str()))
+            .unwrap_or("auto")
+            .trim()
+            .to_string();
+        let explicit_key = parse_opt_key_color(Some(&key_color_str));
+        let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
         let use_cs = req
             .color_space
             .as_deref()
@@ -2639,12 +2663,16 @@ impl StudioService {
             let sp_path = dir.join("start_plate.png");
             if let Ok(sp_bytes) = std::fs::read(&sp_path) {
                 if let Ok(sp_img) = pipeline::decode(&sp_bytes) {
-                    let fk = pipeline::dominant_border_color(&sp_img);
-                    let fk_sat = fk[0].max(fk[1]).max(fk[2]).saturating_sub(fk[0].min(fk[1]).min(fk[2]));
-                    let keyed_sp = if fk_sat >= 100 {
-                        pipeline::chroma_key(&sp_img, Some(fk), 68, 0, "global")
+                    let keyed_sp = if pipeline::has_transparent_border(&sp_img) {
+                        sp_img
                     } else {
-                        pipeline::chroma_key(&sp_img, Some(fk), 32, 0, "flood")
+                        let fk = pipeline::dominant_border_color(&sp_img);
+                        let fk_sat = fk[0].max(fk[1]).max(fk[2]).saturating_sub(fk[0].min(fk[1]).min(fk[2]));
+                        if fk_sat >= 100 {
+                            pipeline::chroma_key(&sp_img, Some(fk), 68, 0, "global")
+                        } else {
+                            pipeline::chroma_key(&sp_img, Some(fk), 32, 0, "flood")
+                        }
                     };
                     if let Some(pal) = palette_from_ref_image(&keyed_sp, colors, &use_cs) {
                         fixed_pal = Some(pal);
@@ -2675,6 +2703,8 @@ impl StudioService {
             use_tol,
             use_erode,
             anti_boil,
+            explicit_key,
+            key_mode_str.as_deref(),
         )?;
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2710,6 +2740,10 @@ impl StudioService {
             obj.insert("anti_boil".into(), json!(anti_boil));
             obj.insert("key_tolerance".into(), json!(use_tol));
             obj.insert("erode_px".into(), json!(use_erode));
+            obj.insert("key_color".into(), json!(key_color_saved));
+            if let Some(ref km) = key_mode_str {
+                obj.insert("key_mode".into(), json!(km));
+            }
             obj.insert("color_space".into(), json!(use_cs));
             obj.insert("dither_method".into(), json!(use_dm));
             obj.insert("outline_mode".into(), json!(omode));
@@ -2763,6 +2797,8 @@ impl StudioService {
                         keep_palette: req.keep_palette,
                         key_tolerance: req.key_tolerance,
                         erode_px: req.erode_px,
+                        key_mode: req.key_mode.clone(),
+                        key_color: req.key_color.clone(),
                         palette: req.palette,
                         color_space: req.color_space,
                         dither_method: req.dither_method,
@@ -2839,6 +2875,9 @@ impl StudioService {
                 let snap_mode = req.snap_mode.clone().unwrap_or_else(|| m_str("snap_mode", "auto"));
                 let anchor = req.anchor.clone().unwrap_or_else(|| m_str("anchor", "bottom_center"));
                 let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
+                let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
+                let explicit_key = parse_opt_key_color(Some(&key_color_str));
+                let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
                 let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
                 let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
                 let maj = req.majority_passes.unwrap_or_else(|| m_u32("majority_passes", 1));
@@ -2872,6 +2911,7 @@ impl StudioService {
                     &sym,
                     &anchor,
                     original_resolution,
+                    explicit_key,
                 );
                 let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
                 derived.push(("sprite.png".into(), pipeline::encode(&art)?));
@@ -2897,6 +2937,7 @@ impl StudioService {
                     obj.insert("snap_mode".into(), json!(snap_mode));
                     obj.insert("anchor".into(), json!(anchor));
                     obj.insert("key_mode".into(), json!(key_mode));
+                    obj.insert("key_color".into(), json!(key_color_saved));
                     obj.insert("key_tolerance".into(), json!(use_tol));
                     obj.insert("erode_px".into(), json!(use_erode));
                     obj.insert("majority_passes".into(), json!(maj));
@@ -3197,7 +3238,15 @@ impl StudioService {
                         }
                     }
                 }
-                let work = pipeline::trim(&pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart"), 0);
+                let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
+                let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
+                let explicit_key = parse_opt_key_color(Some(&key_color_str));
+                let work = if let Some(ek) = explicit_key {
+                    let k = pipeline::chroma_key(&raw, Some(ek), use_tol, use_erode, &key_mode);
+                    pipeline::trim(&pipeline::defringe_matte(&k, ek, 0.90), 0)
+                } else {
+                    pipeline::trim(&pipeline::chroma_key(&raw, None, use_tol, use_erode, &key_mode), 0)
+                };
                 if let Some(src_pal) = blend_src_pal {
                     let new_px = pipeline::opaque_pixels(&work);
                     let mut merged = src_pal;
@@ -3298,8 +3347,12 @@ impl StudioService {
                     .unwrap_or_else(|| meta.get("anti_boil").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32)
                     .clamp(0.0, 1.0);
 
-                let bg_key = pipeline::dominant_border_color(&raw);
-                let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
+                let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
+                let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
+                let explicit_key = parse_opt_key_color(Some(&key_color_str));
+                let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
+                let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
+                let keyed = pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode);
                 let no_floor = pipeline::strip_floor_line(&keyed);
                 let work = pipeline::defringe_matte(&no_floor, bg_key, 0.85);
                 let mut pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames as usize);
@@ -3383,6 +3436,8 @@ impl StudioService {
                     obj.insert("palette_locked".into(), json!(palette_locked));
                     obj.insert("key_tolerance".into(), json!(use_tol));
                     obj.insert("erode_px".into(), json!(use_erode));
+                    obj.insert("key_mode".into(), json!(key_mode));
+                    obj.insert("key_color".into(), json!(key_color_saved));
                     obj.insert("color_space".into(), json!(use_cs));
                     obj.insert("dither_method".into(), json!(use_dm));
                     obj.insert("outline".into(), json!(omode != "none"));
@@ -3431,9 +3486,12 @@ impl StudioService {
                         }
                     }
                 }
-                let bg_key = pipeline::dominant_border_color(&raw);
+                let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
+                let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
+                let explicit_key = parse_opt_key_color(Some(&key_color_str));
+                let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
                 let work = pipeline::defringe_matte(
-                    &pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart"),
+                    &pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode),
                     bg_key,
                     0.85,
                 );
@@ -3521,8 +3579,9 @@ impl StudioService {
                 let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
                 let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
                 let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
+                let key_color_str = req.key_color.clone().or_else(|| bg.clone()).unwrap_or_else(|| "auto".into());
                 if remove_bg {
-                    let key = bg.as_deref().map(pipeline::hex_to_rgb);
+                    let key = parse_opt_key_color(Some(&key_color_str));
                     img = pipeline::chroma_key(&img, key, use_tol, use_erode, &key_mode);
                     img = pipeline::trim(&img, 0);
                 }
@@ -4484,6 +4543,8 @@ impl StudioService {
                     use_tol,
                     use_erode,
                     req.anti_boil,
+                    None,
+                    None,
                 )?;
                 out_frames
             } else {
@@ -4852,6 +4913,15 @@ fn validate_asset_id(aid: &str) -> Result<()> {
     Ok(())
 }
 
+fn parse_opt_key_color(opt: Option<&str>) -> Option<pipeline::Rgb> {
+    let s = opt?.trim();
+    if s.is_empty() || s.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(pipeline::hex_to_rgb(s))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn postprocess_sprite_raw(
     raw: &RgbaImage,
@@ -4877,6 +4947,7 @@ fn postprocess_sprite_raw(
     symmetry: &str,
     anchor: &str,
     original_resolution: bool,
+    explicit_key: Option<pipeline::Rgb>,
 ) -> (RgbaImage, Vec<String>, Value) {
     let outline_flag = omode != "none";
     let is_keyed_bg = matches!(
@@ -4886,6 +4957,10 @@ fn postprocess_sprite_raw(
         && style != "tile";
     let is_chroma_bd = backdrop.starts_with("chroma_");
     let key_sprite = |src_img: &RgbaImage| -> RgbaImage {
+        if let Some(rgb) = explicit_key {
+            let g = pipeline::chroma_key(src_img, Some(rgb), use_tol, use_erode, key_mode);
+            return pipeline::defringe_matte(&g, rgb, 0.90);
+        }
         let bg = pipeline::dominant_border_color(src_img);
         let bg_sat = bg[0].max(bg[1]).max(bg[2]).saturating_sub(bg[0].min(bg[1]).min(bg[2]));
         if bg_sat >= 100 || (is_chroma_bd && bg_sat >= 40) {
@@ -5513,22 +5588,28 @@ fn pack_video_selection(
     use_tol: u32,
     use_erode: u32,
     anti_boil: f32,
+    explicit_key: Option<pipeline::Rgb>,
+    key_mode_override: Option<&str>,
 ) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
     let picked: Vec<RgbaImage> = selected_indices
         .iter()
         .filter_map(|&idx| raw_frames.get(idx).cloned())
         .collect();
-    let bg_key = picked
-        .first()
-        .map(pipeline::dominant_border_color)
-        .unwrap_or([255, 255, 255]);
+    let bg_key = explicit_key.unwrap_or_else(|| {
+        picked
+            .first()
+            .map(pipeline::dominant_border_color)
+            .unwrap_or([255, 255, 255])
+    });
     let (keep_frac, island_frac) = if is_destroy { (0.02, 0.0015) } else { (0.12, 0.004) };
     let keyed_frames: Vec<RgbaImage> = picked
         .iter()
         .map(|f| {
-            let fk = pipeline::dominant_border_color(f);
+            let fk = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(f));
             let fk_sat = fk[0].max(fk[1]).max(fk[2]).saturating_sub(fk[0].min(fk[1]).min(fk[2]));
-            let keyed = if fk_sat >= 120 {
+            let keyed = if explicit_key.is_some() || key_mode_override.is_some() {
+                pipeline::chroma_key(f, Some(fk), use_tol, use_erode, key_mode_override.unwrap_or("smart"))
+            } else if fk_sat >= 120 {
                 pipeline::chroma_key(f, Some(fk), use_tol.max(68), use_erode, "global")
             } else {
                 pipeline::chroma_key(f, Some(fk), use_tol, use_erode, "smart")

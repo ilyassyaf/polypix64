@@ -1838,3 +1838,32 @@ input[type=checkbox]:checked::before {
   border-color: var(--accent);
   color: var(--accent-hi);
 }
+
+.key-color-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.key-color-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.key-color-controls input[type="color"] {
+  width: 28px;
+  height: 24px;
+  padding: 1px;
+  border: 2px solid var(--line2);
+  background: var(--bg2);
+  cursor: pointer;
+}
+.key-color-controls .btn.active {
+  background: var(--accent-lo);
+  border-color: var(--accent);
+  color: var(--accent-hi);
+}
+#mainCanvas.picking-key {
+  cursor: crosshair !important;
+}

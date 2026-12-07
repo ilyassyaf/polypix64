@@ -630,6 +630,15 @@
           <select id="postErode"><option value="0">0</option><option value="1" selected>1</option><option value="2">2</option></select>
         </label>
       </div>
+      <div class="key-color-row">
+        <span class="label">Key Color <b id="postKeyColorHex">Auto</b></span>
+        <div class="key-color-controls">
+          <input type="color" id="postKeyColor" value="#00ff00" title="Custom chroma key color" />
+          <button class="btn ghost tiny" id="btnPickKeyColor" type="button" disabled title="Pick chroma key color directly from the saved raw AI image">🧪 Pick</button>
+          <button class="btn ghost tiny active" id="btnKeyColorAuto" type="button" title="Auto-detect background color from image borders">Auto</button>
+          <button class="btn ghost tiny" id="btnRetryBg" type="button" disabled title="Retry background removal on saved raw output (instant, no GPU)">✂ Retry BG</button>
+        </div>
+      </div>
 
       <div id="postAnimSec">
         <div class="sec-head">Animation Finishing</div>

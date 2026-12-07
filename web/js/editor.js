@@ -38,6 +38,10 @@ let maskEraseNow = false;
 let maskRectStart = null;
 let maskRectCur = null;
 let compareImg = null;
+let keyPickCb = null;
+let keyPickCancel = null;
+let pickPxCanvas = null;
+let pickPxCtx = null;
 let selection = null;
 let clipboard = null;
 let selDrag = null;
@@ -310,6 +314,43 @@ export function setCompareImage(url) {
 export function clearCompare() {
   compareImg = null;
   render();
+}
+
+export function startKeyColorPick(onPick, onCancel) {
+  keyPickCb = typeof onPick === 'function' ? onPick : null;
+  keyPickCancel = typeof onCancel === 'function' ? onCancel : null;
+  els?.main?.classList.toggle('picking-key', !!keyPickCb);
+}
+
+export function cancelKeyColorPick() {
+  const cb = keyPickCancel;
+  keyPickCb = null;
+  keyPickCancel = null;
+  els?.main?.classList.remove('picking-key');
+  if (cb) cb();
+}
+
+function sampleRawOrCanvasAtEvent(e) {
+  const r = els?.main?.getBoundingClientRect();
+  if (!r || !state.project) return null;
+  if (compareImg && compareImg.naturalWidth > 0 && compareImg.naturalHeight > 0) {
+    const { ox, oy, cssW, cssH } = getStageMetrics();
+    const u = Math.max(0, Math.min(0.999999, (e.clientX - r.left - ox) / Math.max(1, cssW)));
+    const v = Math.max(0, Math.min(0.999999, (e.clientY - r.top - oy) / Math.max(1, cssH)));
+    const sx = Math.floor(u * compareImg.naturalWidth);
+    const sy = Math.floor(v * compareImg.naturalHeight);
+    if (!pickPxCanvas) {
+      pickPxCanvas = document.createElement('canvas');
+      pickPxCanvas.width = 1;
+      pickPxCanvas.height = 1;
+      pickPxCtx = pickPxCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    pickPxCtx.clearRect(0, 0, 1, 1);
+    pickPxCtx.drawImage(compareImg, sx, sy, 1, 1, 0, 0, 1, 1);
+    const px = pickPxCtx.getImageData(0, 0, 1, 1).data;
+    return rgbaToHex([px[0], px[1], px[2]]);
+  }
+  return sampleCanvasColor(cellFromEvent(e));
 }
 
 export function setMaskMode(on) {
@@ -933,6 +974,19 @@ function onDown(e) {
   e.preventDefault();
   const p = state.project;
   if (!p) return;
+  if (keyPickCb) {
+    if (e.button !== 0) {
+      cancelKeyColorPick();
+      return;
+    }
+    const hex = sampleRawOrCanvasAtEvent(e);
+    const cb = keyPickCb;
+    keyPickCb = null;
+    keyPickCancel = null;
+    els?.main?.classList.remove('picking-key');
+    if (hex) cb(hex);
+    return;
+  }
   const c = cellFromEvent(e);
 
   if (e.button === 1 || state.tool === 'pan' || spaceDown) {

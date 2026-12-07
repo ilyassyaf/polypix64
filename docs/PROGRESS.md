@@ -228,5 +228,15 @@ Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
 - [x] **Right-Click Context Menu Overlap Fix**
   - Moved custom `#ctxMenu` opening from `pointerdown` to `contextmenu` (after `e.preventDefault()`) and prevented native context menus on `#ctxMenu` itself ([editor.js](file:///e:/PolyPix64/web/js/editor.js), [app.js](file:///e:/PolyPix64/web/js/app.js)), so Chrome's native context menu no longer overlaps PolyPix64's menu.
 
+## v1.4.2 — Real-GPU Animation Fixes & Interactive Chroma Key Retry (Shipped)
+- [x] **Wan 2.2 Start-Plate Transparent-Sprite Guard**
+  - Added `has_transparent_border()` in [pipeline.rs](file:///e:/PolyPix64/src/pipeline.rs) and guarded `animate_video` / `repack_video_asset` in [studio.rs](file:///e:/PolyPix64/src/studio.rs) so already-transparent sprites skip border re-keying and preserve dark armor/helmets (`WanFirstLastFrameToVideo` re-verified on RTX 4060 in `164.21s`).
+- [x] **Temporal Anti-Boil Alignment & Multi-Row Sheet Slicing**
+  - Moved `stabilize_temporal_pixels()` after `fit_canvas_common` + margin alignment (`max_de = s * 0.22`), dropping real-GPU Wan frame-to-frame shimmer from `15.23%` to `12.26%`.
+  - Added horizontal X-overlap analysis in `frames_from_sheet_positioned()` so single-row jump arcs merge while true multi-row grids (`2×4` / `2×6`) stay separated.
+- [x] **Interactive Chroma Key Color & Zero-GPU `✂ Retry BG`**
+  - Added `key_color` + `key_mode` support to `ReprocessReq`, `RepackVideoReq`, `postprocess_sprite_raw`, `pack_video_selection`, and `reprocess_asset` ([studio.rs](file:///e:/PolyPix64/src/studio.rs)), plus **Key Color**, **`🧪 Pick`** raw-preview eyedropper, **`Auto`**, and **`✂ Retry BG`** in `⚡ Pixel Lab` ([index.html](file:///e:/PolyPix64/web/index.html), [app.css](file:///e:/PolyPix64/web/css/app.css), [editor.js](file:///e:/PolyPix64/web/js/editor.js), [app.js](file:///e:/PolyPix64/web/js/app.js)).
+- **Verification**: `node --check` (`OK`), `cargo test` (**77/77 passed**), `cargo build --release` (**0 warnings**), live Browser E2E (`127.0.0.1:8102`, **0** errors), and RTX 4060 GPU verification.
+
 - [ ] **Long-Term Optional Track — Custom Wan 2.2 Pixel-Art LoRA Training**
   - Curated pixel-animation dataset + cloud GPU LoRA training (loaded via existing `video_lora` slot).

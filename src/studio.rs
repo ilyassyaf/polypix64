@@ -801,15 +801,23 @@ fn random_seed(seed: Option<u64>) -> u64 {
     })
 }
 
-fn load_highres_source_asset(assets_dir: &Path, aid: &str) -> Result<Option<RgbaImage>> {
-    let Some((dir, _)) = AssetId::parse(aid)?.optional_record(assets_dir)? else { return Ok(None); };
+fn source_or_canvas(assets_dir: &Path, source: Option<AssetId<'_>>, canvas: Option<&[u8]>) -> Result<Option<RgbaImage>> {
+    let from_canvas = || canvas.map(pipeline::decode).transpose();
+    let Some(id) = source else { return from_canvas(); };
+    let Some((dir, _)) = id.optional_record(assets_dir)? else { return from_canvas(); };
     let raw_bytes = match std::fs::read(file_in(&dir, "source.png")?) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return from_canvas(),
         Err(e) => return Err(e.into()),
     };
-    let raw = pipeline::decode(&raw_bytes)?;
     let ai_path = file_in(&dir, "ai_mask.png")?;
+    // Only the optional image decode can fall back; never hide identity,
+    // containment or filesystem errors behind a supplied canvas.
+    let raw = match pipeline::decode(&raw_bytes) {
+        Ok(image) => image,
+        Err(_) if canvas.is_some() => return from_canvas(),
+        Err(e) => return Err(e),
+    };
     if ai_path.is_file() {
         if let Ok(m_bytes) = std::fs::read(&ai_path) {
             if let Ok(ai_mask) = pipeline::decode(&m_bytes) {
@@ -2408,7 +2416,7 @@ impl StudioService {
     }
 
     pub async fn animate_video(&self, req: VideoReq) -> Result<Value> {
-        if let Some(sid) = &req.source_asset_id { validate_asset_id(sid)?; }
+        let source = req.source_asset_id.as_deref().map(AssetId::parse).transpose()?;
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
         let data_dir = cfg.data_dir_path();
@@ -2433,21 +2441,7 @@ impl StudioService {
         let use_tol = req.key_tolerance.unwrap_or_else(|| s.key_tolerance.max(48));
         let use_erode = req.erode_px.unwrap_or(s.erode_px);
 
-        let init = if let Some(ref sid) = req.source_asset_id {
-            if let Some(hr) = load_highres_source_asset(&cfg.assets_dir_path(), sid)? {
-                Some(hr)
-            } else {
-                match &req.init_bytes {
-                    Some(b) => Some(pipeline::decode(b)?),
-                    None => None,
-                }
-            }
-        } else {
-            match &req.init_bytes {
-                Some(b) => Some(pipeline::decode(b)?),
-                None => None,
-            }
-        };
+        let init = source_or_canvas(&cfg.assets_dir_path(), source, req.init_bytes.as_deref())?;
         let m_low = req.motion.to_ascii_lowercase();
         let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
         let is_destroy = m_low
@@ -4459,7 +4453,7 @@ impl StudioService {
     }
 
     pub async fn turnaround(&self, req: TurnaroundReq) -> Result<Value> {
-        if let Some(sid) = &req.source_asset_id { validate_asset_id(sid)?; }
+        let source = req.source_asset_id.as_deref().map(AssetId::parse).transpose()?;
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
         let data_dir = cfg.data_dir_path();
@@ -4509,21 +4503,7 @@ impl StudioService {
             prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
         };
 
-        let ref_img = if let Some(ref sid) = req.source_asset_id {
-            if let Some(hr) = load_highres_source_asset(&cfg.assets_dir_path(), sid)? {
-                Some(hr)
-            } else {
-                match &req.image_bytes {
-                    Some(b) => Some(pipeline::decode(b)?),
-                    None => None,
-                }
-            }
-        } else {
-            match &req.image_bytes {
-                Some(b) => Some(pipeline::decode(b)?),
-                None => None,
-            }
-        };
+        let ref_img = source_or_canvas(&cfg.assets_dir_path(), source, req.image_bytes.as_deref())?;
         let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut locked_palette_vec: Option<Vec<String>> = None;
         if fixed_pal.is_none() && req.keep_palette {

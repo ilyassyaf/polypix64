@@ -3,8 +3,10 @@ use std::fs;
 
 fn gallery() -> (tempfile::TempDir, AppConfig, StudioService) {
     let temp = tempfile::tempdir().unwrap();
-    let mut cfg = AppConfig::default();
-    cfg.data_dir = Some(temp.path().display().to_string());
+    let mut cfg = AppConfig {
+        data_dir: Some(temp.path().display().to_string()),
+        ..Default::default()
+    };
     cfg.comfy.mode = ConnectionMode::Mock;
     let shared = Arc::new(RwLock::new(cfg.clone()));
     let studio = StudioService::new(shared.clone(), ComfyManager::new(shared));
@@ -26,11 +28,20 @@ async fn stored_identity_precedes_gallery_reads_and_mutations() {
             "sprite",
             "Paper Fox",
             vec![("source.png", source.clone())],
-            json!({}),
+            json!({"versions": [{"v": 1, "params": {}}, {"v": 2, "params": {}}], "active_version": 1}),
         )
         .unwrap();
+    let snapshot = std::path::Path::new("versions").join("v2");
+    fs::create_dir_all(dir.join(&snapshot)).unwrap();
+    fs::write(dir.join(&snapshot).join("sprite.png"), &source).unwrap();
     assert_eq!(studio.get_asset(id).await.unwrap()["id"], id);
-    assert!(load_highres_source_asset(&assets, id).unwrap().is_some());
+    let canvas = pipeline::encode(&RgbaImage::new(2, 2)).unwrap();
+    let highres =
+        |aid| source_or_canvas(&assets, Some(AssetId::parse(aid).unwrap()), Some(&canvas));
+    assert_eq!(
+        highres(id).unwrap().unwrap(),
+        pipeline::decode(&source).unwrap()
+    );
 
     // Both kinds of volume exercise the same mismatch. On a case-sensitive
     // volume, rename the ordinary fixture so the alias resolves to its record.
@@ -43,10 +54,10 @@ async fn stored_identity_precedes_gallery_reads_and_mutations() {
     assert!(!studio.delete_asset(alias).await);
     let expected = format!("Asset {alias} not found");
     for (op, result) in [
-        ("activate", studio.activate_asset_version(alias, 1).await),
+        ("activate", studio.activate_asset_version(alias, 2).await),
         (
             "delete version",
-            studio.delete_asset_version(alias, 1).await,
+            studio.delete_asset_version(alias, 2).await,
         ),
         (
             "repack",
@@ -63,12 +74,7 @@ async fn stored_identity_precedes_gallery_reads_and_mutations() {
     ] {
         assert_eq!(result.unwrap_err().to_string(), expected, "{op}");
     }
-    assert_eq!(
-        load_highres_source_asset(&assets, alias)
-            .unwrap_err()
-            .to_string(),
-        expected
-    );
+    assert_eq!(highres(alias).unwrap_err().to_string(), expected);
     // A directional pack must not consume plates supplied by another record.
     let pack = studio
         .animate_directional_pack(DirectionalPackReq {
@@ -78,6 +84,10 @@ async fn stored_identity_precedes_gallery_reads_and_mutations() {
         .await;
     assert_eq!(pack.unwrap_err().to_string(), expected);
     assert_eq!(fs::read(alias_dir.join("meta.json")).unwrap(), before);
+    assert_eq!(
+        fs::read(alias_dir.join(snapshot).join("sprite.png")).unwrap(),
+        source
+    );
     assert_eq!(fs::read(alias_dir.join("source.png")).unwrap(), source);
     assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
 }
@@ -146,4 +156,91 @@ fn creation_preserves_an_empty_destination_created_before_publication() {
     );
     assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
     assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn undecodable_cached_source_uses_supplied_canvas_in_both_generators() {
+    let (_temp, cfg, studio) = gallery();
+    let id = "Fox";
+    studio
+        .store(
+            &cfg,
+            id,
+            "sprite",
+            "Fox",
+            vec![("source.png", b"not an image".to_vec())],
+            json!({}),
+        )
+        .unwrap();
+    let canvas = RgbaImage::from_fn(12, 12, |x, y| match (x, y) {
+        (2..=5, 2..=9) => Rgba([183, 40, 90, 255]),
+        (6..=9, 2..=9) => Rgba([48, 122, 160, 255]),
+        _ => Rgba([0, 0, 0, 0]),
+    });
+    let png = pipeline::encode(&canvas).unwrap();
+    let palette = palette_from_ref_image(&canvas, 2, &cfg.pipeline.color_space).unwrap();
+    let video = studio
+        .animate_video(VideoReq {
+            prompt: "fox".into(),
+            motion: "walk".into(),
+            colors: 2,
+            size: 16,
+            frames: 3,
+            video_size: 256,
+            keep_palette: true,
+            seed: Some(5),
+            source_asset_id: Some(id.into()),
+            init_bytes: Some(png.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(video["palette_locked"], true);
+    for color in &palette {
+        assert!(video["palette"].as_array().unwrap().contains(&json!(color)));
+    }
+    let turn = studio
+        .turnaround(TurnaroundReq {
+            prompt: "fox".into(),
+            colors: 2,
+            size: 16,
+            directions: 4,
+            keep_palette: true,
+            seed: Some(5),
+            source_asset_id: Some(id.into()),
+            image_bytes: Some(png),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(turn["reference_locked"], true);
+    assert_eq!(turn["locked_palette"], json!(palette));
+}
+
+#[tokio::test]
+async fn a_supplied_canvas_never_suppresses_an_invalid_source_id() {
+    let (_temp, cfg, studio) = gallery();
+    let png = pipeline::encode(&RgbaImage::from_pixel(8, 8, Rgba([8, 18, 28, 255]))).unwrap();
+    let errors = [
+        studio
+            .animate_video(VideoReq {
+                source_asset_id: Some("invalid id".into()),
+                init_bytes: Some(png.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err(),
+        studio
+            .turnaround(TurnaroundReq {
+                source_asset_id: Some("invalid id".into()),
+                image_bytes: Some(png),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err(),
+    ];
+    for error in errors {
+        assert!(error.is::<crate::asset_paths::PathPolicyError>());
+    }
+    assert!(!cfg.assets_dir_path().exists());
 }

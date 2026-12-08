@@ -884,7 +884,7 @@ async fn api_config(State(st): State<AppState>) -> Json<Value> {
     let engine = if cfg.comfy.mode == ConnectionMode::Mock {
         json!({"running": true, "model": "procedural (mock)"})
     } else if cfg.comfy.mode == ConnectionMode::Cloud {
-        let ok = !cfg.cloud.api_key.trim().is_empty() || cfg.cloud.provider == "custom_http";
+        let ok = !cfg.cloud.active_key().trim().is_empty() || cfg.cloud.provider == "custom_http";
         json!({"running": ok, "url": cfg.cloud.base_url, "model": cfg.cloud.image_model, "cloud_provider": cfg.cloud.provider})
     } else {
         json!({

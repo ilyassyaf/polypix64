@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, CloudConfig};
+use crate::config::{http_origin, AppConfig, CloudConfig};
 use crate::pipeline;
 use anyhow::{anyhow, bail, Result};
 use base64::Engine as _;
@@ -93,6 +93,7 @@ pub enum ImageSource {
 
 #[derive(Clone)]
 pub struct CloudClient {
+    api: reqwest::Client,
     http: reqwest::Client,
 }
 
@@ -104,16 +105,19 @@ impl Default for CloudClient {
 
 impl CloudClient {
     pub fn new() -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
+        let client = || reqwest::Client::builder().timeout(Duration::from_secs(180));
+        // Arbitrary extra headers may be secrets; never follow a redirect with them or
+        // replay a prediction POST. Unsigned media downloads can still follow CDN redirects.
+        let api = client().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        Self { http }
+            .expect("initialize cloud API client");
+        let http = client().build().expect("initialize cloud media client");
+        Self { api, http }
     }
 
     pub async fn probe_health(&self, cfg: &AppConfig) -> Value {
         let c = &cfg.cloud;
-        let has_key = !c.api_key.trim().is_empty();
+        let has_key = !c.active_key().trim().is_empty();
         let has_url = !c.base_url.trim().is_empty();
         let ok = if c.provider == "custom_http" {
             has_url
@@ -142,7 +146,7 @@ impl CloudClient {
 
     fn build_headers(&self, cfg: &CloudConfig) -> HeaderMap {
         let mut headers = HeaderMap::new();
-        let key = cfg.api_key.trim();
+        let key = cfg.active_key().trim();
         if !key.is_empty() {
             let val = if cfg.provider == "fal" {
                 format!("Key {key}")
@@ -184,7 +188,7 @@ impl CloudClient {
         if base.is_empty() {
             bail!("Cloud base URL is empty");
         }
-        if cfg.api_key.trim().is_empty() && cfg.provider != "custom_http" {
+        if cfg.active_key().trim().is_empty() && cfg.provider != "custom_http" {
             bail!("Cloud API key is missing for provider '{}'", cfg.provider);
         }
 
@@ -235,7 +239,7 @@ impl CloudClient {
                 let mut h2 = headers.clone();
                 h2.insert(HeaderName::from_static("prefer"), HeaderValue::from_static("wait"));
                 let created = self.post_json(&endpoint, &h2, &json!({ "input": input })).await?;
-                self.poll_replicate_if_needed(created, &headers).await?
+                self.poll_replicate_if_needed(created, &headers, base).await?
             }
             "seedance" | "openai_compat" => {
                 let endpoint = format!("{base}/images/generations");
@@ -344,7 +348,7 @@ impl CloudClient {
         if base.is_empty() {
             bail!("Cloud base URL is empty");
         }
-        if cfg.api_key.trim().is_empty() && cfg.provider != "custom_http" {
+        if cfg.active_key().trim().is_empty() && cfg.provider != "custom_http" {
             bail!("Cloud API key is missing for provider '{}'", cfg.provider);
         }
         let headers = self.build_headers(cfg);
@@ -372,7 +376,7 @@ impl CloudClient {
                     input["image"] = json!(b64);
                 }
                 let created = self.post_json(&endpoint, &headers, &json!({ "input": input })).await?;
-                self.poll_replicate_if_needed(created, &headers).await?
+                self.poll_replicate_if_needed(created, &headers, base).await?
             }
             "seedance" => {
                 let endpoint = format!("{base}/contents/generations/tasks");
@@ -479,7 +483,7 @@ impl CloudClient {
     }
 
     async fn post_json(&self, url: &str, headers: &HeaderMap, body: &Value) -> Result<Value> {
-        let resp = self.http.post(url).headers(headers.clone()).json(body).send().await?;
+        let resp = self.api.post(url).headers(headers.clone()).json(body).send().await?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
@@ -488,17 +492,13 @@ impl CloudClient {
         serde_json::from_str(&text).map_err(|e| anyhow!("Invalid Cloud API JSON: {e}: {text}"))
     }
 
-    async fn poll_replicate_if_needed(&self, created: Value, headers: &HeaderMap) -> Result<Value> {
+    async fn poll_replicate_if_needed(&self, created: Value, headers: &HeaderMap, base: &str) -> Result<Value> {
         let st = created.get("status").and_then(|s| s.as_str()).unwrap_or("");
         if st == "succeeded" || created.get("output").is_some() {
             return Ok(created);
         }
-        let get_url = created
-            .pointer("/urls/get")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("Replicate prediction missing polling URL"))?
-            .to_string();
-        self.poll_until(&get_url, headers, |v| {
+        let get_url = replicate_poll_url(&created, base)?;
+        self.poll_until(get_url, headers, |v| {
             let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("");
             match st {
                 "succeeded" => Ok(true),
@@ -515,7 +515,7 @@ impl CloudClient {
     {
         for _ in 0..120 {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let resp = self.http.get(url).headers(headers.clone()).send().await?;
+            let resp = self.api.get(url).headers(headers.clone()).send().await?;
             let status = resp.status();
             let v: Value = resp.json().await?;
             if !status.is_success() {
@@ -594,6 +594,15 @@ impl CloudClient {
         }
         Ok(frames)
     }
+}
+
+fn replicate_poll_url<'a>(prediction: &'a Value, base: &str) -> Result<&'a str> {
+    let poll = prediction.pointer("/urls/get").and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Replicate prediction missing polling URL"))?;
+    if http_origin(base).is_none_or(|origin| http_origin(poll).as_ref() != Some(&origin)) {
+        bail!("Replicate polling URL is outside the configured API origin");
+    }
+    Ok(poll)
 }
 
 pub fn extract_image_sources(v: &Value) -> Vec<ImageSource> {
@@ -679,6 +688,17 @@ mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
     use image::Rgba;
+
+    #[test]
+    fn authenticated_poll_url_is_scoped_to_the_configured_origin() {
+        let base = "https://api.example/v1";
+        let allowed = json!({"urls": {"get": "https://API.example:443/jobs/1"}});
+        assert!(replicate_poll_url(&allowed, base).is_ok());
+        for other in ["https://other.example/jobs/1", "http://api.example/jobs/1",
+            "https://api.example:8443/jobs/1", "invalid"] {
+            assert!(replicate_poll_url(&json!({"urls": {"get": other}}), base).is_err());
+        }
+    }
 
     #[test]
     fn extract_image_sources_all_provider_shapes() {

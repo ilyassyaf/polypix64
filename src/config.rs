@@ -1,6 +1,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +49,11 @@ pub struct CloudConfig {
     pub image_model: String,
     pub video_model: String,
     pub extra_headers: String,
+    // Only the binding is durable. An env key must never be copied into api_key on save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) env_key_scope: Option<CloudScope>,
+    #[serde(skip)]
+    pub(crate) env_key: Option<String>,
 }
 
 impl Default for CloudConfig {
@@ -59,7 +65,73 @@ impl Default for CloudConfig {
             image_model: "fal-ai/flux/schnell".to_string(),
             video_model: "fal-ai/wan-i2v".to_string(),
             extra_headers: String::new(),
+            env_key_scope: None,
+            env_key: None,
         }
+    }
+}
+
+/// Canonical HTTP origin (scheme, host and effective port); invalid URLs have no origin.
+pub(crate) fn http_origin(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
+// Share the endpoint, not userinfo or a signed query/fragment. Never echo an unparsed URL.
+fn portable_endpoint(raw: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(raw.trim()) else { return String::new() };
+    if !matches!(url.scheme(), "http" | "https") {
+        return String::new();
+    }
+    if url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none() {
+        return raw.trim().to_owned();
+    }
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CloudScope {
+    provider: String,
+    origin: Option<String>,
+}
+
+impl CloudScope {
+    fn matches(&self, other: &Self) -> bool {
+        !self.provider.is_empty() && self.origin.is_some() && self == other
+    }
+}
+
+impl CloudConfig {
+    fn scope(&self) -> CloudScope {
+        CloudScope { provider: self.provider.clone(), origin: http_origin(&self.base_url) }
+    }
+
+    pub fn active_key(&self) -> &str {
+        self.env_key.as_deref().unwrap_or(&self.api_key)
+    }
+
+    fn apply_env_key(&mut self, key: Option<String>) {
+        self.env_key = key.filter(|_| {
+            let here = self.scope();
+            self.env_key_scope.get_or_insert_with(|| here.clone()).matches(&here)
+        });
+    }
+
+    fn retire_credentials(&mut self) -> HashSet<String> {
+        let mut retired = HashSet::new();
+        retired.insert(std::mem::take(&mut self.api_key).trim().to_owned());
+        if let Some(key) = self.env_key.take() {
+            retired.insert(key.trim().to_owned());
+        }
+        if let Ok(Value::Object(headers)) = serde_json::from_str(&std::mem::take(&mut self.extra_headers)) {
+            retired.extend(headers.values().filter_map(Value::as_str).map(|s| s.trim().to_owned()));
+        }
+        retired.remove("");
+        retired
     }
 }
 
@@ -271,9 +343,7 @@ impl AppConfig {
         if let Some(d) = env_var("DATA") {
             self.data_dir = Some(d);
         }
-        if let Some(k) = env_var("CLOUD_API_KEY").or_else(|| env_var("API_KEY")) {
-            self.cloud.api_key = k;
-        }
+        self.cloud.apply_env_key(env_var("CLOUD_API_KEY").or_else(|| env_var("API_KEY")));
     }
 
     pub fn data_dir_path(&self) -> PathBuf {
@@ -326,8 +396,8 @@ impl AppConfig {
                     "base_url": self.cloud.base_url,
                     "image_model": self.cloud.image_model,
                     "video_model": self.cloud.video_model,
-                    "extra_headers": self.cloud.extra_headers,
-                    "has_api_key": !self.cloud.api_key.trim().is_empty(),
+                    "has_extra_headers": !self.cloud.extra_headers.trim().is_empty(),
+                    "has_api_key": !self.cloud.active_key().trim().is_empty(),
                 }),
             );
             map.insert("configured".into(), json!(self.comfy.configured));
@@ -338,10 +408,14 @@ impl AppConfig {
     }
 
     pub fn apply_patch(&mut self, patch: &Value, cfg_path: &Path) -> Result<()> {
-        let Some(map) = patch.as_object() else {
-            return Ok(());
-        };
+        if let Some(map) = patch.as_object() {
+            self.apply_settings_map(map);
+            self.save_to(cfg_path)?;
+        }
+        Ok(())
+    }
 
+    fn apply_settings_map(&mut self, map: &serde_json::Map<String, Value>) {
         // Nested `comfy` object
         if let Some(comfy_obj) = map.get("comfy").and_then(|v| v.as_object()) {
             self.apply_comfy_map(comfy_obj);
@@ -353,7 +427,10 @@ impl AppConfig {
         // Top-level comfy shortcuts
         self.apply_comfy_map(map);
 
-        // Flat pipeline fields
+        self.apply_pipeline_map(map);
+    }
+
+    fn apply_pipeline_map(&mut self, map: &serde_json::Map<String, Value>) {
         if let Some(v) = map.get("unet").and_then(|v| v.as_str()) {
             self.pipeline.unet = v.to_string();
         }
@@ -482,11 +559,10 @@ impl AppConfig {
         if let Some(v) = map.get("custom_video_save_node").and_then(|v| v.as_str()) {
             self.pipeline.custom_video_save_node = v.trim().to_string();
         }
-
-        self.save_to(cfg_path)
     }
 
     fn apply_cloud_map(&mut self, map: &serde_json::Map<String, Value>) {
+        let old_scope = self.cloud.scope();
         if let Some(v) = map.get("provider").and_then(|v| v.as_str()) {
             self.cloud.provider = v.trim().to_string();
         }
@@ -499,15 +575,37 @@ impl AppConfig {
         if let Some(v) = map.get("video_model").and_then(|v| v.as_str()) {
             self.cloud.video_model = v.trim().to_string();
         }
+        let scope = self.cloud.scope();
+        let retired = if scope.matches(&old_scope) {
+            HashSet::new()
+        } else {
+            // Also guard a later startup with an env key, even if this process had none.
+            self.cloud.env_key_scope.get_or_insert(old_scope);
+            self.cloud.retire_credentials()
+        };
+        if scope.origin.is_none() || scope.provider.is_empty() {
+            return;
+        }
         if let Some(v) = map.get("extra_headers").and_then(|v| v.as_str()) {
-            self.cloud.extra_headers = v.trim().to_string();
+            // Full-form settings clients can echo old values. A header may be a credential
+            // regardless of its name; only deliberately fresh values travel in this patch.
+            if retired.is_empty() {
+                self.cloud.extra_headers = v.trim().to_owned();
+            } else if let Ok(Value::Object(mut headers)) = serde_json::from_str(v) {
+                headers.retain(|_, value| value.as_str().is_some_and(|s| !retired.contains(s.trim())));
+                if !headers.is_empty() {
+                    self.cloud.extra_headers = Value::Object(headers).to_string();
+                }
+            }
         }
         if map.get("clear_api_key").and_then(|v| v.as_bool()) == Some(true) {
             self.cloud.api_key.clear();
+            self.cloud.env_key = None;
         } else if let Some(v) = map.get("api_key").and_then(|v| v.as_str()) {
             let trimmed = v.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && !retired.contains(trimmed) {
                 self.cloud.api_key = trimmed.to_string();
+                self.cloud.env_key = None;
             }
         }
     }
@@ -572,7 +670,7 @@ impl AppConfig {
             },
             "cloud": {
                 "provider": self.cloud.provider,
-                "base_url": self.cloud.base_url,
+                "base_url": portable_endpoint(&self.cloud.base_url),
                 "image_model": self.cloud.image_model,
                 "video_model": self.cloud.video_model,
             },
@@ -581,12 +679,7 @@ impl AppConfig {
         })
     }
 
-    pub fn import_profile_json(
-        &mut self,
-        profile: &Value,
-        cfg_path: &Path,
-        data_dir: &Path,
-    ) -> Result<Value> {
+    fn apply_profile_settings(&mut self, profile: &Value) -> Result<()> {
         let obj = profile
             .as_object()
             .ok_or_else(|| anyhow::anyhow!("Profile JSON must be an object"))?;
@@ -597,13 +690,14 @@ impl AppConfig {
             }
         }
 
-        if let Some(p) = obj.get("pipeline") {
-            self.apply_patch(p, cfg_path)?;
-        } else {
-            self.apply_patch(profile, cfg_path)?;
+        if let Some(map) = obj.get("pipeline").unwrap_or(profile).as_object() {
+            // Profiles are not settings patches. Nested pipeline data cannot set credentials,
+            // local executable paths, or an intermediate cloud destination.
+            self.apply_pipeline_map(map);
         }
 
-        if let Some(comfy) = obj.get("comfy").and_then(|v| v.as_object()) {
+        let flat = (!obj.contains_key("pipeline")).then_some(obj);
+        for comfy in flat.into_iter().chain(obj.get("comfy").and_then(Value::as_object)) {
             let mut safe_comfy = serde_json::Map::new();
             for k in ["mode", "url", "extra_args", "auto_start"] {
                 if let Some(v) = comfy.get(k) {
@@ -611,7 +705,7 @@ impl AppConfig {
                 }
             }
             if !safe_comfy.is_empty() {
-                self.apply_patch(&json!({ "comfy": safe_comfy }), cfg_path)?;
+                self.apply_comfy_map(&safe_comfy);
             }
         }
 
@@ -623,11 +717,26 @@ impl AppConfig {
                 }
             }
             if !safe_cloud.is_empty() {
-                self.apply_patch(&json!({ "cloud": safe_cloud }), cfg_path)?;
+                if let Some(url) = safe_cloud.get("base_url").and_then(Value::as_str) {
+                    safe_cloud.insert("base_url".into(), json!(portable_endpoint(url)));
+                }
+                self.apply_cloud_map(&safe_cloud);
             }
         }
 
-        if let Some(pals) = obj.get("custom_palettes").and_then(|v| v.as_array()) {
+        Ok(())
+    }
+
+    pub fn import_profile_json(
+        &mut self,
+        profile: &Value,
+        cfg_path: &Path,
+        data_dir: &Path,
+    ) -> Result<Value> {
+        self.apply_profile_settings(profile)?;
+        self.save_to(cfg_path)?;
+
+        if let Some(pals) = profile.get("custom_palettes").and_then(|v| v.as_array()) {
             for p in pals {
                 if let (Some(name), Some(cols)) = (
                     p.get("name").and_then(|v| v.as_str()),
@@ -651,6 +760,111 @@ impl AppConfig {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn configured_cloud() -> AppConfig {
+        let mut cfg = AppConfig::default();
+        cfg.cloud.provider = "custom_http".into();
+        cfg.cloud.base_url = "https://studio.example:443/v1".into();
+        cfg.cloud.api_key = "placeholder-local".into();
+        cfg.cloud.extra_headers = r#"{"X-Private":"placeholder-header"}"#.into();
+        cfg
+    }
+
+    #[test]
+    fn imported_cloud_is_portable_settings_only_even_in_mixed_and_flat_profiles() {
+        let mut cfg = configured_cloud();
+        let old = cfg.cloud.clone();
+        let private_input = json!({"api_key": "placeholder-import", "clear_api_key": true,
+            "extra_headers": r#"{"X-Private":"placeholder-import-header"}"#});
+        cfg.apply_profile_settings(&json!({"pipeline": {"steps": 11, "cloud": {
+            "provider": "fal", "base_url": "https://other.example", "api_key": "placeholder-nested"
+        }}, "cloud": {"provider": "custom_http", "base_url": "https://STUDIO.example/model"}})).unwrap();
+        assert!(cfg.cloud.api_key == old.api_key, "nested pipeline data must not change authentication");
+        assert!(cfg.cloud.extra_headers == old.extra_headers);
+        assert_eq!(cfg.pipeline.steps, 11);
+
+        cfg.apply_profile_settings(&json!({"cloud": private_input, "steps": 12})).unwrap();
+        assert!(cfg.cloud.api_key == old.api_key);
+        assert!(cfg.cloud.extra_headers == old.extra_headers);
+        assert_eq!(cfg.pipeline.steps, 12);
+
+        for change in [json!({"provider": "fal"}), json!({"base_url": "http://studio.example"}),
+            json!({"base_url": "https://elsewhere.example"}), json!({"base_url": "https://studio.example:9443"})] {
+            let mut cfg = configured_cloud();
+            let mut cloud = private_input.clone();
+            cloud.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            cfg.apply_profile_settings(&json!({"cloud": cloud})).unwrap();
+            assert!(cfg.cloud.api_key.is_empty());
+            assert!(cfg.cloud.extra_headers.is_empty());
+        }
+    }
+
+    #[test]
+    fn environment_key_is_ephemeral_and_cannot_follow_a_profile_after_reload() {
+        let mut cfg = configured_cloud();
+        let env = Some("placeholder-environment".to_string());
+        cfg.cloud.apply_env_key(env.clone());
+        assert!(Some(cfg.cloud.active_key()) == env.as_deref());
+        let disk = serde_json::to_string(&cfg).unwrap();
+        assert!(!disk.contains(env.as_deref().unwrap()), "persisted an environment credential");
+        cfg.apply_profile_settings(&json!({"cloud": {"base_url": "https://studio.example/changed"}})).unwrap();
+        assert!(Some(cfg.cloud.active_key()) == env.as_deref());
+        cfg.apply_profile_settings(&json!({"cloud": {"base_url": "https://next.example"}})).unwrap();
+        assert!(cfg.cloud.active_key().is_empty());
+        let mut reload: AppConfig = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        reload.cloud.apply_env_key(env);
+        assert!(reload.cloud.active_key().is_empty(), "reapplied an old env key on startup");
+    }
+
+    #[test]
+    fn settings_readback_does_not_echo_private_cloud_headers() {
+        let cfg = configured_cloud();
+        let cloud = &cfg.to_api_settings_json(Path::new("settings.json"))["cloud"];
+        assert!(cloud.get("extra_headers").is_none());
+        assert!(cloud.get("api_key").is_none());
+        assert_eq!(cloud["has_api_key"], true);
+    }
+
+    #[test]
+    fn destination_change_discards_echoed_credentials_but_accepts_fresh_headers() {
+        let mut cfg = configured_cloud();
+        let echo = json!({"base_url": "https://next.example", "api_key": cfg.cloud.api_key,
+            "extra_headers": r#"{ "x-private": "placeholder-header", "X-New": "placeholder-fresh" }"#});
+        cfg.apply_cloud_map(echo.as_object().unwrap());
+        assert!(cfg.cloud.api_key.is_empty(), "an echoed key is not fresh auth for another origin");
+        let headers: Value = serde_json::from_str(&cfg.cloud.extra_headers).unwrap();
+        assert!(headers.get("x-private").is_none());
+        assert!(headers["X-New"] == "placeholder-fresh");
+    }
+
+    #[test]
+    fn cloud_settings_bind_existing_credentials_to_provider_and_http_origin() {
+        for patch in [
+            json!({"provider": "fal"}),
+            json!({"base_url": "http://studio.example/v1"}),
+            json!({"base_url": "https://other.example/v1"}),
+            json!({"base_url": "https://studio.example:8443/v1", "api_key": ""}),
+            json!({"base_url": "not a URL"}),
+        ] {
+            let mut cfg = configured_cloud();
+            cfg.apply_cloud_map(patch.as_object().unwrap());
+            assert!(cfg.cloud.api_key.is_empty(), "carried a key across destinations");
+            assert!(cfg.cloud.extra_headers.is_empty(), "carried private headers across destinations");
+        }
+
+        let mut cfg = configured_cloud();
+        let before = cfg.cloud.clone();
+        let patch = json!({"base_url": "https://STUDIO.example/other", "image_model": "new"});
+        cfg.apply_cloud_map(patch.as_object().unwrap());
+        assert!(cfg.cloud.api_key == before.api_key);
+        assert!(cfg.cloud.extra_headers == before.extra_headers);
+
+        let fresh = json!({"base_url": "https://next.example", "api_key": "placeholder-new",
+            "extra_headers": r#"{"X-Private":"placeholder-new-header"}"#});
+        cfg.apply_cloud_map(fresh.as_object().unwrap());
+        assert!(cfg.cloud.api_key == fresh["api_key"].as_str().unwrap());
+        assert!(cfg.cloud.extra_headers == fresh["extra_headers"].as_str().unwrap());
+    }
 
     #[test]
     fn default_config_has_no_vendor_dependency() {
@@ -722,12 +936,17 @@ mod tests {
         cfg.cloud.api_key = "sk-super-secret-key".into();
         cfg.pipeline.steps = 12;
         cfg.pipeline.color_space = "rgb".into();
+        cfg.cloud.extra_headers = r#"{"X-Private":"placeholder-header"}"#.into();
+        cfg.cloud.base_url = "https://user:placeholder-pass@studio.example/v1?access=placeholder-query".into();
         let _ = crate::palettes::save_custom_palette(&data_dir, "TestPal", &["#112233".into(), "#aabbcc".into()], None);
 
         let exported = cfg.export_profile_json(&data_dir);
         assert_eq!(exported["format"], "polypix64-profile");
         assert!(exported["comfy"].get("comfy_dir").is_none());
         assert!(exported["cloud"].get("api_key").is_none());
+        assert!(exported["cloud"].get("extra_headers").is_none());
+        assert!(exported["cloud"]["base_url"] == "https://studio.example/v1",
+            "an exported endpoint must not carry URL credentials");
         assert!(!exported.to_string().contains("sk-super-secret-key"));
         assert_eq!(exported["cloud"]["provider"], "kling");
         assert_eq!(exported["pipeline"]["steps"], 12);
@@ -738,7 +957,7 @@ mod tests {
         let imported = cfg2.import_profile_json(&exported, &cfg_path, &data_dir2).unwrap();
         assert_eq!(imported["steps"], 12);
         assert_eq!(imported["color_space"], "rgb");
-        assert_eq!(cfg2.cloud.api_key, "existing-local-key");
+        assert!(cfg2.cloud.api_key.is_empty(), "a new provider cannot inherit the local key");
         assert_eq!(cfg2.cloud.provider, "kling");
         assert!(crate::palettes::get_palette(&data_dir2, Some("testpal")).is_some());
     }

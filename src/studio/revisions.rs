@@ -77,13 +77,8 @@ pub(super) fn claim_new_asset(asset: &Path) -> Result<fs::File> {
 }
 
 pub(super) fn read_manifest(asset: &Path) -> Result<Value> {
-    let bytes = fs::read(file_in(asset, "meta.json")?).context("reading asset manifest")?;
-    let meta: Value = serde_json::from_slice(&bytes)?;
-    ensure!(meta.is_object(), "invalid asset manifest");
-    ensure!(
-        meta["id"].as_str() == asset.file_name().and_then(|n| n.to_str()),
-        "asset manifest identity mismatch"
-    );
+    let id = asset.file_name().and_then(|s| s.to_str()).context("missing asset identity")?;
+    let (_, meta) = crate::asset_paths::AssetId::parse(id)?.record(asset.parent().context("missing gallery")?)?;
     ensure!(
         meta.get("rev")
             .is_none_or(|rev| rev.as_u64().is_some_and(|n| n > 0)),
@@ -118,8 +113,8 @@ fn read_at(asset: &Path, expected: u64) -> Result<Value> {
             Ok(live)
         }
         Err(e)
-            if e.downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            if e.downcast_ref::<crate::asset_paths::AssetNotFound>().is_some_and(|v| v.missing)
+                || e.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
         {
             Err(RevisionConflict {
                 expected,

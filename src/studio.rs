@@ -1,4 +1,7 @@
 mod directions;
+mod gallery_create;
+#[cfg(test)]
+mod gallery_tests;
 mod revision_io;
 pub(crate) mod revisions;
 pub(crate) mod revision_view;
@@ -853,18 +856,27 @@ fn random_seed(seed: Option<u64>) -> u64 {
     })
 }
 
-fn load_highres_source_asset(assets_dir: &Path, aid: &str) -> Result<Option<RgbaImage>> {
-    let dir = AssetId::parse(aid)?.directory(assets_dir)?;
-    if !file_in(&dir, "meta.json")?.try_exists()? { return Ok(None); }
-    let meta = revisions::read_manifest(&dir)?;
+fn source_or_canvas(assets_dir: &Path, source: Option<AssetId<'_>>, canvas: Option<&[u8]>) -> Result<Option<RgbaImage>> {
+    let from_canvas = || canvas.map(pipeline::decode).transpose();
+    let Some(id) = source else { return from_canvas(); };
+    let dir = id.directory(assets_dir)?;
+    if !file_in(&dir, "meta.json")?.try_exists()? { return from_canvas(); }
+    let guard = revisions::open_lock(&dir)?;
+    guard.lock_shared()?;
+    let Some((_, meta)) = id.optional_record(assets_dir)? else { return from_canvas(); };
     let view = View::select(&dir, &meta, revisions::active(&meta))?;
     let raw_bytes = match std::fs::read(view.file("source.png")?) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return from_canvas(),
         Err(e) => return Err(e.into()),
     };
-    let raw = pipeline::decode(&raw_bytes)?;
     let ai_path = view.file("ai_mask.png")?;
+    // Decode failure may fall back. Never suppress an identity/containment error.
+    let raw = match pipeline::decode(&raw_bytes) {
+        Ok(raw) => raw,
+        Err(_) if canvas.is_some() => return from_canvas(),
+        Err(e) => return Err(e),
+    };
     if ai_path.is_file() {
         if let Ok(m_bytes) = std::fs::read(&ai_path) {
             if let Ok(ai_mask) = pipeline::decode(&m_bytes) {
@@ -2487,21 +2499,8 @@ impl StudioService {
         let use_tol = req.key_tolerance.unwrap_or_else(|| s.key_tolerance.max(48));
         let use_erode = req.erode_px.unwrap_or(s.erode_px);
 
-        let init = if let Some(ref sid) = req.source_asset_id {
-            if let Some(hr) = load_highres_source_asset(&cfg.assets_dir_path(), sid)? {
-                Some(hr)
-            } else {
-                match &req.init_bytes {
-                    Some(b) => Some(pipeline::decode(b)?),
-                    None => None,
-                }
-            }
-        } else {
-            match &req.init_bytes {
-                Some(b) => Some(pipeline::decode(b)?),
-                None => None,
-            }
-        };
+        let source = req.source_asset_id.as_deref().map(AssetId::parse).transpose()?;
+        let init = source_or_canvas(&cfg.assets_dir_path(), source, req.init_bytes.as_deref())?;
         let m_low = req.motion.to_ascii_lowercase();
         let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
         let is_destroy = m_low
@@ -4482,21 +4481,8 @@ impl StudioService {
             prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
         };
 
-        let ref_img = if let Some(ref sid) = req.source_asset_id {
-            if let Some(hr) = load_highres_source_asset(&cfg.assets_dir_path(), sid)? {
-                Some(hr)
-            } else {
-                match &req.image_bytes {
-                    Some(b) => Some(pipeline::decode(b)?),
-                    None => None,
-                }
-            }
-        } else {
-            match &req.image_bytes {
-                Some(b) => Some(pipeline::decode(b)?),
-                None => None,
-            }
-        };
+        let source = req.source_asset_id.as_deref().map(AssetId::parse).transpose()?;
+        let ref_img = source_or_canvas(&cfg.assets_dir_path(), source, req.image_bytes.as_deref())?;
         let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut locked_palette_vec: Option<Vec<String>> = None;
         if fixed_pal.is_none() && req.keep_palette {
@@ -5831,14 +5817,6 @@ impl StudioService {
         let id = AssetId::parse(aid)?;
         for (name, _) in &files { crate::asset_paths::validate_filename(name)?; }
         let assets = cfg.assets_dir_path();
-        let dir = id.directory(&assets)?;
-        let _lock = revisions::claim_new_asset(&dir)?;
-        std::fs::create_dir(&dir)?;
-        for (name, bytes) in files {
-            let mut file = std::fs::File::create_new(revision_view::data_file(&dir, name)?)?;
-            std::io::Write::write_all(&mut file, &bytes)?;
-            file.sync_all()?;
-        }
         let mut m = meta.as_object().cloned().unwrap_or_default();
         m.insert("id".into(), json!(aid));
         m.insert("kind".into(), json!(kind));
@@ -5846,9 +5824,15 @@ impl StudioService {
         m.insert("created".into(), json!(chrono::Utc::now().timestamp_millis() as f64 / 1000.0));
         m.insert("provider".into(), json!(cfg.comfy.mode.as_str()));
         let mut full = Value::Object(m);
-        revision_view::record_files(&dir, &mut full)?;
-        revision_io::switch_manifest(&dir, &full)?;
-        revision_io::sync_dir(&assets)?;
+        gallery_create::publish_record(&assets, id, |stage| {
+            for (name, bytes) in files {
+                let mut file = std::fs::File::create_new(revision_view::data_file(stage, name)?)?;
+                std::io::Write::write_all(&mut file, &bytes)?;
+                file.sync_all()?;
+            }
+            revision_view::record_files(stage, &mut full)?;
+            revision_io::switch_manifest(stage, &full)
+        })?;
         Ok(to_public(&assets, full))
     }
 

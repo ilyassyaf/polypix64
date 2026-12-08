@@ -677,6 +677,8 @@ fn err500(e: anyhow::Error) -> (StatusCode, Json<Value>) {
     }
     let status = if e.is::<crate::asset_paths::PathPolicyError>() {
         StatusCode::BAD_REQUEST
+    } else if e.is::<crate::asset_paths::AssetNotFound>() {
+        StatusCode::NOT_FOUND
     } else { StatusCode::INTERNAL_SERVER_ERROR };
     (status, Json(json!({ "detail": e.to_string() })))
 }
@@ -802,6 +804,7 @@ async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>
             ([(header::CONTENT_TYPE, mime)], bytes).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, "file not found").into_response(),
+
     }
 }
 
@@ -2164,6 +2167,27 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let val: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
         (status, val)
+    }
+
+    #[tokio::test]
+    async fn gallery_routes_respect_stored_identity() {
+        let (st, _temp) = test_state(ConnectionMode::Mock);
+        let assets = st.config.read().await.assets_dir_path();
+        let dir = assets.join("PaperFox");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), br#"{"id":"PaperFox"}"#).unwrap();
+        std::fs::write(dir.join("source.png"), b"fixture").unwrap();
+        std::fs::write(dir.join("Paper Fox (青).ase"), b"legacy").unwrap();
+        let app = build_router(st);
+        let get = |path| app.clone().oneshot(Request::builder().uri(path).body(Body::empty()).unwrap());
+        assert_eq!(get("/files/PaperFox/source.png").await.unwrap().status(), StatusCode::OK);
+        let historical = get("/files/PaperFox/Paper%20Fox%20(%E9%9D%92).ase").await.unwrap();
+        assert_eq!(historical.status(), StatusCode::OK);
+        assert_eq!(axum::body::to_bytes(historical.into_body(), 32).await.unwrap().as_ref(), b"legacy");
+        if !assets.join("paperfox").exists() { std::fs::rename(dir, assets.join("paperfox")).unwrap(); }
+        assert_eq!(get("/files/paperfox/source.png").await.unwrap().status(), StatusCode::NOT_FOUND);
+        let (status, _) = post_json(&app, "/api/assets/paperfox/versions/1/activate", json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

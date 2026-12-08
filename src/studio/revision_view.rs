@@ -127,10 +127,10 @@ pub(crate) fn resolve_file(
     version: Option<u64>,
 ) -> Result<PathBuf> {
     let asset = AssetId::parse(aid)?.directory(assets)?;
+    let meta = read_manifest(&asset)?;
     if version.is_none() && name == "meta.json" {
         return file_in(&asset, name);
     }
-    let meta = read_manifest(&asset)?;
     View::select(&asset, &meta, version.unwrap_or_else(|| active(&meta)))?.file(name)
 }
 

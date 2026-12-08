@@ -9,6 +9,49 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::pipeline;
 
+// Matches the editor's portable Undo v1 budget, measured before ZIP compression.
+const MAX_FILE_STEPS: usize = 8;
+const MAX_UNDO_BYTES: usize = 8 * 1024 * 1024;
+
+fn supported_undo(section: &Value) -> bool {
+    section["version"].as_u64() == Some(1)
+        && section["snapshots"]
+            .as_array()
+            .is_some_and(|s| (1..=MAX_FILE_STEPS).contains(&s.len()))
+}
+
+// Enforce the byte budget while streaming to ZIP, even for metadata-heavy snapshots.
+struct UndoWriter<W>(W, usize);
+impl<W: Write> Write for UndoWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.1 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Undo section exceeds 8 MiB",
+            ));
+        }
+        let n = self.0.write(buf)?;
+        self.1 -= n;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn read_undo(za: &mut ZipArchive<Cursor<&[u8]>>) -> Option<Value> {
+    let file = za.by_name("undo.json").ok()?;
+    if file.size() > MAX_UNDO_BYTES as u64 {
+        return None;
+    }
+    let mut data = Vec::new();
+    file.take(MAX_UNDO_BYTES as u64 + 1).read_to_end(&mut data).ok()?;
+    if data.len() > MAX_UNDO_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&data).ok().filter(supported_undo)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pp64Manifest {
     format: String,
@@ -17,6 +60,10 @@ struct Pp64Manifest {
     width: u32,
     height: u32,
     fps: u32,
+    #[serde(default)]
+    current: usize,
+    #[serde(default)]
+    layer: usize,
     palette: Vec<String>,
     #[serde(default)]
     tags: Vec<Value>,
@@ -198,6 +245,14 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
     zw.start_file("preview.png", opts)?;
     zw.write_all(&preview_png)?;
 
+    if let Some(undo) = project.get("undo").filter(|v| !v.is_null()) {
+        if !supported_undo(undo) {
+            bail!("invalid portable Undo version or snapshot count");
+        }
+        zw.start_file("undo.json", opts)?;
+        serde_json::to_writer(UndoWriter(&mut zw, MAX_UNDO_BYTES), undo)?;
+    }
+
     let manifest = Pp64Manifest {
         format: "pp64".into(),
         version: 1,
@@ -205,6 +260,8 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
         width,
         height,
         fps,
+        current: project["current"].as_u64().unwrap_or(0) as usize,
+        layer: project["layer"].as_u64().unwrap_or(0) as usize,
         palette,
         tags,
         history,
@@ -274,23 +331,54 @@ pub fn decode_pp64(bytes: &[u8]) -> Result<Value> {
         }));
     }
 
-    Ok(json!({
+    let mut project = json!({
         "format": "polypix64-project",
         "version": manifest.version,
         "name": manifest.name,
         "width": manifest.width,
         "height": manifest.height,
         "fps": manifest.fps,
+        "current": manifest.current,
+        "layer": manifest.layer,
         "palette": manifest.palette,
         "tags": manifest.tags,
         "history": manifest.history,
         "frames": out_frames,
-    }))
+    });
+    // Old readers ignore this member. An unknown, truncated or over-budget
+    // optional section must not prevent opening the artist's current pixels.
+    if let Some(undo) = read_undo(&mut za) {
+        project["undo"] = undo;
+    }
+    Ok(project)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // No browser cache or live server: send real editor output through the ZIP
+    // codec, then give only the decoded file to a second editor process.
+    #[test]
+    fn pp64_roundtrip_restores_edit_in_a_fresh_editor() {
+        use std::process::{Command, Stdio};
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/editor-archive.mjs");
+        let export = Command::new("node")
+            .args([script, "export"])
+            .output()
+            .expect("Node.js 22+ for editor fixture");
+        assert!(export.status.success(), "{}", String::from_utf8_lossy(&export.stderr));
+        let project = serde_json::from_slice(&export.stdout).unwrap();
+        let archive = encode_pp64(&project).unwrap();
+        let reopened = decode_pp64(&archive).unwrap();
+        let mut node = Command::new("node")
+            .args([script, "reopen"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(node.stdin.take().unwrap(), &reopened).unwrap();
+        assert!(node.wait().unwrap().success(), "fresh editor could not Undo the saved edit");
+    }
 
     #[test]
     fn pp64_roundtrip_multiframe_multilayer_tags_palette() {
@@ -373,5 +461,41 @@ mod tests {
             zw.finish().unwrap();
         }
         assert!(decode_pp64(buf.get_ref()).is_err());
+    }
+
+    #[test]
+    fn pp64_bounds_optional_undo_independently_of_active_pixels() {
+        let mut p = json!({"width": 1, "height": 1, "frames": [{"layers": [{"pixels": "AQIDBA=="}]}]});
+        let legacy = encode_pp64(&p).unwrap();
+        assert!(decode_pp64(&legacy).unwrap().get("undo").is_none());
+
+        let snapshot = p.clone();
+        p["undo"] = json!({"version": 1, "snapshots": vec![&snapshot; 9]});
+        assert!(encode_pp64(&p).is_err(), "too many Undo states");
+        p["undo"] = json!({"version": 1, "snapshots": [snapshot], "padding": "x".repeat(8 * 1024 * 1024)});
+        assert!(encode_pp64(&p).is_err(), "oversized Undo payload");
+
+        // A third-party archive's optional member cannot prevent recovering a valid canvas.
+        let mut zip = ZipWriter::new_append(Cursor::new(legacy)).unwrap();
+        zip.start_file("undo.json", SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).unwrap();
+        serde_json::to_writer(&mut zip, &p["undo"]).unwrap();
+        let decoded = decode_pp64(zip.finish().unwrap().get_ref()).unwrap();
+        assert!(decoded.get("undo").is_none());
+        assert_eq!(decoded["frames"][0]["layers"][0]["pixels"], "AQIDBA==");
+    }
+
+    #[test]
+    fn pp64_reads_original_v1_manifest_without_selection_or_snapshots() {
+        // Deliberately independent of today's manifest serializer.
+        let mut file = ZipWriter::new(Cursor::new(Vec::new()));
+        file.start_file("manifest.json", SimpleFileOptions::default()).unwrap();
+        file.write_all(br#"{"format":"pp64","version":1,"name":"v1","width":1,"height":1,"fps":10,"palette":[],"history":[{"step":1,"tool":"pencil"}],"frames":[{"layers":[{"name":"ink","file":"ink.png"}]}]}"#).unwrap();
+        file.start_file("ink.png", SimpleFileOptions::default()).unwrap();
+        let ink = RgbaImage::from_raw(1, 1, vec![1, 2, 3, 4]).unwrap();
+        file.write_all(&pipeline::encode(&ink).unwrap()).unwrap();
+        let p = decode_pp64(file.finish().unwrap().get_ref()).unwrap();
+        assert_eq!(p["frames"][0]["layers"][0]["pixels"], "AQIDBA==");
+        assert_eq!(p["history"], json!([{"step": 1, "tool": "pencil"}]));
+        assert!(p.get("undo").is_none());
     }
 }

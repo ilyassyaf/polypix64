@@ -1,7 +1,8 @@
 // UI wiring: panels, timeline, gallery, modals, export, shortcuts.
 import { api, loadImage, fileToDataURL } from './api.js';
 import {
-  state, newProject, resizeProject, addFrame, deleteFrame, moveFrame, frame, layer,
+  state, newProject, resizeProject, addFrame, deleteFrame, moveFrame, selectFrame, frame, layer,
+  switchDocument, setDocumentSource,
   pushUndo, markDirty, saveLocal, loadLocal, loadLocalAsync, exportProjectJSON, importProjectJSON,
   composite, undo as undoState, redo as redoState, setPixel, getPixel, rgbaToHex,
   moveLayer, mergeLayerDown, setLayerOpacity, flipLayerH, flipLayerV, rotateLayer90,
@@ -121,6 +122,7 @@ let playDir = 1;
 let saveTimer = null;
 let galleryKind = '';
 let galleryQuery = '';
+let documentRequest = 0;
 let lastBeforeUrl = '';
 let comparing = false;
 let peekingRaw = false;
@@ -198,9 +200,7 @@ async function boot() {
   if ($('btnPlaytest')) $('btnPlaytest').onclick = openPlaytest;
   loadPrefs();
   const saved = await loadLocalAsync();
-  state.project = saved || newProject(64, 64, 10);
-  state.project.current = 0;
-  state.project.layer = 0;
+  openDocument(saved || newProject(64, 64, 10));
 
   hooks.onChange = () => { scheduleSave(); renderPanels(); };
   hooks.onColor = (hex) => {
@@ -547,16 +547,15 @@ function renderFrames() {
       dm.textContent = `${f.duration_ms}ms`;
       d.appendChild(dm);
     }
-    d.onclick = () => { state.project.current = i; render(); renderFrames(); };
+    d.onclick = () => showFrame(i);
     d.oncontextmenu = (e) => {
       e.preventDefault();
-      state.project.current = i;
-      render(); renderFrames();
+      showFrame(i);
       openContextMenu(e.clientX, e.clientY, [
-        { label: 'Duplicate frame', action: () => { pushUndo(); addFrame(true); afterFrameEdit(); } },
-        { label: 'Move left', action: () => { pushUndo(); moveFrame(-1); afterFrameEdit(); } },
-        { label: 'Move right', action: () => { pushUndo(); moveFrame(1); afterFrameEdit(); } },
-        { label: 'Delete frame', action: () => { pushUndo(); deleteFrame(); afterFrameEdit(); } },
+        { label: 'Duplicate frame', action: () => { addFrame(true); afterFrameEdit(); } },
+        { label: 'Move left', action: () => { if (moveFrame(-1)) afterFrameEdit(); } },
+        { label: 'Move right', action: () => { if (moveFrame(1)) afterFrameEdit(); } },
+        { label: 'Delete frame', action: () => { if (deleteFrame()) afterFrameEdit(); } },
       ]);
     };
     box.appendChild(d);
@@ -569,7 +568,7 @@ function renderFrames() {
   add.className = 'frame add';
   add.textContent = '+';
   add.title = 'Add frame';
-  add.onclick = () => { pushUndo(); addFrame(false); afterFrameEdit(); };
+  add.onclick = () => { addFrame(false); afterFrameEdit(); };
   box.appendChild(add);
 }
 
@@ -585,9 +584,7 @@ function renderTags() {
     pill.innerHTML = `<b>${t.name}</b> <span>${t.from + 1}–${t.to + 1}</span>`;
     pill.onclick = (e) => {
       if (e.target.classList.contains('tag-x')) return;
-      state.project.current = Math.max(0, Math.min(state.project.frames.length - 1, t.from));
-      render();
-      renderFrames();
+      showFrame(t.from);
     };
     const x = document.createElement('button');
     x.type = 'button';
@@ -626,7 +623,7 @@ function renderTags() {
               busy = true;
               const updated = await api.deleteAssetVersion(a.id, ver.v);
               if (ver.v === activeV) await applyAssetResult(updated, { pushUndoFirst: true });
-              else setActiveAsset(updated);
+              else updateAssetMetadata(updated);
               loadHistory();
               toast(`Removed v${ver.v}`);
             } catch (err) { toast(err.message || String(err), true); }
@@ -638,6 +635,11 @@ function renderTags() {
     };
     bar.appendChild(pill);
   });
+}
+
+function showFrame(index) {
+  selectFrame(index);
+  render(); renderLayers(); renderFrames();
 }
 
 function afterFrameEdit() {
@@ -1253,6 +1255,8 @@ async function editSprite() {
   const instruction = $('editPrompt').value.trim();
   if (!instruction) { toast('Describe the change first', true); return; }
   await withBusy($('btnEdit'), 'Editing', async () => {
+    const owner = state.project, target = layer();
+    const stillEditing = () => state.project === owner && layer() === target;
     clearCompare();
     comparing = false;
     $('btnCompareBefore').classList.remove('active');
@@ -1276,8 +1280,7 @@ async function editSprite() {
     };
     if (masked) payload.mask_b64 = maskDataURL();
     const rec = await api.edit(payload);
-    lastBeforeUrl = `/files/${rec.id}/before.png`;
-    $('btnCompareBefore').hidden = false;
+    if (!stillEditing()) { loadHistory(); return; }
 
     if (rec.width === state.project.w && rec.height === state.project.h) {
       const img = await loadImage(cacheBust(rec.url));
@@ -1287,14 +1290,15 @@ async function editSprite() {
       x.imageSmoothingEnabled = false;
       x.drawImage(img, 0, 0);
       const data = x.getImageData(0, 0, c.width, c.height).data;
+      if (!stillEditing()) { loadHistory(); return; }
       pushUndo();
-      layer().data.set(data);
+      target.data.set(data);
       if (rec.palette && rec.palette.length) {
         state.project.palette = [...new Set([...rec.palette, ...state.project.palette])].slice(0, 48);
       }
       render(); renderPanels(); scheduleSave();
-      setActiveAsset(rec);
-      syncControlsFromAsset(rec);
+      setDocumentSource(rec);
+      refreshSourceUI();
       toast('Edited · Ctrl+Z to revert');
     } else {
       await useSprite(rec);
@@ -1949,10 +1953,8 @@ async function syncTileUiFromAsset(rec) {
   }
 }
 
-async function useSprite(rec) {
-  clearCompare();
-  setActiveAsset(rec);
-  syncControlsFromAsset(rec);
+async function useSprite(rec, revise = false) {
+  const request = ++documentRequest;
   const img = await loadImage(cacheBust(rec.url));
   const w = rec.width, h = rec.height;
   const p = newProject(w, h, 10);
@@ -1965,7 +1967,7 @@ async function useSprite(rec) {
   const id = x.getImageData(0, 0, w, h);
   p.frames[0].layers[0].data.set(id.data);
   if (rec.palette && rec.palette.length) p.palette = [...new Set([...rec.palette, ...p.palette])].slice(0, 64);
-  state.project = p;
+  if (!openDocument(p, { source: rec, revise, request })) return;
   resetView();
   fitZoom();
   renderPanels();
@@ -1974,10 +1976,8 @@ async function useSprite(rec) {
   await syncTileUiFromAsset(rec);
 }
 
-async function useAnimation(rec) {
-  clearCompare();
-  setActiveAsset(rec);
-  syncControlsFromAsset(rec);
+async function useAnimation(rec, revise = false) {
+  const request = ++documentRequest;
   const urls = rec.frame_urls || [];
   if (!urls.length) throw new Error('no frames returned');
   const first = await loadImage(cacheBust(urls[0]));
@@ -2012,8 +2012,7 @@ async function useAnimation(rec) {
       direction: t.direction || 'forward',
     }));
   }
-  p.current = 0; p.layer = 0;
-  state.project = p;
+  if (!openDocument(p, { source: rec, revise, request })) return;
   resetView();
   fitZoom();
   renderPanels();
@@ -2021,9 +2020,42 @@ async function useAnimation(rec) {
   saveLocal();
 }
 
-function setActiveAsset(rec) {
-  state.activeAsset = rec || null;
-  state.activeAnimAsset = (rec && Array.isArray(rec.raw_frame_urls) && rec.raw_frame_urls.length) ? rec : null;
+function openDocument(p, { source = null, revise = false, request = ++documentRequest } = {}) {
+  if (request !== documentRequest || !switchDocument(p, source, revise)) return false;
+  if (state.playing) togglePlay();
+  refreshSourceUI();
+  return true;
+}
+
+async function openProjectFile(file) {
+  const request = ++documentRequest;
+  const data = file.name.toLowerCase().endsWith('.pp64')
+    ? (await api.importPp64(file)).data : JSON.parse(await file.text());
+  return request === documentRequest && openDocument(importProjectJSON(data), { request });
+}
+
+function updateAssetMetadata(rec) {
+  if (!rec?.id || rec.id !== state.activeAsset?.id) return;
+  setDocumentSource(rec);
+  refreshSourceUI(false);
+}
+
+function refreshSourceUI(resetTools = true) {
+  const rec = state.activeAsset;
+  if (resetTools) {
+    pendingClearMatte = false;
+    forceRerunBen3 = false;
+    cancelKeyColorPick();
+    exitMatteBrush();
+    if (hasMatteBrush()) clearMatteBrush();
+  }
+  clearCompare();
+  comparing = false;
+  lastBeforeUrl = rec?.kind === 'edit' ? `/files/${rec.id}/before.png` : '';
+  if ($('btnCompareBefore')) {
+    $('btnCompareBefore').hidden = !lastBeforeUrl;
+    $('btnCompareBefore').classList.remove('active');
+  }
   peekingRaw = false;
   if ($('btnPeekRaw')) {
     const rawUrl = rec?.source_url || (Array.isArray(rec?.raw_frame_urls) && rec.raw_frame_urls[0]) || '';
@@ -2031,6 +2063,7 @@ function setActiveAsset(rec) {
     $('btnPeekRaw').classList.remove('active');
   }
   syncClipPickerBtn();
+  syncControlsFromAsset(rec);
   syncReprocessButtons();
   renderVersionBar();
 }
@@ -2214,15 +2247,10 @@ function syncControlsFromAsset(rec) {
 }
 
 async function applyAssetResult(rec, { pushUndoFirst = false } = {}) {
-  if (pushUndoFirst && state.project) pushUndo();
   if (rec.kind === 'animation' || rec.kind === 'turnaround') {
-    await useAnimation(rec);
+    await useAnimation(rec, pushUndoFirst);
   } else {
-    await useSprite(rec);
-    if (rec.kind === 'edit') {
-      lastBeforeUrl = `/files/${rec.id}/before.png`;
-      if ($('btnCompareBefore')) $('btnCompareBefore').hidden = false;
-    }
+    await useSprite(rec, pushUndoFirst);
   }
 }
 
@@ -2283,7 +2311,7 @@ function renderVersionBar() {
           if (ver.v === activeV) {
             await applyAssetResult(updated, { pushUndoFirst: true });
           } else {
-            setActiveAsset(updated);
+            updateAssetMetadata(updated);
           }
           loadHistory();
           toast(`Removed v${ver.v}`);
@@ -2322,7 +2350,7 @@ function renderVersionBar() {
               busy = true;
               const updated = await api.deleteAssetVersion(a.id, ver.v);
               if (ver.v === activeV) await applyAssetResult(updated, { pushUndoFirst: true });
-              else setActiveAsset(updated);
+              else updateAssetMetadata(updated);
               loadHistory();
               toast(`Removed v${ver.v}`);
             } catch (err) { toast(err.message || String(err), true); }
@@ -2441,6 +2469,8 @@ function buildPixelReprocessPayload() {
 async function runReprocess(btn, buildPayload) {
   const a = state.activeAsset;
   if (!a || !a.can_reprocess || busy) return;
+  const owner = state.project;
+  const stillCurrent = () => state.project === owner && state.activeAsset === a;
   busy = true;
   btn.disabled = true;
   const origTxt = btn.textContent;
@@ -2472,8 +2502,10 @@ async function runReprocess(btn, buildPayload) {
         return;
       }
     }
+    if (!stillCurrent()) return;
     forceRerunBen3 = false;
     const updated = await api.reprocessAsset(a.id, payload);
+    if (!stillCurrent()) { loadHistory(); return; }
     pendingClearMatte = false;
     exitMatteBrush();
     clearMatteBrush();
@@ -2485,7 +2517,7 @@ async function runReprocess(btn, buildPayload) {
     toast(e.message || String(e), true);
   } finally {
     busy = false;
-    btn.disabled = false;
+    btn.disabled = !state.activeAsset?.can_reprocess;
     btn.textContent = origTxt;
   }
 }
@@ -2976,16 +3008,8 @@ function wireTopbar() {
       e.preventDefault();
       const low = f.name.toLowerCase();
       try {
-        if (low.endsWith('.pp64')) {
-          const res = await api.importPp64(f);
-          state.project = importProjectJSON(res.data);
-          setActiveAsset(null);
-          resetView(); fitZoom(); render(); renderPanels(); saveLocal();
-          toast(`Imported ${f.name} (.pp64)`);
-        } else if (low.endsWith('.json')) {
-          const txt = await f.text();
-          state.project = importProjectJSON(JSON.parse(txt));
-          setActiveAsset(null);
+        if (low.endsWith('.pp64') || low.endsWith('.json')) {
+          if (!await openProjectFile(f)) return;
           resetView(); fitZoom(); render(); renderPanels(); saveLocal();
           toast(`Imported ${f.name}`);
         } else if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(low)) {
@@ -3053,8 +3077,7 @@ function wireModals() {
   $('cvNewBlank').onclick = () => {
     const w = Math.max(8, Math.min(1024, parseInt($('cvWidth').value, 10) || 64));
     const h = Math.max(8, Math.min(1024, parseInt($('cvHeight').value, 10) || 64));
-    state.project = newProject(w, h, 10);
-    setActiveAsset(null);
+    openDocument(newProject(w, h, 10));
     resetView(); fitZoom(); render(); renderPanels(); saveLocal();
     $('canvasModal').classList.remove('open');
   };
@@ -3080,9 +3103,10 @@ function wireModals() {
         d.className = 'proj-item';
         d.innerHTML = `<span><b>${it.name || it.id}</b></span><span class="dim">${it.frames}f</span>`;
         d.onclick = async () => {
+          const request = ++documentRequest;
           const full = await api.project(it.id);
-          state.project = importProjectJSON(full.data);
-          setActiveAsset(null);
+          if (request !== documentRequest) return;
+          openDocument(importProjectJSON(full.data), { request });
           resetView(); fitZoom(); render(); renderPanels(); saveLocal();
           $('projectsModal').classList.remove('open');
           toast(`Opened ${it.name || it.id}`);
@@ -3098,20 +3122,10 @@ function wireModals() {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      if (f.name.toLowerCase().endsWith('.pp64')) {
-        const res = await api.importPp64(f);
-        state.project = importProjectJSON(res.data);
-        setActiveAsset(null);
+      if (await openProjectFile(f)) {
         resetView(); fitZoom(); render(); renderPanels(); saveLocal();
         $('projectsModal').classList.remove('open');
-        toast(`Imported ${f.name} (.pp64)`);
-      } else {
-        const txt = await f.text();
-        state.project = importProjectJSON(JSON.parse(txt));
-        setActiveAsset(null);
-        resetView(); fitZoom(); render(); renderPanels(); saveLocal();
-        $('projectsModal').classList.remove('open');
-        toast('Project imported');
+        toast(`Imported ${f.name}`);
       }
     } catch (err) { toast('Invalid project file: ' + err.message, true); }
     e.target.value = '';
@@ -3860,11 +3874,11 @@ async function openWizard() {
 
 // ---------------------------------------------------------------- timeline
 function wireTimeline() {
-  $('btnAddFrame').onclick = () => { pushUndo(); addFrame(false); afterFrameEdit(); };
-  $('btnDupFrame').onclick = () => { pushUndo(); addFrame(true); afterFrameEdit(); };
-  $('btnMoveFrameL').onclick = () => { pushUndo(); moveFrame(-1); afterFrameEdit(); };
-  $('btnMoveFrameR').onclick = () => { pushUndo(); moveFrame(1); afterFrameEdit(); };
-  $('btnDelFrame').onclick = () => { pushUndo(); deleteFrame(); afterFrameEdit(); };
+  $('btnAddFrame').onclick = () => { addFrame(false); afterFrameEdit(); };
+  $('btnDupFrame').onclick = () => { addFrame(true); afterFrameEdit(); };
+  $('btnMoveFrameL').onclick = () => { if (moveFrame(-1)) afterFrameEdit(); };
+  $('btnMoveFrameR').onclick = () => { if (moveFrame(1)) afterFrameEdit(); };
+  $('btnDelFrame').onclick = () => { if (deleteFrame()) afterFrameEdit(); };
   if ($('btnClipPicker')) $('btnClipPicker').onclick = openClipPicker;
   if ($('clipClose')) $('clipClose').onclick = () => $('clipPickerModal')?.classList.remove('open');
   if ($('clipPickerModal')) {
@@ -3981,12 +3995,10 @@ function togglePlay() {
       let nxt = state.project.current + playDir;
       if (nxt >= n) { playDir = -1; nxt = Math.max(0, n - 2); }
       else if (nxt < 0) { playDir = 1; nxt = Math.min(n - 1, 1); }
-      state.project.current = nxt;
+      showFrame(nxt);
     } else {
-      state.project.current = (state.project.current + 1) % n;
+      showFrame((state.project.current + 1) % n);
     }
-    render();
-    renderFrames();
     const ms = frame()?.duration_ms || Math.round(1000 / Math.max(1, state.project.fps));
     playTimer = setTimeout(stepPlay, Math.max(20, ms));
   };
@@ -4414,8 +4426,8 @@ function wireKeys() {
     if (k === hotkeys.brushUp) { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; render(); }
     if (k === hotkeys.zoomIn || (hotkeys.zoomIn === '=' && k === '+')) setZoom(state.zoom < 1 ? state.zoom + 0.25 : state.zoom + 1);
     if (k === hotkeys.zoomOut) setZoom(state.zoom <= 1 ? state.zoom - 0.25 : state.zoom - 1);
-    if (k === hotkeys.nextFrame) { state.project.current = Math.min(state.project.frames.length - 1, state.project.current + 1); render(); renderFrames(); }
-    if (k === hotkeys.prevFrame) { state.project.current = Math.max(0, state.project.current - 1); render(); renderFrames(); }
+    if (k === hotkeys.nextFrame) showFrame(state.project.current + 1);
+    if (k === hotkeys.prevFrame) showFrame(state.project.current - 1);
     if (k === 'delete' || k === 'backspace') {
       if (deleteSelection()) {
         renderPanels();
@@ -4477,14 +4489,18 @@ function wireKeys() {
 
 function undo() {
   const pw = state.project?.w, ph = state.project?.h;
+  const source = state.activeAsset;
   if (undoState()) {
+    if (source !== state.activeAsset) refreshSourceUI();
     if (state.project.w !== pw || state.project.h !== ph) fitZoom();
     render(); renderPanels();
   }
 }
 function redo() {
   const pw = state.project?.w, ph = state.project?.h;
+  const source = state.activeAsset;
   if (redoState()) {
+    if (source !== state.activeAsset) refreshSourceUI();
     if (state.project.w !== pw || state.project.h !== ph) fitZoom();
     render(); renderPanels();
   }

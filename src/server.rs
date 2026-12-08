@@ -493,6 +493,7 @@ pub struct ExportIn {
     pub frame_durations: Option<Vec<u32>>,
     pub tags: Vec<crate::exporters::AnimTag>,
     pub rpgmaker_poses: Option<[usize; 3]>,
+    pub sync_dir: Option<String>,
 }
 
 impl Default for ExportIn {
@@ -513,6 +514,7 @@ impl Default for ExportIn {
             frame_durations: None,
             tags: vec![],
             rpgmaker_poses: None,
+            sync_dir: None,
         }
     }
 }
@@ -1195,6 +1197,7 @@ async fn api_animate_pack(
     if body.prompt.trim().is_empty()
         && body.custom_prompt.trim().is_empty()
         && body.image_b64.as_deref().unwrap_or("").trim().is_empty()
+        && body.turnaround_frames_b64.is_empty()
     {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1649,6 +1652,7 @@ async fn api_export(
             frame_durations: body.frame_durations,
             tags: body.tags,
             rpgmaker_poses: body.rpgmaker_poses,
+            sync_dir: body.sync_dir,
         })
         .await
         .map(Json)
@@ -2454,5 +2458,34 @@ mod tests {
         assert!((repro_hi["anti_boil"].as_f64().unwrap() - 0.4).abs() < 0.001);
         assert!(repro_hi["sheet_url"].as_str().unwrap().contains(&format!("/files/{aid}/sheet.png")));
         let _ = dir;
+    }
+
+    #[tokio::test]
+    async fn export_live_sync_writes_to_target_dir() {
+        let (st, _dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let sync_tmp = tempfile::tempdir().unwrap();
+
+        let img = RgbaImage::from_pixel(16, 16, Rgba([40, 180, 90, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+
+        let (sc, res) = post_json(
+            &app,
+            "/api/export",
+            json!({
+                "frames_b64": [b64, b64],
+                "format": "godot",
+                "name": "slime_hero",
+                "sync_dir": sync_tmp.path().display().to_string()
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert!(sync_tmp.path().join("slime_hero_sheet.png").exists());
+        assert!(sync_tmp.path().join("slime_hero_atlas.json").exists());
+        assert!(sync_tmp.path().join("slime_hero.tres").exists());
+        let tres = std::fs::read_to_string(sync_tmp.path().join("slime_hero.tres")).unwrap();
+        assert!(tres.contains("slime_hero_sheet.png"));
+        assert_eq!(res["synced_files"].as_array().unwrap().len(), 3);
     }
 }

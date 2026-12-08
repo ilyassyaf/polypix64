@@ -532,6 +532,8 @@ pub struct RepackVideoReq {
     pub outline: Option<bool>,
     pub outline_mode: Option<String>,
     pub outline_color: Option<String>,
+    pub matte_mask_b64: Option<String>,
+    pub clear_matte_mask: Option<bool>,
     pub label: Option<String>,
 }
 
@@ -558,6 +560,8 @@ pub struct ReprocessReq {
     pub key_color: Option<String>,
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
+    pub matte_mask_b64: Option<String>,
+    pub clear_matte_mask: Option<bool>,
     pub majority_passes: Option<u32>,
     pub despeckle_strength: Option<u32>,
     pub symmetry: Option<String>,
@@ -668,9 +672,10 @@ pub struct ExportReq {
     pub frame_durations: Option<Vec<u32>>,
     pub tags: Vec<exporters::AnimTag>,
     pub rpgmaker_poses: Option<[usize; 3]>,
+    pub sync_dir: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct DirectionalPackReq {
     pub prompt: String,
@@ -1050,6 +1055,7 @@ impl StudioService {
                 &req.symmetry,
                 &req.anchor,
                 req.original_resolution,
+                None,
                 None,
             );
 
@@ -2419,6 +2425,7 @@ impl StudioService {
                 req.anti_boil,
                 None,
                 None,
+                None,
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2602,6 +2609,11 @@ impl StudioService {
             .to_string();
         let explicit_key = parse_opt_key_color(Some(&key_color_str));
         let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
+        let matte_mask = resolve_matte_mask(
+            &dir,
+            req.matte_mask_b64.as_deref(),
+            req.clear_matte_mask.unwrap_or(false),
+        )?;
         let use_cs = req
             .color_space
             .as_deref()
@@ -2705,6 +2717,7 @@ impl StudioService {
             anti_boil,
             explicit_key,
             key_mode_str.as_deref(),
+            matte_mask.as_ref(),
         )?;
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2744,6 +2757,7 @@ impl StudioService {
             if let Some(ref km) = key_mode_str {
                 obj.insert("key_mode".into(), json!(km));
             }
+            obj.insert("has_matte_mask".into(), json!(matte_mask.is_some()));
             obj.insert("color_space".into(), json!(use_cs));
             obj.insert("dither_method".into(), json!(use_dm));
             obj.insert("outline_mode".into(), json!(omode));
@@ -2799,6 +2813,8 @@ impl StudioService {
                         erode_px: req.erode_px,
                         key_mode: req.key_mode.clone(),
                         key_color: req.key_color.clone(),
+                        matte_mask_b64: req.matte_mask_b64.clone(),
+                        clear_matte_mask: req.clear_matte_mask,
                         palette: req.palette,
                         color_space: req.color_space,
                         dither_method: req.dither_method,
@@ -2878,6 +2894,11 @@ impl StudioService {
                 let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
                 let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
+                let matte_mask = resolve_matte_mask(
+                    &dir,
+                    req.matte_mask_b64.as_deref(),
+                    req.clear_matte_mask.unwrap_or(false),
+                )?;
                 let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
                 let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
                 let maj = req.majority_passes.unwrap_or_else(|| m_u32("majority_passes", 1));
@@ -2912,6 +2933,7 @@ impl StudioService {
                     &anchor,
                     original_resolution,
                     explicit_key,
+                    matte_mask.as_ref(),
                 );
                 let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
                 derived.push(("sprite.png".into(), pipeline::encode(&art)?));
@@ -2938,6 +2960,7 @@ impl StudioService {
                     obj.insert("anchor".into(), json!(anchor));
                     obj.insert("key_mode".into(), json!(key_mode));
                     obj.insert("key_color".into(), json!(key_color_saved));
+                    obj.insert("has_matte_mask".into(), json!(matte_mask.is_some()));
                     obj.insert("key_tolerance".into(), json!(use_tol));
                     obj.insert("erode_px".into(), json!(use_erode));
                     obj.insert("majority_passes".into(), json!(maj));
@@ -3241,12 +3264,21 @@ impl StudioService {
                 let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
                 let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
-                let work = if let Some(ek) = explicit_key {
+                let matte_mask = resolve_matte_mask(
+                    &dir,
+                    req.matte_mask_b64.as_deref(),
+                    req.clear_matte_mask.unwrap_or(false),
+                )?;
+                let mut keyed_work = if let Some(ek) = explicit_key {
                     let k = pipeline::chroma_key(&raw, Some(ek), use_tol, use_erode, &key_mode);
-                    pipeline::trim(&pipeline::defringe_matte(&k, ek, 0.90), 0)
+                    pipeline::defringe_matte(&k, ek, 0.90)
                 } else {
-                    pipeline::trim(&pipeline::chroma_key(&raw, None, use_tol, use_erode, &key_mode), 0)
+                    pipeline::chroma_key(&raw, None, use_tol, use_erode, &key_mode)
                 };
+                if let Some(ref mm) = matte_mask {
+                    pipeline::apply_matte_overrides(&raw, &mut keyed_work, mm);
+                }
+                let work = pipeline::trim(&keyed_work, 0);
                 if let Some(src_pal) = blend_src_pal {
                     let new_px = pipeline::opaque_pixels(&work);
                     let mut merged = src_pal;
@@ -3351,8 +3383,16 @@ impl StudioService {
                 let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
                 let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
+                let matte_mask = resolve_matte_mask(
+                    &dir,
+                    req.matte_mask_b64.as_deref(),
+                    req.clear_matte_mask.unwrap_or(false),
+                )?;
                 let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
-                let keyed = pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode);
+                let mut keyed = pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode);
+                if let Some(ref mm) = matte_mask {
+                    pipeline::apply_matte_overrides(&raw, &mut keyed, mm);
+                }
                 let no_floor = pipeline::strip_floor_line(&keyed);
                 let work = pipeline::defringe_matte(&no_floor, bg_key, 0.85);
                 let mut pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames as usize);
@@ -3438,6 +3478,7 @@ impl StudioService {
                     obj.insert("erode_px".into(), json!(use_erode));
                     obj.insert("key_mode".into(), json!(key_mode));
                     obj.insert("key_color".into(), json!(key_color_saved));
+                    obj.insert("has_matte_mask".into(), json!(matte_mask.is_some()));
                     obj.insert("color_space".into(), json!(use_cs));
                     obj.insert("dither_method".into(), json!(use_dm));
                     obj.insert("outline".into(), json!(omode != "none"));
@@ -3489,12 +3530,17 @@ impl StudioService {
                 let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
                 let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
+                let matte_mask = resolve_matte_mask(
+                    &dir,
+                    req.matte_mask_b64.as_deref(),
+                    req.clear_matte_mask.unwrap_or(false),
+                )?;
                 let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
-                let work = pipeline::defringe_matte(
-                    &pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode),
-                    bg_key,
-                    0.85,
-                );
+                let mut keyed = pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode);
+                if let Some(ref mm) = matte_mask {
+                    pipeline::apply_matte_overrides(&raw, &mut keyed, mm);
+                }
+                let work = pipeline::defringe_matte(&keyed, bg_key, 0.85);
                 let mut pieces = pipeline::frames_from_sheet(&work, dirs as usize);
                 let cleaned: Vec<RgbaImage> = pieces
                     .iter()
@@ -3580,9 +3626,18 @@ impl StudioService {
                 let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
                 let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
                 let key_color_str = req.key_color.clone().or_else(|| bg.clone()).unwrap_or_else(|| "auto".into());
+                let matte_mask = resolve_matte_mask(
+                    &dir,
+                    req.matte_mask_b64.as_deref(),
+                    req.clear_matte_mask.unwrap_or(false),
+                )?;
                 if remove_bg {
                     let key = parse_opt_key_color(Some(&key_color_str));
+                    let raw_copy = img.clone();
                     img = pipeline::chroma_key(&img, key, use_tol, use_erode, &key_mode);
+                    if let Some(ref mm) = matte_mask {
+                        pipeline::apply_matte_overrides(&raw_copy, &mut img, mm);
+                    }
                     img = pipeline::trim(&img, 0);
                 }
                 let width = req.size.unwrap_or_else(|| m_u32("size", m_u32("width", 64))).clamp(8, 1024);
@@ -4243,6 +4298,55 @@ impl StudioService {
             has_zip = true;
         }
 
+        let mut synced_files: Vec<String> = Vec::new();
+        if let Some(ref raw_dir) = req.sync_dir {
+            let trimmed_dir = raw_dir.trim();
+            if !trimmed_dir.is_empty() {
+                let sync_path = std::path::PathBuf::from(trimmed_dir);
+                std::fs::create_dir_all(&sync_path)?;
+                let safe: String = name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                    .collect();
+                let safe_name = if safe.is_empty() { "sprite" } else { safe.as_str() };
+                let sheet_name = format!("{safe_name}_sheet.png");
+                let mut to_write: Vec<(String, Vec<u8>)> = vec![
+                    (sheet_name.clone(), pipeline::encode(&sheet)?),
+                    (format!("{safe_name}_atlas.json"), serde_json::to_vec_pretty(&atlas)?),
+                ];
+                if matches!(fmt, "gif" | "all") {
+                    to_write.push((format!("{safe_name}.gif"), gif.clone()));
+                }
+                if has_godot {
+                    let tres = godot_tres.replace("sheet.png", &sheet_name);
+                    to_write.push((format!("{safe_name}.tres"), tres.into_bytes()));
+                }
+                if has_ase {
+                    to_write.push((format!("{safe_name}.ase"), ase.clone()));
+                }
+                if has_webp {
+                    if let Some((_, b)) = files.iter().find(|(k, _)| k == "anim.webp") {
+                        to_write.push((format!("{safe_name}.webp"), b.clone()));
+                    }
+                }
+                if has_apng {
+                    if let Some((_, b)) = files.iter().find(|(k, _)| k == "anim.apng") {
+                        to_write.push((format!("{safe_name}.apng"), b.clone()));
+                    }
+                }
+                if has_rpgmaker {
+                    if let Some((_, b)) = files.iter().find(|(k, _)| k == "rpgmaker.png") {
+                        to_write.push((format!("{safe_name}.png"), b.clone()));
+                    }
+                }
+                for (fname, data) in to_write {
+                    let dst = sync_path.join(&fname);
+                    std::fs::write(&dst, data)?;
+                    synced_files.push(dst.display().to_string());
+                }
+            }
+        }
+
         let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         let mut rec = self.store(
             &cfg,
@@ -4275,6 +4379,9 @@ impl StudioService {
                 m.insert("rpgmaker_url".into(), json!(format!("/files/{aid}/rpgmaker.png")));
             }
             m.insert("atlas_url".into(), json!(format!("/files/{aid}/atlas.json")));
+            if !synced_files.is_empty() {
+                m.insert("synced_files".into(), json!(synced_files));
+            }
         }
         Ok(rec)
     }
@@ -4354,23 +4461,6 @@ impl StudioService {
             for b in &req.turnaround_frames {
                 dir_plates.push(pipeline::decode(b)?);
             }
-        } else if let Some(ref init_b) = req.init_bytes {
-            let init_im = pipeline::decode(init_b)?;
-            for label in &labels {
-                let mut pose = init_im.clone();
-                if label.contains("west") {
-                    pose = imageops::flip_horizontal(&pose);
-                } else if *label == "north" {
-                    for px in pose.pixels_mut() {
-                        if px[3] > 0 {
-                            px[0] = (px[0] as f32 * 0.85) as u8;
-                            px[1] = (px[1] as f32 * 0.85) as u8;
-                            px[2] = (px[2] as f32 * 0.90) as u8;
-                        }
-                    }
-                }
-                dir_plates.push(pose);
-            }
         } else {
             let t_res = self
                 .turnaround(TurnaroundReq {
@@ -4388,7 +4478,7 @@ impl StudioService {
                     outline: false,
                     outline_mode: Some("none".into()),
                     outline_color: None,
-                    image_bytes: None,
+                    image_bytes: req.init_bytes.clone(),
                     strength: 0.65,
                     keep_palette: true,
                     raw_prompt: req.raw_prompt,
@@ -4401,14 +4491,40 @@ impl StudioService {
                     erode_px: req.erode_px,
                     non_humanoid: req.non_humanoid,
                 })
-                .await?;
-            let f_urls = t_res["frame_urls"].as_array().cloned().unwrap_or_default();
-            let assets_dir = cfg.assets_dir_path();
-            for u in f_urls.iter().take(dirs as usize) {
-                let rel = u.as_str().unwrap_or("").trim_start_matches("/files/");
-                let rel_clean = rel.split('?').next().unwrap_or(rel);
-                let bytes = std::fs::read(assets_dir.join(rel_clean))?;
-                dir_plates.push(pipeline::decode(&bytes)?);
+                .await;
+            if let Ok(ref res) = t_res {
+                let f_urls = res["frame_urls"].as_array().cloned().unwrap_or_default();
+                let assets_dir = cfg.assets_dir_path();
+                for u in f_urls.iter().take(dirs as usize) {
+                    let rel = u.as_str().unwrap_or("").trim_start_matches("/files/");
+                    let rel_clean = rel.split('?').next().unwrap_or(rel);
+                    if let Ok(bytes) = std::fs::read(assets_dir.join(rel_clean)) {
+                        if let Ok(im) = pipeline::decode(&bytes) {
+                            dir_plates.push(im);
+                        }
+                    }
+                }
+            }
+            if dir_plates.len() != dirs as usize {
+                if let Some(ref init_b) = req.init_bytes {
+                    dir_plates.clear();
+                    let init_im = pipeline::decode(init_b)?;
+                    for label in &labels {
+                        let mut pose = init_im.clone();
+                        if label.contains("west") {
+                            pose = imageops::flip_horizontal(&pose);
+                        } else if *label == "north" {
+                            for px in pose.pixels_mut() {
+                                if px[3] > 0 {
+                                    px[0] = (px[0] as f32 * 0.85) as u8;
+                                    px[1] = (px[1] as f32 * 0.85) as u8;
+                                    px[2] = (px[2] as f32 * 0.90) as u8;
+                                }
+                            }
+                        }
+                        dir_plates.push(pose);
+                    }
+                }
             }
         }
         if dir_plates.len() != dirs as usize {
@@ -4545,6 +4661,7 @@ impl StudioService {
                     req.anti_boil,
                     None,
                     None,
+                    None,
                 )?;
                 out_frames
             } else {
@@ -4669,6 +4786,12 @@ impl StudioService {
             ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
             ("anim.gif".to_string(), gif),
         ];
+        let mut plate_urls = Vec::with_capacity(dir_plates.len());
+        for (label, plate) in labels.iter().zip(dir_plates.iter()) {
+            let pnm = format!("plate_{label}.png");
+            plate_urls.push(format!("/files/{aid}/{pnm}"));
+            files.push((pnm, pipeline::encode(plate)?));
+        }
         for (i, f) in all_frames.iter().enumerate() {
             let fnm = format!("frame_{i:02}.png");
             owned_names.push(fnm.clone());
@@ -4687,6 +4810,7 @@ impl StudioService {
                 "directional_pack": true,
                 "directions": dirs,
                 "direction_labels": labels,
+                "plate_urls": plate_urls,
                 "frames_per_dir": frames_per_dir,
                 "frames": all_frames.len(),
                 "fps": fps,
@@ -4922,6 +5046,29 @@ fn parse_opt_key_color(opt: Option<&str>) -> Option<pipeline::Rgb> {
     }
 }
 
+fn resolve_matte_mask(dir: &Path, mask_b64: Option<&str>, clear: bool) -> Result<Option<RgbaImage>> {
+    let path = dir.join("matte_mask.png");
+    if clear {
+        let _ = std::fs::remove_file(&path);
+        return Ok(None);
+    }
+    if let Some(raw_b64) = mask_b64 {
+        let trimmed = raw_b64.trim();
+        if !trimmed.is_empty() {
+            let b64 = trimmed.split_once(',').map(|(_, rest)| rest).unwrap_or(trimmed);
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)?;
+            let img = pipeline::decode(&bytes)?;
+            std::fs::write(&path, &bytes)?;
+            return Ok(Some(img));
+        }
+    }
+    if path.exists() {
+        let bytes = std::fs::read(&path)?;
+        return Ok(Some(pipeline::decode(&bytes)?));
+    }
+    Ok(None)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn postprocess_sprite_raw(
     raw: &RgbaImage,
@@ -4948,6 +5095,7 @@ fn postprocess_sprite_raw(
     anchor: &str,
     original_resolution: bool,
     explicit_key: Option<pipeline::Rgb>,
+    matte_mask: Option<&RgbaImage>,
 ) -> (RgbaImage, Vec<String>, Value) {
     let outline_flag = omode != "none";
     let is_keyed_bg = matches!(
@@ -4957,18 +5105,23 @@ fn postprocess_sprite_raw(
         && style != "tile";
     let is_chroma_bd = backdrop.starts_with("chroma_");
     let key_sprite = |src_img: &RgbaImage| -> RgbaImage {
-        if let Some(rgb) = explicit_key {
+        let mut keyed = if let Some(rgb) = explicit_key {
             let g = pipeline::chroma_key(src_img, Some(rgb), use_tol, use_erode, key_mode);
-            return pipeline::defringe_matte(&g, rgb, 0.90);
-        }
-        let bg = pipeline::dominant_border_color(src_img);
-        let bg_sat = bg[0].max(bg[1]).max(bg[2]).saturating_sub(bg[0].min(bg[1]).min(bg[2]));
-        if bg_sat >= 100 || (is_chroma_bd && bg_sat >= 40) {
-            let g = pipeline::chroma_key(src_img, Some(bg), use_tol.max(64), use_erode, "global");
-            pipeline::defringe_matte(&g, bg, 0.95)
+            pipeline::defringe_matte(&g, rgb, 0.90)
         } else {
-            pipeline::chroma_key(src_img, None, use_tol, use_erode, key_mode)
+            let bg = pipeline::dominant_border_color(src_img);
+            let bg_sat = bg[0].max(bg[1]).max(bg[2]).saturating_sub(bg[0].min(bg[1]).min(bg[2]));
+            if bg_sat >= 100 || (is_chroma_bd && bg_sat >= 40) {
+                let g = pipeline::chroma_key(src_img, Some(bg), use_tol.max(64), use_erode, "global");
+                pipeline::defringe_matte(&g, bg, 0.95)
+            } else {
+                pipeline::chroma_key(src_img, None, use_tol, use_erode, key_mode)
+            }
+        };
+        if let Some(mm) = matte_mask {
+            pipeline::apply_matte_overrides(src_img, &mut keyed, mm);
         }
+        keyed
     };
 
     if original_resolution {
@@ -5590,6 +5743,7 @@ fn pack_video_selection(
     anti_boil: f32,
     explicit_key: Option<pipeline::Rgb>,
     key_mode_override: Option<&str>,
+    matte_mask: Option<&RgbaImage>,
 ) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
     let picked: Vec<RgbaImage> = selected_indices
         .iter()
@@ -5607,13 +5761,16 @@ fn pack_video_selection(
         .map(|f| {
             let fk = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(f));
             let fk_sat = fk[0].max(fk[1]).max(fk[2]).saturating_sub(fk[0].min(fk[1]).min(fk[2]));
-            let keyed = if explicit_key.is_some() || key_mode_override.is_some() {
+            let mut keyed = if explicit_key.is_some() || key_mode_override.is_some() {
                 pipeline::chroma_key(f, Some(fk), use_tol, use_erode, key_mode_override.unwrap_or("smart"))
             } else if fk_sat >= 120 {
                 pipeline::chroma_key(f, Some(fk), use_tol.max(68), use_erode, "global")
             } else {
                 pipeline::chroma_key(f, Some(fk), use_tol, use_erode, "smart")
             };
+            if let Some(mm) = matte_mask {
+                pipeline::apply_matte_overrides(f, &mut keyed, mm);
+            }
             let no_floor = if is_destroy {
                 keyed
             } else {

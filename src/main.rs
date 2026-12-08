@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.4.2",
+    version = "1.5.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -55,8 +55,10 @@ enum Commands {
     Pixelate(PixelateArgs),
     /// Re-quantize a sprite onto a target palette
     Repalette(RepaletteArgs),
-    /// Export frame PNGs into gif/webp/apng/ase/zip/sheet
+    /// Export frame PNGs into gif/webp/apng/ase/rpgmaker_mv/rpgmaker_vxace/zip/sheet
     Export(ExportArgs),
+    /// Re-process a saved raw asset with updated pixel/key settings (zero GPU)
+    Reprocess(ReprocessArgs),
     /// List available palettes
     Palettes,
     /// List available sprite styles
@@ -69,7 +71,7 @@ enum Commands {
     Gallery(GalleryArgs),
     /// Check ComfyUI connection health
     Health,
-    /// Start the stdio MCP JSON-RPC server (17 tools + polypix64://guide)
+    /// Start the stdio MCP JSON-RPC server (23 tools + polypix64://guide)
     Mcp(McpArgs),
 }
 
@@ -139,6 +141,18 @@ struct AnimateArgs {
     no_impact: bool,
     #[arg(long)]
     no_stabilize: bool,
+    #[arg(long)]
+    video: bool,
+    #[arg(long)]
+    loop_lock: bool,
+    #[arg(long, default_value_t = 0.0)]
+    anti_boil: f32,
+    #[arg(long)]
+    non_humanoid: bool,
+    #[arg(long, default_value_t = 1)]
+    count: u32,
+    #[arg(long)]
+    pack_dirs: Option<u32>,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -250,6 +264,33 @@ struct RepaletteArgs {
 }
 
 #[derive(Args, Debug)]
+struct ReprocessArgs {
+    asset_id: String,
+    #[arg(long)]
+    size: Option<u32>,
+    #[arg(long)]
+    colors: Option<usize>,
+    #[arg(long)]
+    palette: Option<String>,
+    #[arg(long)]
+    key_mode: Option<String>,
+    #[arg(long)]
+    key_color: Option<String>,
+    #[arg(long)]
+    key_tol: Option<u32>,
+    #[arg(long)]
+    erode: Option<u32>,
+    #[arg(long)]
+    anti_boil: Option<f32>,
+    #[arg(long)]
+    matte_mask: Option<PathBuf>,
+    #[arg(long)]
+    clear_matte: bool,
+    #[arg(long)]
+    label: Option<String>,
+}
+
+#[derive(Args, Debug)]
 struct ExportArgs {
     frames: Vec<PathBuf>,
     #[arg(long, default_value = "gif")]
@@ -266,6 +307,8 @@ struct ExportArgs {
     spacing: u32,
     #[arg(long, default_value = "sprite")]
     name: String,
+    #[arg(long)]
+    sync_dir: Option<PathBuf>,
     #[arg(short = 'o', long = "out")]
     out: Option<PathBuf>,
 }
@@ -409,23 +452,73 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Animate(args) => {
             let (studio, assets_dir) = make_studio(cfg, args.mock);
-            let rec = studio
-                .animate(AnimateReq {
-                    prompt: args.prompt,
-                    motion: args.motion,
-                    frames: args.frames,
-                    fps: args.fps,
-                    size: args.size,
-                    colors: args.colors,
-                    palette: Some(args.palette),
-                    seed: args.seed,
-                    original_resolution: args.original_resolution,
-                    anchor: args.anchor,
-                    impact: !args.no_impact,
-                    stabilize: !args.no_stabilize,
-                    ..Default::default()
-                })
-                .await?;
+            let rec = if let Some(dirs) = args.pack_dirs {
+                studio
+                    .animate_directional_pack(crate::studio::DirectionalPackReq {
+                        prompt: args.prompt,
+                        motion: args.motion,
+                        directions: dirs,
+                        frames_per_dir: args.frames,
+                        fps: args.fps,
+                        size: args.size,
+                        colors: args.colors,
+                        palette: Some(args.palette),
+                        seed: args.seed,
+                        original_resolution: args.original_resolution,
+                        anchor: args.anchor,
+                        impact: !args.no_impact,
+                        stabilize: !args.no_stabilize,
+                        use_video: args.video,
+                        loop_lock: args.loop_lock,
+                        anti_boil: args.anti_boil,
+                        non_humanoid: args.non_humanoid,
+                        ..Default::default()
+                    })
+                    .await?
+            } else if args.video {
+                studio
+                    .animate_video(crate::studio::VideoReq {
+                        prompt: args.prompt,
+                        motion: args.motion,
+                        frames: args.frames,
+                        fps: args.fps,
+                        size: args.size,
+                        colors: args.colors,
+                        palette: Some(args.palette),
+                        seed: args.seed,
+                        original_resolution: args.original_resolution,
+                        anchor: args.anchor,
+                        impact: !args.no_impact,
+                        stabilize: !args.no_stabilize,
+                        loop_lock: args.loop_lock,
+                        anti_boil: args.anti_boil,
+                        non_humanoid: args.non_humanoid,
+                        count: args.count,
+                        ..Default::default()
+                    })
+                    .await?
+            } else {
+                studio
+                    .animate(AnimateReq {
+                        prompt: args.prompt,
+                        motion: args.motion,
+                        frames: args.frames,
+                        fps: args.fps,
+                        size: args.size,
+                        colors: args.colors,
+                        palette: Some(args.palette),
+                        seed: args.seed,
+                        original_resolution: args.original_resolution,
+                        anchor: args.anchor,
+                        impact: !args.no_impact,
+                        stabilize: !args.no_stabilize,
+                        anti_boil: args.anti_boil,
+                        non_humanoid: args.non_humanoid,
+                        count: args.count,
+                        ..Default::default()
+                    })
+                    .await?
+            };
             let is_png = args
                 .out
                 .as_ref()
@@ -618,6 +711,34 @@ async fn main() -> anyhow::Result<()> {
             println!("Saved {}", args.out.display());
             Ok(())
         }
+        Commands::Reprocess(args) => {
+            let (studio, _) = make_studio(cfg, false);
+            let matte_mask_b64 = match args.matte_mask {
+                Some(p) => Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, std::fs::read(p)?)),
+                None => None,
+            };
+            let rec = studio
+                .reprocess_asset(
+                    &args.asset_id,
+                    crate::studio::ReprocessReq {
+                        size: args.size,
+                        colors: args.colors,
+                        palette: args.palette,
+                        key_mode: args.key_mode,
+                        key_color: args.key_color,
+                        key_tolerance: args.key_tol,
+                        erode_px: args.erode,
+                        anti_boil: args.anti_boil,
+                        matte_mask_b64,
+                        clear_matte_mask: if args.clear_matte { Some(true) } else { None },
+                        label: args.label,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&rec)?);
+            Ok(())
+        }
         Commands::Export(args) => {
             let (studio, assets_dir) = make_studio(cfg, false);
             let mut frames = Vec::with_capacity(args.frames.len());
@@ -643,6 +764,7 @@ async fn main() -> anyhow::Result<()> {
                     frame_durations: None,
                     tags: vec![],
                     rpgmaker_poses: None,
+                    sync_dir: args.sync_dir.map(|p| p.display().to_string()),
                 })
                 .await?;
             let target_file = match fmt.as_str() {

@@ -42,6 +42,15 @@ let keyPickCb = null;
 let keyPickCancel = null;
 let pickPxCanvas = null;
 let pickPxCtx = null;
+let matteMode = null; // null | 'keep' | 'erase'
+let mattePainting = false;
+let matteEraseStroke = false;
+let matteDirty = false;
+let matteCanvas = null;
+let matteCtx = null;
+let matteLastPt = null;
+let matteChangeCb = null;
+let showAnimDiff = false;
 let selection = null;
 let clipboard = null;
 let selDrag = null;
@@ -328,6 +337,110 @@ export function cancelKeyColorPick() {
   keyPickCancel = null;
   els?.main?.classList.remove('picking-key');
   if (cb) cb();
+}
+
+function ensureMatteCanvas() {
+  const w = Math.min(256, Math.max(64, compareImg?.naturalWidth || state.project?.w || 64));
+  const h = Math.min(256, Math.max(64, compareImg?.naturalHeight || state.project?.h || 64));
+  if (!matteCanvas) {
+    matteCanvas = document.createElement('canvas');
+    matteCanvas.width = w;
+    matteCanvas.height = h;
+    matteCtx = matteCanvas.getContext('2d');
+  } else if (matteCanvas.width !== w || matteCanvas.height !== h) {
+    const tmp = document.createElement('canvas');
+    tmp.width = w;
+    tmp.height = h;
+    tmp.getContext('2d').drawImage(matteCanvas, 0, 0, w, h);
+    matteCanvas.width = w;
+    matteCanvas.height = h;
+    matteCtx = matteCanvas.getContext('2d');
+    if (matteDirty) matteCtx.drawImage(tmp, 0, 0);
+  }
+  return matteCanvas;
+}
+
+export function setMatteBrushMode(mode, onChange = null) {
+  matteMode = mode === 'keep' || mode === 'erase' ? mode : null;
+  matteChangeCb = typeof onChange === 'function' ? onChange : matteChangeCb;
+  els?.main?.classList.toggle('matte-keep', matteMode === 'keep');
+  els?.main?.classList.toggle('matte-erase', matteMode === 'erase');
+  if (matteMode) ensureMatteCanvas();
+  scheduleOverlay();
+}
+
+export function getMatteBrushMode() { return matteMode; }
+export function hasMatteBrush() { return !!(matteCanvas && matteDirty); }
+
+export function clearMatteBrush() {
+  matteDirty = false;
+  if (matteCtx && matteCanvas) matteCtx.clearRect(0, 0, matteCanvas.width, matteCanvas.height);
+  scheduleOverlay();
+  if (matteChangeCb) matteChangeCb();
+}
+
+export function matteBrushDataURL() {
+  if (!matteCanvas || !matteDirty) return null;
+  return matteCanvas.toDataURL('image/png');
+}
+
+export function setAnimDiffMode(on) {
+  showAnimDiff = !!on;
+  scheduleOverlay();
+}
+
+export function getAnimDiffPct() {
+  const p = state.project;
+  if (!p || !p.frames || p.frames.length < 2) return null;
+  const prevIdx = (p.current - 1 + p.frames.length) % p.frames.length;
+  const cur = (compBuf && compW === p.w && compH === p.h) ? compBuf : composite(frame(p), p.w, p.h);
+  const prev = composite(p.frames[prevIdx], p.w, p.h);
+  let changed = 0, unionOpaque = 0;
+  for (let i = 0; i < cur.length; i += 4) {
+    const ca = cur[i + 3] > 0, pa = prev[i + 3] > 0;
+    if (!ca && !pa) continue;
+    unionOpaque++;
+    if (ca !== pa || cur[i] !== prev[i] || cur[i + 1] !== prev[i + 1] || cur[i + 2] !== prev[i + 2]) {
+      changed++;
+    }
+  }
+  return unionOpaque > 0 ? Math.round((changed * 1000) / unionOpaque) / 10 : 0;
+}
+
+function mattePointFromEvent(e) {
+  const r = els?.main?.getBoundingClientRect();
+  if (!r || !state.project) return null;
+  const mc = ensureMatteCanvas();
+  const { ox, oy, cssW, cssH } = getStageMetrics();
+  const u = Math.max(0, Math.min(1, (e.clientX - r.left - ox) / Math.max(1, cssW)));
+  const v = Math.max(0, Math.min(1, (e.clientY - r.top - oy) / Math.max(1, cssH)));
+  return { x: u * mc.width, y: v * mc.height };
+}
+
+function paintMatteStroke(a, b, erase) {
+  const mc = ensureMatteCanvas();
+  const ctx = matteCtx;
+  const p = state.project;
+  const scale = mc.width / Math.max(1, p?.w || 64);
+  const lw = Math.max(2, (state.brush || 1) * scale);
+  ctx.save();
+  ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+  ctx.strokeStyle = matteMode === 'erase' ? '#ff2040' : '#00ff40';
+  ctx.fillStyle = ctx.strokeStyle;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+  if (a.x === b.x && a.y === b.y) {
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, lw / 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  if (!erase) matteDirty = true;
 }
 
 function sampleRawOrCanvasAtEvent(e) {
@@ -750,6 +863,29 @@ function renderOverlay(metrics = null) {
     ctxOverlay.imageSmoothingEnabled = false;
     ctxOverlay.drawImage(compareImg, ox, oy, cssW, cssH);
   }
+  if (matteCanvas && matteDirty) {
+    ctxOverlay.save();
+    ctxOverlay.globalAlpha = 0.55;
+    ctxOverlay.imageSmoothingEnabled = false;
+    ctxOverlay.drawImage(matteCanvas, ox, oy, cssW, cssH);
+    ctxOverlay.restore();
+  }
+  if (showAnimDiff && state.project?.frames?.length > 1) {
+    const p = state.project;
+    const prevIdx = (p.current - 1 + p.frames.length) % p.frames.length;
+    const cur = (compBuf && compW === p.w && compH === p.h) ? compBuf : composite(frame(p), p.w, p.h);
+    const prev = composite(p.frames[prevIdx], p.w, p.h);
+    const { visX0, visY0, visX1, visY1 } = m;
+    ctxOverlay.fillStyle = 'rgba(255, 0, 220, 0.52)';
+    for (let y = visY0; y < visY1; y++) {
+      for (let x = visX0; x < visX1; x++) {
+        const i = (y * p.w + x) * 4;
+        if (cur[i] !== prev[i] || cur[i + 1] !== prev[i + 1] || cur[i + 2] !== prev[i + 2] || cur[i + 3] !== prev[i + 3]) {
+          ctxOverlay.fillRect(ox + x * z, oy + y * z, z, z);
+        }
+      }
+    }
+  }
   if (state.symmetry !== 'none') {
     ctxOverlay.save();
     ctxOverlay.strokeStyle = 'rgba(34,211,238,0.55)';
@@ -987,6 +1123,19 @@ function onDown(e) {
     if (hex) cb(hex);
     return;
   }
+  if (matteMode && e.button !== 1 && !spaceDown && state.tool !== 'pan') {
+    mattePainting = true;
+    matteEraseStroke = (e.button === 2);
+    const pt = mattePointFromEvent(e);
+    if (pt) {
+      matteLastPt = pt;
+      paintMatteStroke(pt, pt, matteEraseStroke);
+      scheduleOverlay();
+      if (matteChangeCb) matteChangeCb();
+    }
+    try { els.main.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
+    return;
+  }
   const c = cellFromEvent(e);
 
   if (e.button === 1 || state.tool === 'pan' || spaceDown) {
@@ -1089,6 +1238,15 @@ function onMove(e) {
     scheduleViewport();
     return;
   }
+  if (mattePainting) {
+    const pt = mattePointFromEvent(e);
+    if (pt) {
+      paintMatteStroke(matteLastPt || pt, pt, matteEraseStroke);
+      matteLastPt = pt;
+      scheduleOverlay();
+    }
+    return;
+  }
   const c = cellFromEvent(e);
   hoverCell = inBounds(c) ? c : null;
   const hoveredHex = hoverCell ? sampleCanvasColor(hoverCell) : null;
@@ -1142,6 +1300,12 @@ function onMove(e) {
 }
 
 function onUp(e) {
+  if (mattePainting) {
+    mattePainting = false;
+    matteLastPt = null;
+    if (matteChangeCb) matteChangeCb();
+    return;
+  }
   if (pan) {
     pan = null;
     els?.viewport?.classList.remove('panning');

@@ -11,6 +11,8 @@ import {
   setMaskMode, maskActive, clearMask, hasMask, maskDataURL, maskPixelCount,
   setCompareImage, clearCompare,
   startKeyColorPick, cancelKeyColorPick,
+  setMatteBrushMode, getMatteBrushMode, clearMatteBrush, hasMatteBrush, matteBrushDataURL,
+  setAnimDiffMode, getAnimDiffPct,
   hasSelection, clearSelection, selectAll, deleteSelection,
   copySelection, cutSelection, pasteSelection, nudgeSelection, selectionToEditMask,
 } from './editor.js';
@@ -458,6 +460,18 @@ function renderSwatches() {
     };
     box.appendChild(d);
   });
+  updateAnimDiffPct();
+}
+
+function updateAnimDiffPct() {
+  const el = $('postDiffPct');
+  if (!el) return;
+  if (!$('btnAnimDiff')?.classList.contains('active')) {
+    el.textContent = '';
+    return;
+  }
+  const pct = getAnimDiffPct();
+  el.textContent = pct == null ? 'Need ≥2 frames' : `Δ ${pct}% changed vs prev`;
 }
 
 function renderLayers() {
@@ -698,6 +712,46 @@ function wireTabs() {
   if ($('animVideo')) $('animVideo').onchange = () => syncAnimModes('video');
   if ($('animTurnaround')) $('animTurnaround').onchange = () => syncAnimModes('turn');
   if ($('animPack')) $('animPack').onchange = () => syncAnimModes('pack');
+  if ($('btnPackPreviewTurn')) {
+    $('btnPackPreviewTurn').onclick = async () => {
+      const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim();
+      const fromCanvas = $('animPackFromCanvas')?.checked;
+      if (!prompt && !fromCanvas) { toast('Describe the character or check start from canvas first', true); return; }
+      const post = readPostParams();
+      const dirs = parseInt($('animPackDirs')?.value, 10) || 4;
+      await withBusy($('btnPackPreviewTurn'), 'Turnaround', async () => {
+        const rec = await api.turnaround({
+          prompt: prompt || 'character sprite',
+          directions: dirs,
+          strength: parseFloat($('animTurnStr')?.value) || 0.65,
+          image_b64: fromCanvas ? frameDataURL() : null,
+          size: post.size,
+          original_resolution: post.original_resolution,
+          colors: post.colors,
+          style: $('animStyle').value,
+          era: $('animEra').value,
+          shading: $('animShading')?.value || 'auto',
+          color_space: post.color_space,
+          dither_method: post.dither_method,
+          outline: false,
+          outline_mode: 'none',
+          outline_color: post.outline_color,
+          keep_palette: post.keep_palette || !!fromCanvas,
+          anchor: post.anchor === 'auto' ? 'bottom_center' : post.anchor,
+          stabilize: post.stabilize,
+          key_tolerance: post.key_tolerance,
+          erode_px: post.erode_px,
+          non_humanoid: $('animNonHumanoid')?.checked || false,
+          negative_prompt: $('animNegative')?.value.trim() || null,
+          seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
+        });
+        await useAnimation(rec);
+        if ($('animPackUseTurn')) $('animPackUseTurn').checked = true;
+        toast(`Turnaround plates ready (${dirs} dirs) — inspect/edit frames, then click Animate Cart!`);
+        loadHistory();
+      });
+    };
+  }
   $('pixelColors').oninput = () => { $('pixelColorsVal').textContent = $('pixelColors').value; };
   if ($('pixelWidth')) $('pixelWidth').onchange = () => {
     if ($('pixelCustomRow')) $('pixelCustomRow').hidden = $('pixelWidth').value !== 'custom';
@@ -930,6 +984,48 @@ function wireLeft() {
       ...buildUnifiedReprocessPayload(),
       label: 'bg-key ' + (postKeyColorIsAuto ? 'auto' : ($('postKeyColor')?.value || 'auto')),
     }));
+  }
+  const toggleMatteMode = (mode) => {
+    const cur = getMatteBrushMode();
+    if (cur === mode) {
+      exitMatteBrush();
+      return;
+    }
+    const a = state.activeAsset;
+    const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
+    if (!rawUrl) { toast('Load a raw-backed asset first', true); return; }
+    if (!cur) matteWasPeeking = peekingRaw;
+    if (!matteWasPeeking) setCompareImage(rawUrl);
+    setMatteBrushMode(mode, () => syncReprocessButtons());
+    $('btnMatteKeep')?.classList.toggle('active', mode === 'keep');
+    $('btnMatteErase')?.classList.toggle('active', mode === 'erase');
+    if ($('matteBrushHint')) $('matteBrushHint').textContent = mode === 'keep' ? 'Keep (Green)' : 'Erase (Red)';
+    toast(mode === 'keep' ? 'Paint green on raw image to force-keep pixels (Esc to exit)' : 'Paint red on raw image to force-erase pixels (Esc to exit)');
+  };
+  if ($('btnMatteKeep')) $('btnMatteKeep').onclick = () => toggleMatteMode('keep');
+  if ($('btnMatteErase')) $('btnMatteErase').onclick = () => toggleMatteMode('erase');
+  if ($('btnAnimDiff')) {
+    $('btnAnimDiff').onclick = () => {
+      const on = !$('btnAnimDiff').classList.toggle('active');
+      const isOn = $('btnAnimDiff').classList.contains('active');
+      setAnimDiffMode(isOn);
+      updateAnimDiffPct();
+      if (isOn && (state.project?.frames?.length || 0) < 2) toast('Load a multi-frame animation to see frame diff');
+    };
+  }
+  if ($('btnMatteClear')) {
+    $('btnMatteClear').onclick = () => {
+      clearMatteBrush();
+      if (state.activeAsset?.has_matte_mask) {
+        pendingClearMatte = true;
+        runReprocess($('btnRetryBg') || $('btnReprocessPost'), () => ({
+          ...buildUnifiedReprocessPayload(),
+          label: 'clear-matte',
+        }));
+      } else {
+        syncReprocessButtons();
+      }
+    };
   }
   document.querySelectorAll('[data-open-pixel-lab]').forEach((b) => {
     b.onclick = () => switchRightTab('post');
@@ -1606,12 +1702,18 @@ async function animate() {
     if (usePack) {
       renderAnimVariants([]);
       const packUseVid = ($('animPackUseVideo')?.value || '1') === '1';
+      const dirs = parseInt($('animPackDirs')?.value, 10) || 4;
+      let turnaround_frames_b64 = [];
+      if ($('animPackUseTurn')?.checked && state.project?.frames?.length === dirs) {
+        turnaround_frames_b64 = state.project.frames.map((_, i) => frameDataURL(i, 1));
+      }
       const rec = await api.animatePack({
         ...body,
-        directions: parseInt($('animPackDirs')?.value, 10) || 4,
+        directions: dirs,
         frames_per_dir: parseInt($('animFrames').value, 10) || 6,
         use_video: packUseVid,
         image_b64: $('animPackFromCanvas')?.checked ? frameDataURL() : null,
+        turnaround_frames_b64,
         loop: loopOn,
         loop_lock: loopOn && ($('animLoopLock')?.checked ?? true),
         motion_gain: parseFloat($('animGain').value),
@@ -1788,6 +1890,9 @@ function syncReprocessButtons() {
   const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
   if ($('btnRetryBg')) $('btnRetryBg').disabled = !can;
   if ($('btnPickKeyColor')) $('btnPickKeyColor').disabled = !rawUrl;
+  if ($('btnMatteKeep')) $('btnMatteKeep').disabled = !rawUrl;
+  if ($('btnMatteErase')) $('btnMatteErase').disabled = !rawUrl;
+  if ($('btnMatteClear')) $('btnMatteClear').disabled = !(hasMatteBrush() || !!a?.has_matte_mask);
   if ($('postReadyDot')) $('postReadyDot').hidden = !can;
   if ($('postTargetHint')) {
     $('postTargetHint').textContent = can
@@ -1849,8 +1954,9 @@ function syncControlsFromAsset(rec) {
     if (rec.stabilize != null && $('postStabilize')) $('postStabilize').checked = !!rec.stabilize;
     if (rec.impact != null && $('postImpact')) $('postImpact').checked = !!rec.impact;
     if (rec.anti_boil != null && $('postAntiBoil')) {
-      $('postAntiBoil').value = rec.anti_boil;
-      if ($('postAntiBoilVal')) $('postAntiBoilVal').textContent = rec.anti_boil;
+      const ab = Number(rec.anti_boil).toFixed(2);
+      $('postAntiBoil').value = ab;
+      if ($('postAntiBoilVal')) $('postAntiBoilVal').textContent = ab;
     }
     if (rec.loop != null && $('animLoop')) $('animLoop').checked = !!rec.loop;
   } else if (k === 'edit') {
@@ -2023,6 +2129,16 @@ function renderVersionBar() {
 }
 
 let postKeyColorIsAuto = true;
+let matteWasPeeking = false;
+let pendingClearMatte = false;
+function exitMatteBrush() {
+  if (!getMatteBrushMode()) return;
+  setMatteBrushMode(null);
+  $('btnMatteKeep')?.classList.remove('active');
+  $('btnMatteErase')?.classList.remove('active');
+  if ($('matteBrushHint')) $('matteBrushHint').textContent = 'Off';
+  if (!matteWasPeeking) clearCompare();
+}
 function setPostKeyColor(val) {
   const s = (val || '').trim();
   if (!s || s.toLowerCase() === 'auto') {
@@ -2064,6 +2180,9 @@ function buildUnifiedReprocessPayload() {
     majority_passes: post.majority_passes,
     despeckle_strength: post.despeckle_strength,
   };
+  const matteB64 = matteBrushDataURL();
+  if (matteB64) payload.matte_mask_b64 = matteB64;
+  if (pendingClearMatte) payload.clear_matte_mask = true;
   if (kind === 'animation' || kind === 'turnaround') {
     payload.frames = parseInt($('animFrames')?.value || '6', 10);
     payload.fps = parseInt($('animFps')?.value || '10', 10);
@@ -2117,6 +2236,9 @@ async function runReprocess(btn, buildPayload) {
   btn.textContent = '⚡ Re-processing…';
   try {
     const updated = await api.reprocessAsset(a.id, buildPayload());
+    pendingClearMatte = false;
+    exitMatteBrush();
+    clearMatteBrush();
     await applyAssetResult(updated, { pushUndoFirst: true });
     $('importModal')?.classList.remove('open');
     loadHistory();
@@ -3517,6 +3639,20 @@ function wireExport() {
   if ($('expGodot')) $('expGodot').onclick = () => exportFormat('godot');
   if ($('expRpgmMv')) $('expRpgmMv').onclick = () => exportFormat('rpgmaker_mv');
   if ($('expRpgmVx')) $('expRpgmVx').onclick = () => exportFormat('rpgmaker_vxace');
+  if ($('expSyncDir')) {
+    try { $('expSyncDir').value = localStorage.getItem('polypix64.sync_dir.v1') || ''; } catch {}
+    $('expSyncDir').onchange = () => {
+      try { localStorage.setItem('polypix64.sync_dir.v1', $('expSyncDir').value.trim()); } catch {}
+    };
+  }
+  if ($('btnExpSync')) {
+    $('btnExpSync').onclick = () => {
+      const dir = $('expSyncDir')?.value?.trim();
+      if (!dir) { toast('Enter a target project folder path first', true); return; }
+      try { localStorage.setItem('polypix64.sync_dir.v1', dir); } catch {}
+      exportFormat($('expSyncFmt')?.value || 'godot', dir);
+    };
+  }
   if ($('expPp64')) $('expPp64').onclick = downloadPp64;
   $('expZip').onclick = () => exportFormat('zip');
   $('expJson').onclick = () => {
@@ -3539,7 +3675,7 @@ async function downloadPp64() {
   }
 }
 
-async function exportFormat(fmt) {
+async function exportFormat(fmt, syncDir = null) {
   const s = parseInt($('expScale')?.value || '8', 10);
   const fps = parseInt($('expFps')?.value || state.project.fps, 10);
   const cols = parseInt($('expCols')?.value || '0', 10);
@@ -3566,7 +3702,12 @@ async function exportFormat(fmt) {
       ping_pong: pp, atlas_format: atlasFmt, name: slug,
       palette: state.project.palette,
       frame_durations, tags, rpgmaker_poses,
+      sync_dir: syncDir || null,
     });
+    if (syncDir && Array.isArray(rec.synced_files) && rec.synced_files.length) {
+      toast(`Synced ${rec.synced_files.length} file(s) → ${syncDir}`);
+      return;
+    }
     const urlMap = {
       gif: [rec.gif_url, `${slug}.gif`],
       webp: [rec.webp_url, `${slug}.webp`],
@@ -3808,6 +3949,10 @@ function wireKeys() {
       }
       if ($('btnPickKeyColor')?.classList.contains('active')) {
         cancelKeyColorPick();
+        return;
+      }
+      if (getMatteBrushMode()) {
+        exitMatteBrush();
         return;
       }
       if (peekingRaw) {

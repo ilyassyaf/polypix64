@@ -473,6 +473,38 @@ pub fn chroma_key(
     out
 }
 
+/// Applies user-painted raw matte overrides (`green` = force keep from raw, `red` = force erase).
+pub fn apply_matte_overrides(raw: &RgbaImage, keyed: &mut RgbaImage, matte_mask: &RgbaImage) {
+    let (w, h) = keyed.dimensions();
+    if w == 0 || h == 0 {
+        return;
+    }
+    let resized_mask;
+    let mask_ref = if matte_mask.dimensions() == (w, h) {
+        matte_mask
+    } else {
+        resized_mask = imageops::resize(matte_mask, w, h, FilterType::Nearest);
+        &resized_mask
+    };
+    let (rw, rh) = raw.dimensions();
+    for y in 0..h {
+        let ry = ((y as u64 * rh as u64) / h as u64).min(rh.saturating_sub(1) as u64) as u32;
+        for x in 0..w {
+            let m = mask_ref.get_pixel(x, y);
+            if m[3] < 128 {
+                continue;
+            }
+            if m[1] > 160 && m[0] < 90 {
+                let rx = ((x as u64 * rw as u64) / w as u64).min(rw.saturating_sub(1) as u64) as u32;
+                let rp = raw.get_pixel(rx, ry);
+                keyed.put_pixel(x, y, Rgba([rp[0], rp[1], rp[2], 255]));
+            } else if m[0] > 160 && m[1] < 90 {
+                keyed.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+}
+
 pub fn erode_alpha(img: &RgbaImage, px: u32) -> RgbaImage {
     let mut cur = img.clone();
     let (w, h) = cur.dimensions();
@@ -3395,5 +3427,19 @@ mod tests {
                 f.height()
             );
         }
+    }
+
+    #[test]
+    fn apply_matte_overrides_keeps_and_erases_pixels() {
+        let raw = RgbaImage::from_pixel(4, 4, Rgba([50, 220, 80, 255]));
+        let mut keyed = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 0]));
+        keyed.put_pixel(2, 2, Rgba([180, 180, 180, 255]));
+        let mut mask = RgbaImage::new(4, 4);
+        mask.put_pixel(0, 0, Rgba([0, 255, 64, 255])); // force keep
+        mask.put_pixel(2, 2, Rgba([255, 32, 64, 255])); // force erase
+
+        apply_matte_overrides(&raw, &mut keyed, &mask);
+        assert_eq!(keyed.get_pixel(0, 0).0, [50, 220, 80, 255]);
+        assert_eq!(keyed.get_pixel(2, 2).0, [0, 0, 0, 0]);
     }
 }

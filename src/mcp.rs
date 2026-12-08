@@ -85,7 +85,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.4.2"
+                    "version": "1.5.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -320,6 +320,9 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 key_tolerance: u_opt(&args, "key_tolerance"),
                 erode_px: u_opt(&args, "erode_px"),
                 keep_palette: b_opt(&args, "keep_palette").unwrap_or(false),
+                count: u_opt(&args, "count").unwrap_or(1),
+                anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
+                non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
@@ -422,6 +425,73 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 img_block(&sheet),
                 text_block(serde_json::to_string_pretty(&rec)?),
             ])
+        }
+        "animate_directional_pack" => {
+            let prompt = s_opt(&args, "prompt").unwrap_or_default();
+            let init_bytes = match s_opt(&args, "image_path") {
+                Some(p) if !p.trim().is_empty() => Some(std::fs::read(p)?),
+                _ => None,
+            };
+            let req = crate::studio::DirectionalPackReq {
+                prompt,
+                motion: s_opt(&args, "motion").unwrap_or_else(|| "walk".into()),
+                directions: u_opt(&args, "directions").unwrap_or(4),
+                frames_per_dir: u_opt(&args, "frames_per_dir").unwrap_or(6),
+                fps: u_opt(&args, "fps").unwrap_or(10),
+                style: s_opt(&args, "style").unwrap_or_else(|| "character".into()),
+                size: u_opt(&args, "size").unwrap_or(64),
+                colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit_snes".into()),
+                use_video: b_opt(&args, "use_video").unwrap_or(true),
+                loop_lock: b_opt(&args, "loop_lock").unwrap_or(true),
+                non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
+                anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
+                init_bytes,
+                ..Default::default()
+            };
+            let rec = ctx.studio.animate_directional_pack(req).await?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&sheet),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "enhance_motion" => {
+            let prompt = s_opt(&args, "prompt").unwrap_or_else(|| "character".into());
+            let motion = s_opt(&args, "motion").unwrap_or_else(|| "walk".into());
+            let style = s_opt(&args, "style").unwrap_or_else(|| "character".into());
+            let view = s_opt(&args, "view").unwrap_or_else(|| "side".into());
+            let loop_anim = b_opt(&args, "loop").unwrap_or(true);
+            let enhanced = crate::prompt::expand_motion_description(&prompt, &motion, &style, &view, loop_anim);
+            Ok(vec![text_block(serde_json::to_string_pretty(&json!({ "motion": enhanced }))?)])
+        }
+        "reprocess_asset" => {
+            let aid = s_opt(&args, "asset_id").ok_or_else(|| anyhow::anyhow!("missing asset_id"))?;
+            let matte_mask_b64 = match s_opt(&args, "matte_mask_path") {
+                Some(p) if !p.trim().is_empty() => Some(base64::engine::general_purpose::STANDARD.encode(std::fs::read(p)?)),
+                _ => None,
+            };
+            let req = crate::studio::ReprocessReq {
+                size: u_opt(&args, "size"),
+                height: u_opt(&args, "height"),
+                colors: u_opt(&args, "colors").map(|v| v as usize),
+                palette: s_opt(&args, "palette"),
+                key_mode: s_opt(&args, "key_mode"),
+                key_color: s_opt(&args, "key_color"),
+                key_tolerance: u_opt(&args, "key_tolerance"),
+                erode_px: u_opt(&args, "erode_px"),
+                anti_boil: f_opt(&args, "anti_boil").map(|v| v as f32),
+                outline_mode: s_opt(&args, "outline_mode"),
+                dither_method: s_opt(&args, "dither_method"),
+                matte_mask_b64,
+                clear_matte_mask: b_opt(&args, "clear_matte_mask"),
+                label: s_opt(&args, "label"),
+                ..Default::default()
+            };
+            let rec = ctx.studio.reprocess_asset(&aid, req).await?;
+            Ok(vec![text_block(serde_json::to_string_pretty(&rec)?)])
         }
         "edit_sprite" => {
             let path = s_opt(&args, "image_path").ok_or_else(|| anyhow::anyhow!("missing image_path"))?;
@@ -550,6 +620,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     frame_durations: None,
                     tags: vec![],
                     rpgmaker_poses: None,
+                    sync_dir: s_opt(&args, "sync_dir"),
                 })
                 .await?;
             Ok(vec![text_block(serde_json::to_string_pretty(&rec)?)])
@@ -708,9 +779,65 @@ fn tool_schemas() -> Value {
                 "original_resolution": { "type": "boolean" },
                 "anchor": { "type": "string", "enum": ["auto", "bottom_center", "center"] },
                 "impact": { "type": "boolean" },
-                "stabilize": { "type": "boolean" }
+                "stabilize": { "type": "boolean" },
+                "anti_boil": { "type": "number" },
+                "non_humanoid": { "type": "boolean" },
+                "count": { "type": "integer" }
             },
             "required": ["prompt"]
+        })),
+        ("animate_directional_pack", "Generate a 4-dir or 8-dir turnaround-seeded animation pack with direction tags and shared palette.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "motion": { "type": "string" },
+                "directions": { "type": "integer", "enum": [4, 8] },
+                "frames_per_dir": { "type": "integer" },
+                "size": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "style": { "type": "string" },
+                "era": { "type": "string" },
+                "use_video": { "type": "boolean" },
+                "loop_lock": { "type": "boolean" },
+                "non_humanoid": { "type": "boolean" },
+                "anti_boil": { "type": "number" },
+                "image_path": { "type": "string" },
+                "seed": { "type": "integer" }
+            },
+            "required": ["prompt"]
+        })),
+        ("enhance_motion", "Expand a short action word into a detailed 12-principles pixel-art motion prompt.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "motion": { "type": "string" },
+                "style": { "type": "string" },
+                "view": { "type": "string" },
+                "loop": { "type": "boolean" }
+            },
+            "required": ["motion"]
+        })),
+        ("reprocess_asset", "Zero-GPU re-process a saved raw asset with updated size, palette, chroma key, matte mask, or anti-boil.", json!({
+            "type": "object",
+            "properties": {
+                "asset_id": { "type": "string" },
+                "size": { "type": "integer" },
+                "height": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "key_mode": { "type": "string", "enum": ["smart", "flood", "global"] },
+                "key_color": { "type": "string" },
+                "key_tolerance": { "type": "integer" },
+                "erode_px": { "type": "integer" },
+                "anti_boil": { "type": "number" },
+                "outline_mode": { "type": "string" },
+                "dither_method": { "type": "string" },
+                "matte_mask_path": { "type": "string" },
+                "clear_matte_mask": { "type": "boolean" },
+                "label": { "type": "string" }
+            },
+            "required": ["asset_id"]
         })),
         ("generate_turnaround", "Generate a 4-direction or 8-direction RPG character turnaround sheet (optional reference image).", json!({
             "type": "object",
@@ -755,14 +882,15 @@ fn tool_schemas() -> Value {
             },
             "required": ["image_path"]
         })),
-        ("export_asset", "Export frames to .ase, .webp, .apng, .zip, sheet, and atlas JSON.", json!({
+        ("export_asset", "Export frames to .ase, .webp, .apng, .zip, rpgmaker_mv, rpgmaker_vxace, sheet, and atlas JSON.", json!({
             "type": "object",
             "properties": {
                 "frame_paths": { "type": "array", "items": { "type": "string" } },
                 "format": { "type": "string" },
                 "fps": { "type": "integer" },
                 "scale": { "type": "integer" },
-                "name": { "type": "string" }
+                "name": { "type": "string" },
+                "sync_dir": { "type": "string" }
             },
             "required": ["frame_paths"]
         })),
@@ -836,7 +964,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 20);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 23);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),
@@ -868,5 +996,39 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("PolyPix64"));
+
+        let enh = handle_rpc(
+            json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"enhance_motion","arguments":{"prompt":"silver knight","motion":"walk"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(enh["result"]["isError"], false);
+
+        let pack = handle_rpc(
+            json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"animate_directional_pack","arguments":{"prompt":"armored beetle","motion":"walk","directions":4,"frames_per_dir":4,"size":32,"use_video":false,"non_humanoid":true}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pack["result"]["isError"], false);
+
+        let sid = serde_json::from_str::<Value>(
+            gen["result"]["content"].as_array().unwrap()[2]["text"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("Sprite generated.\n"),
+        )
+        .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rep = handle_rpc(
+            json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"reprocess_asset","arguments":{"asset_id":sid,"key_color":"#00ff00","key_mode":"global"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rep["result"]["isError"], false);
     }
 }

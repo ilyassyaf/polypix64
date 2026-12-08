@@ -1,13 +1,13 @@
 # PolyPix64
 
-> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 20-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI / Cloud BYOK backends.
+> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 23-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI / Cloud BYOK backends.
 
-[![Release v1.4.2](https://img.shields.io/badge/release-v1.4.2-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.5.0](https://img.shields.io/badge/release-v1.5.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v1.4.2-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.4 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
+**[Download `polypix64-v1.5.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.4 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
 
 ![PolyPix64 Studio — PolyPix 64 Dark Cartridge Theme](docs/screenshots/studio-dark.png)
 
@@ -17,9 +17,9 @@
 
 Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via **ComfyUI + Z-Image-Turbo + Wan 2.2 I2V-A14B MoE (Q4_K_S GGUF + LightX2V 4-step + Pixel-Animate LoRA)**:
 
-| Knight Walk (Wan 2.2 14B) | Knight Slash (Wan 2.2 14B) | Ninja Jump (Repacked 8f @ 12 FPS) |
-| :---: | :---: | :---: |
-| ![Knight Walk Animation](docs/screenshots/anim-knight-walk.gif) | ![Knight Slash Animation](docs/screenshots/anim-knight-slash.gif) | ![Ninja Jump Animation](docs/screenshots/anim-ninja-jump.gif) |
+| Knight Walk (Wan 2.2 14B) | Knight Loop-Lock (Wan 2.2 14B MoE) | Knight Slash (Wan 2.2 14B) | Ninja Jump (Repacked 8f @ 12 FPS) |
+| :---: | :---: | :---: | :---: |
+| ![Knight Walk Animation](docs/screenshots/anim-knight-walk.gif) | ![Knight Loop-Lock Animation](docs/screenshots/anim-knight-looplock.gif) | ![Knight Slash Animation](docs/screenshots/anim-knight-slash.gif) | ![Ninja Jump Animation](docs/screenshots/anim-ninja-jump.gif) |
 
 | Sprite (`64×64`) | Seamless Tile (`32×32`, 3×3) | Pixelate (`48×50`, PICO-8 + Floyd) |
 | :---: | :---: | :---: |
@@ -28,6 +28,10 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 ---
 
 ## Studio Highlights
+
+| ⚡ Pixel Lab (Zero-GPU Key, Matte Brush & Δ Diff) | 🎮 Live Playtest Stage (Hitbox / Pivot & Action Buttons) |
+| :---: | :---: |
+| ![Pixel Lab Inspector](docs/screenshots/pixel-lab.png) | ![Playtest Stage](docs/screenshots/playtest-stage.png) |
 
 | Interactive Clip Frame Picker (`POST /api/assets/{id}/repack`) | Fami Light Theme |
 | :---: | :---: |
@@ -43,11 +47,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### AI Generation & Wan 2.2 Video Animation
 - **Prompted Sprite Generation**: 12 sprite styles, 10 retro eras, shading/lighting/view controls (`side`, `front`, `three_quarter`, `top`, `back`, `iso`) + 8-direction compass **Facing** (`N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW`), arbitrary `W×H` resolutions up to `1024×1024`, **Original (AI)** passthrough mode, 1–4 batch variants, editable prompt templates/presets, and `raw prompt` bypass.
-- **Wan 2.2 I2V-A14B MoE 4-Step Video Animation**: Default dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step distilled LoRAs + `Wan2-2-pixel-animate` LoRA with cyclic loop period locking (`21f`) and multi-view action/destruction choreography (`walk`, `slash`, `jump`, `fly`, `shoot`, `explode`), plus full custom video model & custom ComfyUI Video Workflow JSON support in **Settings → Models & Defaults**.
+- **Wan 2.2 I2V-A14B MoE 4-Step Video Animation**: Default dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step distilled LoRAs + `Wan2-2-pixel-animate` LoRA with **First+Last Frame Loop Lock** (`WanFirstLastFrameToVideo`), cyclic loop period locking (`21f`), stepped pixel-grid cadence, **1-click `✨ Enhance` motion prompt expansion**, 1–4 multi-take batch animation, and full custom video model / ComfyUI Video Workflow JSON support in **Settings → Models & Defaults**.
+- **Turnaround-Seeded 4-Dir / 8-Dir Packs & Non-Humanoid Lock**: Generate consistent 4- or 8-direction hero turnaround plates (previewable & editable on the timeline before animating) and bake all directions onto a shared locked palette with auto-populated timeline tags, plus a **Non-Humanoid** mode for beasts/mechs/slimes.
 - **Character Turnarounds & Masked Edit**: Reference-locked 4-direction and 8-direction RPG character turnarounds, plus in-place masked img2img editing (`blend new colours` option) from brush masks or selections.
 
-### Interactive Post-Generation Clip Frame Picker
-- **Zero-GPU Re-Packing**: Raw Wan 2.2 clip frames (`raw_00..png`) are persisted per animated asset so you can open **Clip (`N/M`)** in the timeline and change frame count (`4`, `6`, `8`, `12`, or custom frame picks), FPS, and loop/impact timing in ~200–300 ms without re-running GPU generation.
+### ⚡ Pixel Lab (Zero-GPU Post-Processing), Playtest & Clip Picker
+- **⚡ Pixel Lab & Interactive Chroma Key Retry**: Dedicated zero-GPU right-panel inspector to tune size, palette, dither, outline, **Anti-Boil Pixel Lock** (with live **`Δ Shimmer Diff`** pixel overlay), **Custom Key Color + `🧪 Pick` raw eyedropper + `✂ Retry BG`**, and **Raw Matte Brush** (`🟢 Keep` / `🔴 Erase` strokes painted directly on the raw AI output).
+- **🎮 Live Playtest Stage**: Test your sprite's `WASD`/Arrow movement (4/8-dir tag auto-switching or horizontal flip), custom Action Buttons (`Attack`, `Jump`, `Cast`, `Hurt`, `Death` hold+respawn), Tileset floors, and **Hitbox / Pivot** bounding-box + foot-crosshair visualizer.
+- **Interactive Clip Frame Picker**: Raw Wan 2.2 clip frames (`raw_00..png`) are persisted per animated asset so you can open **Clip (`N/M`)** in the timeline and change frame count (`4`, `6`, `8`, `12`, or custom frame picks), FPS, and loop/impact timing in ~200–300 ms without re-running GPU generation.
+- **Custom Wan 2.2 LoRA Prep Kit**: Export curated animation clips + captions with [`scripts/prepare_lora_dataset.py`](scripts/prepare_lora_dataset.py) and follow [`docs/LORA_TRAINING.md`](docs/LORA_TRAINING.md) to train your own pixel-art motion LoRA.
 
 ### Pro Pixel-Art Editor & Animation Timeline
 - **Full Pixel Toolset**: Pencil, eraser, flood fill, colour replace, shade/darken-lighten, line/rectangle/ellipse (outline & filled), horizontal/vertical/quad symmetry guides, flip/rotate/nudge, and right-click erase/eyedropper/context menus.
@@ -64,7 +72,7 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### Game-Engine & Project Exports
 - **Portable `.pp64` Projects**: Single-file `.pp64` archives storing lossless per-layer PNGs, palette, animation tags, per-frame durations, and undo history, alongside shareable `.json` settings profiles (with cloud API keys stripped).
-- **Engine-Ready Exports**: Binary Aseprite (`.ase` with `0x2018` Tags chunk), **Godot 4** `SpriteFrames` & `TileSet` `.tres` (`terrains_peering_bit/*`), **Tiled** `.tsx` (`<wangsets>`), Phaser JSON, Unity Slices, animated GIF, lossless animated WebP, APNG, and `.zip` game bundles.
+- **Engine-Ready Exports & Live Project Sync**: Binary Aseprite (`.ase` with `0x2018` Tags chunk), **Godot 4** `SpriteFrames` & `TileSet` `.tres` (`terrains_peering_bit/*`), **RPG Maker MV/MZ (48px) & VX Ace (32px)** `$character.png` (`3×4` grids), **Tiled** `.tsx` (`<wangsets>`), Phaser JSON, Unity Slices, animated GIF, lossless animated WebP, APNG, `.zip` game bundles, and **1-click Live Game-Engine Folder Sync** (`sync_dir`, CLI `--sync-dir`).
 
 ### Flexible Engine Backends
 - **Local ComfyUI**: Connect to any **External** ComfyUI URL (`http://127.0.0.1:8188`) or let PolyPix64 launch a **Managed** local ComfyUI folder with live WebSocket step progress, batch cancel, and a built-in resumable HuggingFace model downloader in the **Cartridge Setup Wizard**.
@@ -76,15 +84,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v1.4.2-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.5.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.4.2-windows-x86_64.exe serve
+.\polypix64-v1.5.0-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v1.4.2-windows-x86_64.exe serve --mock
+.\polypix64-v1.5.0-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source

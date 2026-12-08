@@ -66,6 +66,26 @@ function frameToCanvas(frameObj, w, h) {
   return c;
 }
 
+function computeOpaqueBounds(canvas) {
+  if (canvas._bounds) return canvas._bounds;
+  const w = canvas.width, h = canvas.height;
+  const data = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 10) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX) canvas._bounds = { minX: 0, minY: 0, maxX: w - 1, maxY: h - 1 };
+  else canvas._bounds = { minX, minY, maxX, maxY };
+  return canvas._bounds;
+}
+
 function buildClipsFromProject() {
   const p = deps.state.project;
   if (!p || !p.frames || !p.frames.length) return;
@@ -394,6 +414,40 @@ function stepPlaytest(ts) {
       if (drawInfo.flipped && clip.mode !== 'hold') ctx.scale(-1, 1);
       ctx.drawImage(drawInfo.canvas, -dw / 2, -dh / 2, dw, dh);
       ctx.restore();
+
+      if ($('ptShowBounds')?.checked) {
+        const b = computeOpaqueBounds(drawInfo.canvas);
+        const cwSpr = drawInfo.canvas.width;
+        const chSpr = drawInfo.canvas.height;
+        const flipped = drawInfo.flipped && clip.mode !== 'hold';
+        const bx0 = flipped ? (cwSpr - 1 - b.maxX) : b.minX;
+        const bx1 = flipped ? (cwSpr - 1 - b.minX) : b.maxX;
+        const rx = sx - dw / 2 + bx0 * scale;
+        const ry = sy - dh / 2 + b.minY * scale;
+        const rw = (bx1 - bx0 + 1) * scale;
+        const rh = (b.maxY - b.minY + 1) * scale;
+        ctx.save();
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
+        ctx.setLineDash([]);
+        const pivY = sy - dh / 2 + (b.maxY + 1) * scale;
+        ctx.strokeStyle = '#ffd026';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx - 6, pivY); ctx.lineTo(sx + 6, pivY);
+        ctx.moveTo(sx, pivY - 6); ctx.lineTo(sx, pivY + 6);
+        ctx.stroke();
+        const lbl = `${bx1 - bx0 + 1}×${b.maxY - b.minY + 1}px · ${activeAction} [${actionFrameIdx + 1}/${drawInfo.len}]`;
+        ctx.font = 'bold 10px monospace';
+        const tw = ctx.measureText(lbl).width + 8;
+        ctx.fillStyle = 'rgba(18,16,28,0.85)';
+        ctx.fillRect(rx, Math.max(4, ry - 16), tw, 14);
+        ctx.fillStyle = '#22d3ee';
+        ctx.fillText(lbl, rx + 4, Math.max(14, ry - 6));
+        ctx.restore();
+      }
     }
   }
   rafId = requestAnimationFrame(stepPlaytest);

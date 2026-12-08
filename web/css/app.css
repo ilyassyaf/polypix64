@@ -1867,3 +1867,13 @@ input[type=checkbox]:checked::before {
 #mainCanvas.picking-key {
   cursor: crosshair !important;
 }
+.matte-brush-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+#mainCanvas.matte-keep,
+#mainCanvas.matte-erase {
+  cursor: crosshair !important;
+}

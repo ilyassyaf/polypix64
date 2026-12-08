@@ -231,6 +231,8 @@
           </label>
         </div>
         <label class="check"><input type="checkbox" id="animPackFromCanvas" /> start from active canvas sprite</label>
+        <label class="check"><input type="checkbox" id="animPackUseTurn" /> animate current timeline turnaround frames</label>
+        <button class="btn ghost tiny" id="btnPackPreviewTurn" type="button" title="Generate 4/8-dir turnaround plates first so you can inspect or edit them before animating">1. Preview Turnaround Plates</button>
       </div>
       <label class="check"><input type="checkbox" id="animVideo" /> Wan 2.2 Video (real continuous 12-principles motion)</label>
       <div class="video-opts" id="videoOpts" hidden>
@@ -447,6 +449,7 @@
           <label class="pt-ctl">Scale
             <select id="ptScale"><option value="2">2×</option><option value="3">3×</option><option value="4" selected>4×</option><option value="6">6×</option></select>
           </label>
+          <label class="pt-ctl"><input type="checkbox" id="ptShowBounds" /> Hitbox / Pivot</label>
           <span class="spacer"></span>
           <button class="btn ghost tiny" id="btnPlaytestClose" type="button">✕ Exit (Esc)</button>
         </div>
@@ -639,6 +642,14 @@
           <button class="btn ghost tiny" id="btnRetryBg" type="button" disabled title="Retry background removal on saved raw output (instant, no GPU)">✂ Retry BG</button>
         </div>
       </div>
+      <div class="matte-brush-row">
+        <span class="label">Raw Matte Brush <b id="matteBrushHint">Off</b></span>
+        <div class="key-color-controls">
+          <button class="btn ghost tiny" id="btnMatteKeep" type="button" disabled title="Paint green strokes on raw image to force-keep pixels">🟢 Keep</button>
+          <button class="btn ghost tiny" id="btnMatteErase" type="button" disabled title="Paint red strokes on raw image to force-erase pixels">🔴 Erase</button>
+          <button class="btn ghost tiny" id="btnMatteClear" type="button" disabled title="Clear painted raw matte strokes">Clear</button>
+        </div>
+      </div>
 
       <div id="postAnimSec">
         <div class="sec-head">Animation Finishing</div>
@@ -646,6 +657,10 @@
           <span class="label">Anti-Boil Pixel Lock <b id="postAntiBoilVal">0.25</b></span>
           <input type="range" id="postAntiBoil" min="0" max="1" step="0.05" value="0.25" />
         </label>
+        <div class="row-inline" style="margin-top:4px;gap:6px">
+          <button class="btn ghost tiny" id="btnAnimDiff" type="button" title="Highlight pixels that changed from the previous frame in magenta to inspect anti-boil stability">Δ Shimmer Diff</button>
+          <span class="hint" id="postDiffPct" style="margin:0"></span>
+        </div>
         <div class="toggles">
           <label class="check"><input type="checkbox" id="postStabilize" checked /> stabilize</label>
           <label class="check"><input type="checkbox" id="postImpact" checked /> high impact</label>
@@ -778,6 +793,19 @@
         <button class="btn" id="expRpgmMv" type="button">RPG Maker MV/MZ (48px)</button>
         <button class="btn" id="expRpgmVx" type="button">RPG Maker VX Ace (32px)</button>
       </div>
+    </div>
+    <div class="sec-head" style="margin-top:8px">Live Game-Engine Folder Sync</div>
+    <div class="row-inline" style="gap:6px;margin-top:4px">
+      <input id="expSyncDir" placeholder="E:\MyGodotGame\assets\sprites" style="flex:1" />
+      <select id="expSyncFmt" style="width:120px">
+        <option value="godot">Godot (.tres)</option>
+        <option value="all">All Formats</option>
+        <option value="rpgmaker_mv">RPG Maker MV</option>
+        <option value="rpgmaker_vxace">RPG Maker VX</option>
+        <option value="ase">Aseprite (.ase)</option>
+        <option value="gif">GIF + Sheet</option>
+      </select>
+      <button class="btn primary tiny" id="btnExpSync" type="button">🔄 Sync</button>
     </div>
     <p class="hint" id="expHint">Files land in data/assets/ and download to your machine.</p>
     <button class="btn ghost" id="expClose">close</button>

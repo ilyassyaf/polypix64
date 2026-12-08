@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url>
+    <loc>https://ilyassyaf.github.io/polypix64/</loc>
+    <lastmod>2026-12-08</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <image:image>
+      <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/og-card.png</image:loc>
+      <image:title>PolyPix64 v1.5.1 Local AI Pixel-Art Studio</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/studio-dark.png</image:loc>
+      <image:title>PolyPix64 Studio Interface</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/anim-hero-walk.gif</image:loc>
+      <image:title>128x128 Wan 2.2 Spellblade Walk Animation</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/sample-ben3-before-after.png</image:loc>
+      <image:title>BEN3 WebGPU AI Background Eraser Pipeline</image:title>
+    </image:image>
+  </url>
+</urlset>

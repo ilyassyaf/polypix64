@@ -3,12 +3,119 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PolyPix64 — 9999-in-1 Local AI Pixel Cartridge</title>
-  <meta name="description" content="Standalone Rust pixel-art studio, CLI, and 23-tool MCP server with ComfyUI / Wan 2.2 animation, Browser WebGPU BEN3 background eraser, ⚡ Pixel Lab, and game-engine exports." />
+  <title>PolyPix64 — Local AI Pixel Art Studio, Sprite Animator &amp; MCP Server</title>
+  <meta name="description" content="PolyPix64 is a ~13 MB standalone Rust AI pixel-art studio, CLI, and 23-tool MCP server. Generate 128px sprites, 8-frame Wan 2.2 animations, 4/8-dir turnarounds, and seamless tilesets locally, erase backgrounds with Browser WebGPU BEN3 ONNX, and export to Godot, Unity, Tiled, RPG Maker, and Aseprite." />
+  <meta name="keywords" content="AI pixel art generator, local pixel art studio, sprite animation AI, Wan 2.2 pixel art, ComfyUI pixel art, BEN3 background remover, WebGPU ONNX, Godot SpriteFrames exporter, Aseprite .ase exporter, RPG Maker sprite generator, MCP server pixel art, PolyPix64" />
+  <meta name="author" content="ilyassyaf" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="theme-color" content="#15141f" />
+  <link rel="canonical" href="https://ilyassyaf.github.io/polypix64/" />
   <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+
+  <!-- Open Graph / Social Sharing -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="PolyPix64" />
+  <meta property="og:title" content="PolyPix64 v1.5.1 — Local AI Pixel-Art Studio &amp; Sprite Animator" />
+  <meta property="og:description" content="Standalone ~13 MB Rust pixel-art cartridge: generate 128px sprites &amp; Wan 2.2 animations on your own GPU, erase backgrounds with Browser WebGPU BEN3 ONNX, and export directly to Godot, Unity, Tiled, RPG Maker &amp; Aseprite." />
+  <meta property="og:url" content="https://ilyassyaf.github.io/polypix64/" />
+  <meta property="og:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="PolyPix64 v1.5.1 Studio interface with 128px Spellblade and Witch Alchemist pixel-art sprites" />
+
+  <!-- Twitter / X -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="PolyPix64 v1.5.1 — Local AI Pixel-Art Studio &amp; Sprite Animator" />
+  <meta name="twitter:description" content="Standalone Rust AI pixel-art studio, CLI &amp; 23-tool MCP server with Wan 2.2 animation, Browser WebGPU BEN3 background eraser, and Godot/Unity/Aseprite exports." />
+  <meta name="twitter:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
+  <meta name="twitter:image:alt" content="PolyPix64 v1.5.1 Studio interface and 128px pixel-art hero sprites" />
+
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "PolyPix64",
+        "alternateName": "PolyPix64 9999-in-1 Local AI Pixel Cartridge",
+        "applicationCategory": "MultimediaApplication",
+        "applicationSubCategory": "Pixel Art & Game Asset Studio",
+        "operatingSystem": "Windows, macOS, Linux",
+        "softwareVersion": "1.5.1",
+        "url": "https://ilyassyaf.github.io/polypix64/",
+        "downloadUrl": "https://github.com/ilyassyaf/polypix64/releases/latest",
+        "codeRepository": "https://github.com/ilyassyaf/polypix64",
+        "screenshot": "https://ilyassyaf.github.io/polypix64/screenshots/studio-dark.png",
+        "image": "https://ilyassyaf.github.io/polypix64/screenshots/og-card.png",
+        "description": "Standalone Rust pixel-art studio, batch CLI, and 23-tool MCP server for generating, animating, cleaning, and exporting game-ready pixel art locally via ComfyUI or Cloud BYOK.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "featureList": [
+          "128px and up to 1024px AI pixel-art sprite generation",
+          "Wan 2.2 I2V-A14B MoE 4-step sprite animation with First+Last Frame Loop Lock",
+          "Browser WebGPU/WASM BEN3 AI background eraser with ComfyUI fallback",
+          "Zero-GPU Pixel Lab with Oklab quantization, Bayer/Floyd dithering, and Anti-Boil",
+          "16-tile and 47-tile Blob auto-tile sets and Biome sheets",
+          "Exports to Aseprite .ase, Godot 4 .tres, Tiled .tsx, RPG Maker, Unity Slices, and .pp64",
+          "23-tool stdio MCP server for Claude, Cursor, and Codex"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Does PolyPix64 require a cloud subscription?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. PolyPix64 is free, open-source, and runs 100% locally as a ~13 MB Rust binary connected to your own ComfyUI instance (External or Managed), or offline with the built-in 9999-in-1 Demo Chip (--mock). Optional Cloud BYOK providers are also supported if you bring your own API key."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What GPU and VRAM do I need for Wan 2.2 sprite animation?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "All showcase sprites and 8-frame Wan 2.2 I2V-A14B MoE animations were generated locally on an NVIDIA GeForce RTX 4060 Laptop GPU with 8 GB VRAM using Q4_K_S GGUF weights, LightX2V 4-step acceleration LoRAs, and the Wan2-2-pixel-animate LoRA."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does the BEN3 AI background eraser work?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "PolyPix64 downloads the ~217 MB BEN3 FP16 ONNX model on demand and runs segmentation directly in your browser via WebGPU or WASM (with automatic fallback to ComfyUI RMBG/BEN3 nodes). Alpha mattes are cached per asset so you can adjust tolerance and erode settings instantaneously without re-running inference."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Which game engines can PolyPix64 export to?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "PolyPix64 exports binary Aseprite (.ase with animation tags), Godot 4 SpriteFrames and TileSet (.tres), Tiled (.tsx with Wang sets), RPG Maker MV/MZ and VX Ace character sheets, Phaser JSON, Unity sprite slices, animated WebP/APNG/GIF, and 1-click Live Sync directly into your game project folder."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can AI coding agents control PolyPix64 via MCP?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Run polypix64 mcp to expose 23 stdio JSON-RPC tools (including generate_sprite, animate_with_video, animate_directional_pack, make_biome_tileset, reprocess_asset, and export_asset) plus the polypix64://guide resource to Claude Desktop, Claude Code, Cursor, or Codex."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
   <style>
     :root,
     [data-theme="polypix64"] {
@@ -93,7 +200,7 @@
     }
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
-    img { display: block; max-width: 100%; image-rendering: pixelated; }
+    img { display: block; max-width: 100%; height: auto; image-rendering: pixelated; }
 
     .stripe {
       height: 4px;
@@ -318,7 +425,6 @@
       gap: 8px;
     }
     .card.wide-2 { grid-column: span 2; }
-    .card.wide-4 { grid-column: span 4; }
     .card-img-wrap {
       border: 2px solid var(--line);
       background: var(--bg2);
@@ -330,7 +436,11 @@
       height: auto;
       object-fit: contain;
     }
-    .card-title { font-weight: 700; font-size: 16px; }
+    .card-title, h3.card-title {
+      font-weight: 700;
+      font-size: 16px;
+      margin: 0;
+    }
     .card-meta { color: var(--dim); font-size: 13px; }
 
     .workflow-grid {
@@ -348,6 +458,41 @@
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 14px;
+    }
+
+    .faq-list {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+    details.faq-item {
+      background: var(--panel);
+      border: 2px solid var(--line2);
+      box-shadow: 4px 4px 0 var(--shadow);
+      padding: 12px 14px;
+    }
+    details.faq-item summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 16px;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    details.faq-item summary::after {
+      content: "+";
+      color: var(--accent);
+      font-family: 'Press Start 2P', monospace;
+      font-size: 13px;
+    }
+    details.faq-item[open] summary::after { content: "-"; }
+    details.faq-item p {
+      margin: 10px 0 0;
+      color: var(--dim);
+      font-size: 15px;
     }
 
     .code-panel {
@@ -432,12 +577,11 @@
     @media (max-width: 960px) {
       .hero { grid-template-columns: 1fr; }
       .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .card.wide-4 { grid-column: span 2; }
       .workflow-grid, .feat-grid { grid-template-columns: 1fr; }
     }
     @media (max-width: 540px) {
       .gallery-grid { grid-template-columns: 1fr; }
-      .card.wide-2, .card.wide-4 { grid-column: span 1; }
+      .card.wide-2 { grid-column: span 1; }
       .nav-links { display: none; }
     }
   </style>
@@ -447,15 +591,16 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="#top">
-        <img src="favicon.svg" alt="PolyPix64 Cartridge" />
+        <img src="favicon.svg" alt="PolyPix64 Cartridge Logo" width="28" height="28" />
         <span>PolyPix64</span>
         <span class="badge-9999">9999-IN-1</span>
       </a>
-      <nav class="nav-links">
+      <nav class="nav-links" aria-label="Primary navigation">
         <a href="#gallery">Gallery</a>
         <a href="#workflow">Workflow</a>
         <a href="#features">Features</a>
         <a href="#quickstart">Quickstart</a>
+        <a href="#faq">FAQ</a>
       </nav>
       <div class="nav-actions">
         <select id="themeSelect" aria-label="Theme">
@@ -493,13 +638,13 @@
       <div class="frame-box">
         <div class="preview-tabs" id="studioTabs">
           <button type="button" class="preview-tab active" data-src="screenshots/studio-dark.png" data-cap="PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060">Studio</button>
-          <button type="button" class="preview-tab" data-src="screenshots/pixel-lab.png" data-cap="⚡ Pixel Lab — Zero-GPU Tuning, Raw Matte Brush & BEN3 WebGPU">⚡ Pixel Lab + BEN3</button>
-          <button type="button" class="preview-tab" data-src="screenshots/playtest-stage.png" data-cap="🎮 Playtest Stage — WASD Movement, Action Bindings & Hitbox/Pivot">🎮 Playtest</button>
+          <button type="button" class="preview-tab" data-src="screenshots/pixel-lab.png" data-cap="⚡ Pixel Lab — Zero-GPU Tuning, Raw Matte Brush &amp; BEN3 WebGPU">⚡ Pixel Lab + BEN3</button>
+          <button type="button" class="preview-tab" data-src="screenshots/playtest-stage.png" data-cap="🎮 Playtest Stage — WASD Movement, Action Bindings &amp; Hitbox/Pivot">🎮 Playtest</button>
           <button type="button" class="preview-tab" data-src="screenshots/clip-picker.png" data-cap="Clip Picker — Instant 200ms Repacking from Raw Wan 2.2 Frames">Clip Picker</button>
           <button type="button" class="preview-tab" data-src="screenshots/studio-light.png" data-cap="Fami Light Theme — 128×128 Witch Alchemist Sprite">Fami Light</button>
         </div>
         <div class="preview-stage" id="heroPreviewStage" title="Click to zoom">
-          <img id="heroPreviewImg" src="screenshots/studio-dark.png" alt="PolyPix64 Studio UI" />
+          <img id="heroPreviewImg" src="screenshots/studio-dark.png" alt="PolyPix64 Studio UI showing 128x128 Spellblade walk animation" width="1440" height="900" fetchpriority="high" />
         </div>
         <div class="preview-caption">
           <span id="heroPreviewCap">PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060</span>
@@ -516,74 +661,74 @@
       <div class="gallery-grid">
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/anim-hero-walk.gif" data-title="Spellblade Walk (128×128, 8f Wan 2.2 Loop-Lock)">
-            <img src="screenshots/anim-hero-walk.gif" alt="Spellblade Walk Animation" />
+            <img src="screenshots/anim-hero-walk.gif" alt="128x128 Spellblade knight walk cycle GIF generated with Wan 2.2" width="512" height="512" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Spellblade Walk</div>
+          <h3 class="card-title">Spellblade Walk</h3>
           <div class="card-meta">128×128 · 8f @ 10 FPS · Wan 2.2 + BEN3</div>
         </article>
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/anim-hero-attack.gif" data-title="Spellblade Slash (128×128, 8f Wan 2.2 Impact)">
-            <img src="screenshots/anim-hero-attack.gif" alt="Spellblade Slash Animation" />
+            <img src="screenshots/anim-hero-attack.gif" alt="128x128 Spellblade overhead sword slash animation GIF" width="512" height="512" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Spellblade Slash</div>
+          <h3 class="card-title">Spellblade Slash</h3>
           <div class="card-meta">128×128 · 8f @ 12 FPS · Overhead Arc</div>
         </article>
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/anim-alchemist-cast.gif" data-title="Witch Alchemist Cast (128×128, 8f Wan 2.2)">
-            <img src="screenshots/anim-alchemist-cast.gif" alt="Alchemist Cast Animation" />
+            <img src="screenshots/anim-alchemist-cast.gif" alt="128x128 Witch Alchemist emerald spell casting animation GIF" width="512" height="512" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Alchemist Cast</div>
+          <h3 class="card-title">Alchemist Cast</h3>
           <div class="card-meta">128×128 · 8f @ 10 FPS · Emerald Spell</div>
         </article>
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/anim-knight-looplock.gif" data-title="Silver Knight Loop-Lock (128×128, 8f Repacked)">
-            <img src="screenshots/anim-knight-looplock.gif" alt="Silver Knight Walk Animation" />
+            <img src="screenshots/anim-knight-looplock.gif" alt="128x128 Silver Knight loop-locked walk animation GIF" width="512" height="512" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Knight Loop-Lock</div>
+          <h3 class="card-title">Knight Loop-Lock</h3>
           <div class="card-meta">128×128 · 8f @ 10 FPS · First+Last Lock</div>
         </article>
 
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/sample-spellblade.png" data-title="Arcane Spellblade Hero (128×128, 32c)">
-            <img src="screenshots/sample-spellblade.png" alt="Spellblade Sprite" />
+            <img src="screenshots/sample-spellblade.png" alt="128x128 Arcane Spellblade pixel-art character sprite" width="512" height="512" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Arcane Spellblade</div>
+          <h3 class="card-title">Arcane Spellblade</h3>
           <div class="card-meta">128×128 · 32 colours · BEN3 Cutout</div>
         </article>
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/sample-alchemist.png" data-title="Witch Alchemist (128×128, 32c)">
-            <img src="screenshots/sample-alchemist.png" alt="Witch Alchemist Sprite" />
+            <img src="screenshots/sample-alchemist.png" alt="128x128 Witch Alchemist pixel-art RPG sprite" width="512" height="512" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Witch Alchemist</div>
+          <h3 class="card-title">Witch Alchemist</h3>
           <div class="card-meta">128×128 · 3/4 SE · BEN3 + Matte Brush</div>
         </article>
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/sample-mecha-boss.png" data-title="Dieselpunk Mech Boss (128×128, 32c)">
-            <img src="screenshots/sample-mecha-boss.png" alt="Dieselpunk Mech Sprite" />
+            <img src="screenshots/sample-mecha-boss.png" alt="128x128 Dieselpunk Mech Boss pixel-art sprite" width="512" height="512" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Dieselpunk Mech</div>
+          <h3 class="card-title">Dieselpunk Mech</h3>
           <div class="card-meta">128×128 · 3/4 SE · 32-bit Era</div>
         </article>
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/sample-tile-64.png" data-title="Mossy Rune Stone Floor (64×64 Seamless 3×3)">
-            <img src="screenshots/sample-tile-64.png" alt="Mossy Rune Stone Tile" />
+            <img src="screenshots/sample-tile-64.png" alt="64x64 seamless mossy rune stone floor tile 3x3 preview" width="576" height="576" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">Seamless Rune Tile</div>
+          <h3 class="card-title">Seamless Rune Tile</h3>
           <div class="card-meta">64×64 per tile · 3×3 Offset Blend</div>
         </article>
 
         <article class="card wide-2">
           <div class="card-img-wrap" data-zoom="screenshots/sample-turnaround-4dir.png" data-title="4-Direction RPG Turnaround (128×128 per direction)">
-            <img src="screenshots/sample-turnaround-4dir.png" alt="4-Direction Turnaround" />
+            <img src="screenshots/sample-turnaround-4dir.png" alt="128x128 4-direction RPG character turnaround sheet" width="1024" height="256" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">4-Direction RPG Turnaround</div>
+          <h3 class="card-title">4-Direction RPG Turnaround</h3>
           <div class="card-meta">128×128 per facing · Reference-locked palette &amp; silhouette</div>
         </article>
         <article class="card wide-2">
           <div class="card-img-wrap" data-zoom="screenshots/sample-ben3-before-after.png" data-title="BEN3 AI Background Eraser Pipeline">
-            <img src="screenshots/sample-ben3-before-after.png" alt="BEN3 Before and After" />
+            <img src="screenshots/sample-ben3-before-after.png" alt="BEN3 WebGPU AI background removal before and after comparison" width="1200" height="440" loading="lazy" decoding="async" />
           </div>
-          <div class="card-title">BEN3 AI Background Eraser</div>
+          <h3 class="card-title">BEN3 AI Background Eraser</h3>
           <div class="card-meta">1024px Raw AI → Browser WebGPU Alpha Matte → Crisp 128px Cutout</div>
         </article>
       </div>
@@ -597,17 +742,17 @@
       <div class="workflow-grid">
         <div class="card">
           <div class="step-num">STEP 01 · GENERATE / ANIMATE</div>
-          <div class="card-title">ComfyUI or Cloud BYOK</div>
+          <h3 class="card-title">ComfyUI or Cloud BYOK</h3>
           <div class="card-meta">Create sprites up to 1024px, 4/8-dir turnarounds, seamless tiles, or 4-step Wan 2.2 I2V-A14B MoE animations with First+Last Frame Loop Lock.</div>
         </div>
         <div class="card">
           <div class="step-num">STEP 02 · ⚡ PIXEL LAB + BEN3</div>
-          <div class="card-title">Zero-GPU Refinement</div>
+          <h3 class="card-title">Zero-GPU Refinement</h3>
           <div class="card-meta">Re-quantize in Oklab, tune Bayer/Floyd dithering, erase backgrounds with Browser WebGPU BEN3 ONNX, paint Keep/Erase matte strokes, and lock shimmer with Anti-Boil.</div>
         </div>
         <div class="card">
           <div class="step-num">STEP 03 · PLAYTEST &amp; EXPORT</div>
-          <div class="card-title">Ship Straight to Your Engine</div>
+          <h3 class="card-title">Ship Straight to Your Engine</h3>
           <div class="card-meta">Test animations live in 🎮 Playtest Stage with Hitbox/Pivot overlays, then export `.ase`, Godot `.tres`, RPG Maker `$character.png`, Tiled `.tsx`, Unity Slices, or 1-click Live Sync.</div>
         </div>
       </div>
@@ -620,27 +765,27 @@
       </div>
       <div class="feat-grid">
         <div class="card">
-          <div class="card-title">Wan 2.2 14B MoE Video Animation</div>
+          <h3 class="card-title">Wan 2.2 14B MoE Video Animation</h3>
           <div class="card-meta">Dual High/Low Q4_K_S GGUF + LightX2V 4-step + Pixel-Animate LoRA, interactive Clip Frame Picker, and 1-click motion prompt enhancer.</div>
         </div>
         <div class="card">
-          <div class="card-title">BEN3 AI Background Eraser</div>
+          <h3 class="card-title">BEN3 AI Background Eraser</h3>
           <div class="card-meta">On-demand `geek-at/BEN3-ONNX` inference via WebGPU/WASM in your browser (with ComfyUI `RMBG`/`BEN3` fallback) and cached `ai_mask.png` re-thresholding.</div>
         </div>
         <div class="card">
-          <div class="card-title">Pro Pixel Editor &amp; Timeline</div>
+          <h3 class="card-title">Pro Pixel Editor &amp; Timeline</h3>
           <div class="card-meta">Marquee/Wand/Lasso selections, symmetry guides, multi-layer opacity, named tags, per-frame durations, onion skin, and `.pp64` single-file project archives.</div>
         </div>
         <div class="card">
-          <div class="card-title">16 &amp; 47-Tile Blob Auto-Tiles</div>
+          <h3 class="card-title">16 &amp; 47-Tile Blob Auto-Tiles</h3>
           <div class="card-meta">Flat Ground Blend &amp; Raised Ledge modes plus Multi-Tile Biome Sheets tested live on an interactive 9×7 paint grid.</div>
         </div>
         <div class="card">
-          <div class="card-title">Engine-Ready Exporters</div>
+          <h3 class="card-title">Engine-Ready Exporters</h3>
           <div class="card-meta">Binary Aseprite `.ase`, Godot 4 `SpriteFrames` &amp; `TileSet` `.tres`, RPG Maker MV/VX Ace, Tiled `.tsx`, Phaser, Unity, WebP, APNG, GIF, and Live Sync.</div>
         </div>
         <div class="card">
-          <div class="card-title">CLI + 23-Tool MCP Server</div>
+          <h3 class="card-title">CLI + 23-Tool MCP Server</h3>
           <div class="card-meta">Automate batch pixelation (`*.png`) or connect Claude, Cursor, or Codex directly to `polypix64 mcp` over stdio JSON-RPC.</div>
         </div>
       </div>
@@ -660,7 +805,40 @@
           </div>
           <button type="button" id="btnCopyCmd">📋 Copy</button>
         </div>
-        <pre id="quickCode"></pre>
+        <pre id="quickCode"># Start PolyPix64 Studio on http://127.0.0.1:8000
+.\polypix64-v1.5.1-windows-x86_64.exe serve
+
+# Or try 100% offline with the 9999-in-1 Demo Chip:
+.\polypix64-v1.5.1-windows-x86_64.exe serve --mock</pre>
+      </div>
+    </section>
+
+    <section id="faq">
+      <div class="sec-head">
+        <h2>Frequently Asked Questions</h2>
+        <span class="sec-sub">Local GPU, BEN3 ONNX, Game Engine Exports &amp; MCP</span>
+      </div>
+      <div class="faq-list">
+        <details class="faq-item" open>
+          <summary>Does PolyPix64 require a cloud subscription?</summary>
+          <p>No. PolyPix64 is free, open-source, and runs locally as a ~13 MB Rust binary connected to your own ComfyUI instance (External or Managed), or offline with the built-in 9999-in-1 Demo Chip (<code>--mock</code>). Optional Cloud BYOK providers are also supported if you bring your own API key.</p>
+        </details>
+        <details class="faq-item">
+          <summary>What GPU and VRAM do I need for Wan 2.2 sprite animation?</summary>
+          <p>All showcase sprites and 8-frame Wan 2.2 I2V-A14B MoE animations on this page were generated locally on an NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM) using Q4_K_S GGUF weights, LightX2V 4-step LoRAs, and the <code>Wan2-2-pixel-animate</code> LoRA.</p>
+        </details>
+        <details class="faq-item">
+          <summary>How does the BEN3 AI background eraser work?</summary>
+          <p>PolyPix64 downloads the ~217 MB BEN3 FP16 ONNX model on demand and runs segmentation in your browser via WebGPU or WASM (with automatic fallback to ComfyUI RMBG/BEN3 nodes). Alpha mattes are cached per asset so tolerance and edge erosion updates happen instantaneously.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Which game engines can PolyPix64 export to?</summary>
+          <p>PolyPix64 exports binary Aseprite (<code>.ase</code> with animation tags), Godot 4 <code>SpriteFrames</code> &amp; <code>TileSet</code> (<code>.tres</code>), Tiled (<code>.tsx</code>), RPG Maker MV/MZ and VX Ace sheets, Phaser JSON, Unity sprite slices, animated WebP/APNG/GIF, and 1-click Live Sync directly into your project folder.</p>
+        </details>
+        <details class="faq-item">
+          <summary>Can AI coding agents control PolyPix64 via MCP?</summary>
+          <p>Yes. Run <code>polypix64 mcp</code> to expose 23 stdio JSON-RPC tools (including <code>generate_sprite</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>make_biome_tileset</code>, <code>reprocess_asset</code>, and <code>export_asset</code>) plus <code>polypix64://guide</code> to Claude Desktop, Claude Code, Cursor, or Codex.</p>
+        </details>
       </div>
     </section>
   </main>

@@ -17,7 +17,7 @@ use base64::Engine;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -669,6 +669,8 @@ fn decode_b64(s: &str) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
 fn err500(e: anyhow::Error) -> (StatusCode, Json<Value>) {
     let status = if e.is::<crate::asset_paths::PathPolicyError>() {
         StatusCode::BAD_REQUEST
+    } else if e.is::<crate::asset_paths::AssetNotFound>() {
+        StatusCode::NOT_FOUND
     } else { StatusCode::INTERNAL_SERVER_ERROR };
     (status, Json(json!({ "detail": e.to_string() })))
 }
@@ -770,21 +772,25 @@ fn load_web_bytes(web_dir: &Option<PathBuf>, rel: &str) -> Option<Vec<u8>> {
 }
 
 async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>) -> Response {
-    let rel = Path::new(&path);
-    if rel
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
-        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
-    }
-    let cfg = st.config.read().await;
-    let target = cfg.assets_dir_path().join(rel);
-    match tokio::fs::read(&target).await {
-        Ok(bytes) => {
-            let mime = mime_guess::from_path(&target).first_or_octet_stream().to_string();
-            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
-        }
-        Err(_) => (StatusCode::NOT_FOUND, "file not found").into_response(),
+    use crate::asset_paths::{file_in, stored_file_in, AssetId, PathPolicyError};
+    let cfg = st.config.read().await.clone();
+    let read = move || {
+        let invalid = (StatusCode::BAD_REQUEST, "invalid path");
+        let missing = (StatusCode::NOT_FOUND, "file not found");
+        let (aid, rel) = path.split_once('/').ok_or(invalid)?;
+        let id = AssetId::parse(aid).map_err(|_| invalid)?;
+        let (dir, _) = id.record(&cfg.assets_dir_path()).map_err(|_| missing)?;
+        let mut components = rel.split('/');
+        let filename = components.next_back().ok_or(invalid)?;
+        let dir = components.try_fold(dir, |dir, leaf| file_in(&dir, leaf)).map_err(|_| invalid)?;
+        let target = stored_file_in(&dir, filename).map_err(|e| if e.is::<PathPolicyError>() { invalid } else { missing })?;
+        let bytes = std::fs::read(&target).map_err(|_| missing)?;
+        let mime = mime_guess::from_path(&target).first_or_octet_stream().to_string();
+        Ok::<_, (StatusCode, &str)>(([(header::CONTENT_TYPE, mime)], bytes))
+    };
+    match tokio::task::spawn_blocking(read).await {
+        Ok(result) => result.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -2138,6 +2144,27 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let val: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
         (status, val)
+    }
+
+    #[tokio::test]
+    async fn gallery_routes_respect_stored_identity() {
+        let (st, _temp) = test_state(ConnectionMode::Mock);
+        let assets = st.config.read().await.assets_dir_path();
+        let dir = assets.join("PaperFox");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), br#"{"id":"PaperFox"}"#).unwrap();
+        std::fs::write(dir.join("source.png"), b"fixture").unwrap();
+        std::fs::write(dir.join("Paper Fox (青).ase"), b"legacy").unwrap();
+        let app = build_router(st);
+        let get = |path| app.clone().oneshot(Request::builder().uri(path).body(Body::empty()).unwrap());
+        assert_eq!(get("/files/PaperFox/source.png").await.unwrap().status(), StatusCode::OK);
+        let historical = get("/files/PaperFox/Paper%20Fox%20(%E9%9D%92).ase").await.unwrap();
+        assert_eq!(historical.status(), StatusCode::OK);
+        assert_eq!(axum::body::to_bytes(historical.into_body(), 32).await.unwrap().as_ref(), b"legacy");
+        if !assets.join("paperfox").exists() { std::fs::rename(dir, assets.join("paperfox")).unwrap(); }
+        assert_eq!(get("/files/paperfox/source.png").await.unwrap().status(), StatusCode::NOT_FOUND);
+        let (status, _) = post_json(&app, "/api/assets/paperfox/versions/1/activate", json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

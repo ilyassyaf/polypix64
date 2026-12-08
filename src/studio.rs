@@ -802,7 +802,7 @@ fn random_seed(seed: Option<u64>) -> u64 {
 }
 
 fn load_highres_source_asset(assets_dir: &Path, aid: &str) -> Result<Option<RgbaImage>> {
-    let dir = AssetId::parse(aid)?.directory(assets_dir)?;
+    let Some((dir, _)) = AssetId::parse(aid)?.optional_record(assets_dir)? else { return Ok(None); };
     let raw_bytes = match std::fs::read(file_in(&dir, "source.png")?) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -2408,6 +2408,7 @@ impl StudioService {
     }
 
     pub async fn animate_video(&self, req: VideoReq) -> Result<Value> {
+        if let Some(sid) = &req.source_asset_id { validate_asset_id(sid)?; }
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
         let data_dir = cfg.data_dir_path();
@@ -2867,11 +2868,7 @@ impl StudioService {
             let aid = aid_owned.as_str();
             let data_dir = cfg.data_dir_path();
             let assets_dir = cfg.assets_dir_path();
-            let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-            let meta_path = dir.join("meta.json");
-            let raw_meta = std::fs::read_to_string(&meta_path)
-                .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-            let mut meta: Value = serde_json::from_str(&raw_meta)?;
+            let (dir, mut meta) = AssetId::parse(aid)?.record(&assets_dir)?;
         let raw_files: Vec<String> = meta
             .get("raw_frame_files")
             .and_then(|v| v.as_array())
@@ -3149,15 +3146,11 @@ impl StudioService {
     /// Continue a 360-degree turntable spin from the last raw frame of an existing turnaround
     /// asset, appending the newly generated frames onto `raw_frame_files` and repacking.
     pub async fn continue_turntable_spin(&self, aid: &str, seed_override: Option<u64>) -> Result<Value> {
-        validate_asset_id(aid)?;
+        let id = AssetId::parse(aid)?;
         let cfg = self.config.read().await.clone();
         let s = &cfg.pipeline;
         let assets_dir = cfg.assets_dir_path();
-        let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-        let meta_path = dir.join("meta.json");
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+        let (dir, mut meta) = id.record(&assets_dir)?;
 
         let mut raw_files: Vec<String> = meta
             .get("raw_frame_files")
@@ -3244,7 +3237,7 @@ impl StudioService {
         for rf in new_frames.into_iter().skip(1) {
             let idx = raw_files.len();
             let rnm = format!("raw_{idx:02}.png");
-            std::fs::write(dir.join(&rnm), pipeline::encode(&rf)?)?;
+            std::fs::write(file_in(&dir, &rnm)?, pipeline::encode(&rf)?)?;
             raw_files.push(rnm);
         }
 
@@ -3257,7 +3250,7 @@ impl StudioService {
             obj.insert("raw_frame_files".into(), json!(raw_files));
             obj.insert("selected_indices".into(), json!(new_indices));
         }
-        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+        std::fs::write(file_in(&dir, "meta.json")?, serde_json::to_string_pretty(&meta)?)?;
 
         self.repack_video_asset(
             aid,
@@ -3274,13 +3267,10 @@ impl StudioService {
     }
 
     pub async fn reprocess_asset(&self, aid: &str, req: ReprocessReq) -> Result<Value> {
-        validate_asset_id(aid)?;
+        let id = AssetId::parse(aid)?;
         let cfg = self.config.read().await.clone();
         let assets_dir = cfg.assets_dir_path();
-        let meta_path = file_in(&AssetId::parse(aid)?.directory(&assets_dir)?, "meta.json")?;
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let pre_meta: Value = serde_json::from_str(&raw_meta)?;
+        let (pre_dir, pre_meta) = id.record(&assets_dir)?;
         let kind = pre_meta
             .get("kind")
             .and_then(|v| v.as_str())
@@ -3333,12 +3323,11 @@ impl StudioService {
 
         // Option C: if AI (BEN3) is requested without a browser ONNX mask or cached mask, try ComfyUI BEN3 node
         let mut req = req;
-        let pre_dir = AssetId::parse(aid)?.directory(&assets_dir)?;
         if req.key_mode.as_deref() == Some("ai_ben3")
             && req.ai_mask_b64.is_none()
-            && !pre_dir.join("ai_mask.png").exists()
+            && !file_in(&pre_dir, "ai_mask.png")?.exists()
         {
-            if let Ok(raw_bytes) = std::fs::read(pre_dir.join("source.png")) {
+            if let Ok(raw_bytes) = std::fs::read(file_in(&pre_dir, "source.png")?) {
                 if let Ok(raw_img) = pipeline::decode(&raw_bytes) {
                     if let Ok(Some(alpha_img)) = self.comfy.run_comfy_ben3_alpha(&raw_img).await {
                         if let Ok(png) = pipeline::encode(&alpha_img) {
@@ -4387,14 +4376,10 @@ impl StudioService {
     }
 
     pub async fn activate_asset_version(&self, aid: &str, v: u32) -> Result<Value> {
-        validate_asset_id(aid)?;
+        let id = AssetId::parse(aid)?;
         let cfg = self.config.read().await.clone();
         let assets_dir = cfg.assets_dir_path();
-        let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-        let meta_path = dir.join("meta.json");
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+        let (dir, mut meta) = id.record(&assets_dir)?;
 
         let params = meta
             .get("versions")
@@ -4415,19 +4400,15 @@ impl StudioService {
             obj.insert("active_version".into(), json!(v));
             obj.insert("rev".into(), json!(next_rev));
         }
-        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+        std::fs::write(file_in(&dir, "meta.json")?, serde_json::to_string_pretty(&meta)?)?;
         Ok(to_public(&assets_dir, meta))
     }
 
     pub async fn delete_asset_version(&self, aid: &str, v: u32) -> Result<Value> {
-        validate_asset_id(aid)?;
+        let id = AssetId::parse(aid)?;
         let cfg = self.config.read().await.clone();
         let assets_dir = cfg.assets_dir_path();
-        let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-        let meta_path = dir.join("meta.json");
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+        let (dir, mut meta) = id.record(&assets_dir)?;
 
         let cur_active = meta.get("active_version").and_then(|x| x.as_u64()).unwrap_or(1) as u32;
         let versions_arr = meta
@@ -4473,11 +4454,12 @@ impl StudioService {
             }
         }
 
-        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+        std::fs::write(file_in(&dir, "meta.json")?, serde_json::to_string_pretty(&meta)?)?;
         Ok(to_public(&assets_dir, meta))
     }
 
     pub async fn turnaround(&self, req: TurnaroundReq) -> Result<Value> {
+        if let Some(sid) = &req.source_asset_id { validate_asset_id(sid)?; }
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
         let data_dir = cfg.data_dir_path();
@@ -5391,45 +5373,34 @@ impl StudioService {
             }
         } else {
             if let Some(sid) = source_id {
-                let sdir = sid.directory(&cfg.assets_dir_path())?;
-                if let Ok(mbytes) = std::fs::read(file_in(&sdir, "meta.json")?) {
-                    if let Ok(mval) = serde_json::from_slice::<Value>(&mbytes) {
-                        let is_turn = mval.get("kind").and_then(|v| v.as_str()) == Some("turnaround");
-                        let gc = mval.get("grid_cols").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                        let gr = mval.get("grid_rows").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                        if is_turn {
-                            let raw_files: Vec<String> = mval
-                                .get("raw_frame_files")
-                                .and_then(|v| v.as_array())
-                                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-                                .unwrap_or_default();
-                            let sel_idx: Vec<usize> = mval
-                                .get("selected_indices")
-                                .and_then(|v| v.as_array())
-                                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|u| u as usize)).collect())
-                                .unwrap_or_default();
-                            if !raw_files.is_empty() && sel_idx.len() == dirs as usize {
-                                for &idx in &sel_idx {
-                                    if let Some(rf_name) = raw_files.get(idx) {
-                                        if let Ok(rb) = std::fs::read(file_in(&sdir, rf_name)?) {
-                                            if let Ok(rim) = pipeline::decode(&rb) {
-                                                let bk = pipeline::dominant_border_color(&rim);
-                                                let k = pipeline::defringe_matte(&pipeline::chroma_key(&rim, Some(bk), use_tol, use_erode, "smart"), bk, 0.85);
-                                                dir_plates.push(pipeline::trim(&k, 0));
-                                            }
+                if let Some((sdir, mval)) = sid.optional_record(&cfg.assets_dir_path())? {
+                    let is_turn = mval["kind"].as_str() == Some("turnaround");
+                    let gc = mval["grid_cols"].as_u64().unwrap_or(0) as u32;
+                    let gr = mval["grid_rows"].as_u64().unwrap_or(0) as u32;
+                    if is_turn {
+                        let raw_files: Vec<&str> = mval["raw_frame_files"].as_array().into_iter()
+                            .flatten().filter_map(Value::as_str).collect();
+                        let sel_idx: Vec<usize> = mval["selected_indices"].as_array().into_iter()
+                            .flatten().filter_map(Value::as_u64).map(|i| i as usize).collect();
+                        if !raw_files.is_empty() && sel_idx.len() == dirs as usize {
+                            for idx in sel_idx {
+                                if let Some(name) = raw_files.get(idx) {
+                                    if let Ok(rb) = std::fs::read(file_in(&sdir, name)?) {
+                                        if let Ok(rim) = pipeline::decode(&rb) {
+                                            let bk = pipeline::dominant_border_color(&rim);
+                                            let k = pipeline::defringe_matte(&pipeline::chroma_key(&rim, Some(bk), use_tol, use_erode, "smart"), bk, 0.85);
+                                            dir_plates.push(pipeline::trim(&k, 0));
                                         }
                                     }
                                 }
-                            } else if gc == grid_cols && gr == grid_rows {
-                                if let Ok(sbytes) = std::fs::read(file_in(&sdir, "source.png")?) {
-                                    if let Ok(raw_grid) = pipeline::decode(&sbytes) {
-                                        turnaround_raw_grid = Some(raw_grid);
-                                        for i in 0..dirs {
-                                            if let Ok(fb) = std::fs::read(file_in(&sdir, &format!("frame_{i:02}.png"))?) {
-                                                if let Ok(fim) = pipeline::decode(&fb) {
-                                                    dir_plates.push(fim);
-                                                }
-                                            }
+                            }
+                        } else if gc == grid_cols && gr == grid_rows {
+                            if let Ok(sbytes) = std::fs::read(file_in(&sdir, "source.png")?) {
+                                if let Ok(raw_grid) = pipeline::decode(&sbytes) {
+                                    turnaround_raw_grid = Some(raw_grid);
+                                    for i in 0..dirs {
+                                        if let Ok(fb) = std::fs::read(file_in(&sdir, &format!("frame_{i:02}.png"))?) {
+                                            if let Ok(fim) = pipeline::decode(&fb) { dir_plates.push(fim); }
                                         }
                                     }
                                 }
@@ -5475,24 +5446,25 @@ impl StudioService {
                         video_size,
                     })
                     .await;
-                if let Ok(ref res) = t_res {
-                    let assets_dir = cfg.assets_dir_path();
+                if let Ok(res) = t_res {
                     if let Some(tid) = res.get("id").and_then(|v| v.as_str()) {
-                        if let Ok(sbytes) = std::fs::read(assets_dir.join(tid).join("source.png")) {
+                        let (dir, record) = AssetId::parse(tid)?.record(&cfg.assets_dir_path())?;
+                        if let Ok(sbytes) = std::fs::read(file_in(&dir, "source.png")?) {
                             if let Ok(raw_grid) = pipeline::decode(&sbytes) {
                                 turnaround_raw_grid = Some(raw_grid);
                             }
                         }
-                    }
-                    let f_urls = res["frame_urls"].as_array().cloned().unwrap_or_default();
-                    for u in f_urls.iter().take(dirs as usize) {
-                        let rel = u.as_str().unwrap_or("").trim_start_matches("/files/");
-                        let rel_clean = rel.split('?').next().unwrap_or(rel);
-                        if let Ok(bytes) = std::fs::read(assets_dir.join(rel_clean)) {
-                            if let Ok(im) = pipeline::decode(&bytes) {
-                                dir_plates.push(im);
+                        if let Some(frames) = record["frame_files"].as_array() {
+                            for name in frames.iter().take(dirs as usize).filter_map(Value::as_str) {
+                                if let Ok(bytes) = std::fs::read(file_in(&dir, name)?) {
+                                    if let Ok(im) = pipeline::decode(&bytes) { dir_plates.push(im); }
+                                }
                             }
                         }
+                    }
+                } else if let Err(e) = t_res {
+                    if e.is::<crate::asset_paths::PathPolicyError>() || e.is::<crate::asset_paths::AssetNotFound>() {
+                        return Err(e);
                     }
                 }
             }
@@ -6015,22 +5987,11 @@ impl StudioService {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(aid) = name.to_str() else { continue; };
-            let Ok(dir) = AssetId::parse(aid).and_then(|id| id.directory(&assets_dir)) else { continue; };
-            let Ok(meta_path) = file_in(&dir, "meta.json") else { continue; };
-            if !meta_path.is_file() {
-                continue;
+            let Ok((_, meta)) = AssetId::parse(aid).and_then(|id| id.record(&assets_dir)) else { continue; };
+            if let Some(k) = kind.filter(|x| !x.is_empty()) {
+                if meta["kind"].as_str() != Some(k) { continue; }
             }
-            if let Ok(raw) = std::fs::read_to_string(&meta_path) {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    if v.get("id").and_then(Value::as_str) != Some(aid) { continue; }
-                    if let Some(k) = kind.filter(|x| !x.is_empty()) {
-                        if v.get("kind").and_then(|x| x.as_str()) != Some(k) {
-                            continue;
-                        }
-                    }
-                    items.push(to_public(&assets_dir, v));
-                }
-            }
+            items.push(to_public(&assets_dir, meta));
         }
         items.sort_by(|a, b| {
             let ta = a.get("created").and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -6047,12 +6008,8 @@ impl StudioService {
             let cfg = self.config.read().await;
             cfg.assets_dir_path()
         };
-        let dir = id.directory(&assets_dir).ok()?;
-        let meta_path = file_in(&dir, "meta.json").ok()?;
-        let raw = std::fs::read_to_string(meta_path).ok()?;
-        let v = serde_json::from_str::<Value>(&raw).ok()?;
-        if v.get("id").and_then(Value::as_str) != Some(aid) { return None; }
-        Some(to_public(&assets_dir, v))
+        let (_, meta) = id.record(&assets_dir).ok()?;
+        Some(to_public(&assets_dir, meta))
     }
 
     pub async fn delete_asset(&self, aid: &str) -> bool {
@@ -6061,10 +6018,7 @@ impl StudioService {
             let cfg = self.config.read().await;
             cfg.assets_dir_path()
         };
-        let Ok(dir) = id.directory(&assets_dir) else { return false; };
-        let Ok(meta) = file_in(&dir, "meta.json") else { return false; };
-        let Some(record) = std::fs::read(meta).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false; };
-        if record.get("id").and_then(Value::as_str) != Some(aid) { return false; }
+        let Ok((dir, _)) = id.record(&assets_dir) else { return false; };
         std::fs::remove_dir_all(dir).is_ok()
     }
 }
@@ -7036,6 +6990,9 @@ fn pack_video_selection(
 }
 
 #[cfg(test)]
+mod gallery_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -7381,6 +7338,7 @@ mod tests {
         let sid = "20261208-000000-hrtest";
         let sdir = assets_dir.join(sid);
         std::fs::create_dir_all(&sdir).unwrap();
+        std::fs::write(sdir.join("meta.json"), json!({"id": sid}).to_string()).unwrap();
         let mut hr = RgbaImage::from_pixel(256, 256, Rgba([0, 255, 0, 255]));
         for y in 64..192 {
             for x in 96..160 {

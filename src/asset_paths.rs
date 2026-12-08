@@ -1,5 +1,6 @@
 //! Names persisted in a gallery are not paths or user-facing titles.
 use anyhow::Result;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -27,6 +28,16 @@ impl std::fmt::Display for PathPolicyError {
 }
 impl std::error::Error for PathPolicyError {}
 
+#[derive(Debug)]
+pub(crate) struct AssetNotFound(String);
+
+impl std::fmt::Display for AssetNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Asset {} not found", self.0)
+    }
+}
+impl std::error::Error for AssetNotFound {}
+
 impl<'a> AssetId<'a> {
     pub(crate) fn parse(value: &'a str) -> Result<Self> {
         if value.is_empty()
@@ -45,6 +56,26 @@ impl<'a> AssetId<'a> {
         let path = assets.join(self.0);
         reject_link(&path)?;
         Ok(path)
+    }
+
+    /// The persisted ID, not the filesystem's case folding, determines identity.
+    pub(crate) fn optional_record(self, assets: &Path) -> Result<Option<(PathBuf, Value)>> {
+        let dir = self.directory(assets)?;
+        let bytes = match fs::read(file_in(&dir, "meta.json")?) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let meta: Value = serde_json::from_slice(&bytes)?;
+        if meta["id"].as_str() != Some(self.0) {
+            return Err(AssetNotFound(self.0.to_owned()).into());
+        }
+        Ok(Some((dir, meta)))
+    }
+
+    pub(crate) fn record(self, assets: &Path) -> Result<(PathBuf, Value)> {
+        self.optional_record(assets)?
+            .ok_or_else(|| AssetNotFound(self.0.to_owned()).into())
     }
 }
 
@@ -148,6 +179,34 @@ pub(crate) fn file_in(dir: &Path, filename: &str) -> Result<PathBuf> {
     reject_link(dir)?;
     reject_link(&out)?;
     Ok(out)
+}
+
+pub(crate) fn stored_file_in(dir: &Path, filename: &str) -> Result<PathBuf> {
+    if validate_filename(filename).is_ok() {
+        return file_in(dir, filename);
+    }
+    // Older records used display names (including spaces and Unicode) for some
+    // artifacts. Only accept an exact, already-stored entry, never join such
+    // request text to a path or relax the filename policy for new writes.
+    if filename.is_empty()
+        || filename.starts_with('.')
+        || filename.ends_with(['.', ' '])
+        || filename.contains([':', '/', '\\'])
+        || filename.chars().any(char::is_control)
+        || reserved_stem(filename)
+    {
+        return Err(PathPolicyError("Invalid gallery filename").into());
+    }
+    reject_link(dir)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == std::ffi::OsStr::new(filename) {
+            let path = entry.path();
+            reject_link(&path)?;
+            return Ok(path);
+        }
+    }
+    Err(io::Error::from(io::ErrorKind::NotFound).into())
 }
 
 pub(crate) fn export_slug(title: &str) -> String {

@@ -344,6 +344,34 @@ impl Default for BiomeReq {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct IsoTileReq {
+    pub prompt: String,
+    pub side_prompt: String,
+    pub size: u32,
+    pub thickness: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub era: String,
+    pub mode: String,
+    pub band: f32,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub dither: bool,
+    pub dither_method: Option<String>,
+    pub color_space: Option<String>,
+    pub seed: Option<u64>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+    pub image_bytes: Option<Vec<u8>>,
+}
+
 impl Default for TileReq {
     fn default() -> Self {
         Self {
@@ -463,6 +491,7 @@ pub struct VideoReq {
     pub anti_boil: f32,
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
+    pub iso_diagonals: bool,
 }
 
 impl Default for VideoReq {
@@ -505,6 +534,7 @@ impl Default for VideoReq {
             anti_boil: 0.0,
             non_humanoid: false,
             source_asset_id: None,
+            iso_diagonals: false,
         }
     }
 }
@@ -576,6 +606,7 @@ pub struct ReprocessReq {
     pub symmetry: Option<String>,
     pub keep_palette: Option<bool>,
     pub blend_palette: Option<bool>,
+    pub thickness: Option<u32>,
     // Animation / Turnaround / Video
     pub frames: Option<u32>,
     pub selected_indices: Option<Vec<usize>>,
@@ -630,6 +661,7 @@ pub struct TurnaroundReq {
     pub erode_px: Option<u32>,
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
+    pub iso_diagonals: bool,
 }
 
 impl Default for TurnaroundReq {
@@ -662,6 +694,7 @@ impl Default for TurnaroundReq {
             erode_px: None,
             non_humanoid: false,
             source_asset_id: None,
+            iso_diagonals: false,
         }
     }
 }
@@ -728,6 +761,7 @@ pub struct DirectionalPackReq {
     pub init_bytes: Option<Vec<u8>>,
     pub turnaround_frames: Vec<Vec<u8>>,
     pub source_asset_id: Option<String>,
+    pub iso_diagonals: bool,
 }
 
 fn new_id() -> String {
@@ -1409,6 +1443,264 @@ impl StudioService {
                 "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             }),
         )
+    }
+
+    pub async fn make_iso_tile(&self, req: IsoTileReq) -> Result<Value> {
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let tile_w = (req.size.clamp(16, 256) / 2).max(8) * 2;
+        let tile_h = tile_w / 2;
+        let thickness = req.thickness.min(64);
+        let colors = req.colors.clamp(2, 64);
+        let mode = if matches!(req.mode.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+            req.mode.as_str()
+        } else {
+            "offset_blend"
+        };
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req
+            .dither_method
+            .as_deref()
+            .unwrap_or(if req.dither { "bayer4" } else { "none" });
+        let omode = req
+            .outline_mode
+            .as_deref()
+            .unwrap_or(if req.outline { &s.outline_mode } else { "none" });
+        let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
+        let base_seed = random_seed(req.seed);
+        let fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+
+        let (raw_top, used_prompt) = if let Some(bytes) = req.image_bytes.as_ref() {
+            let decoded = pipeline::decode(bytes)?;
+            let label = if req.prompt.trim().is_empty() {
+                "canvas isometric tile".to_string()
+            } else {
+                req.prompt.trim().to_string()
+            };
+            (decoded, label)
+        } else {
+            if req.prompt.trim().is_empty() && req.custom_prompt.trim().is_empty() {
+                anyhow::bail!("prompt or image_bytes is required for isometric tile");
+            }
+            let p = if req.raw_prompt {
+                if !req.custom_prompt.trim().is_empty() {
+                    req.custom_prompt.trim().to_string()
+                } else {
+                    req.prompt.trim().to_string()
+                }
+            } else if !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                prompt::apply_prompt_template(
+                    prompt::build_tile_role_prompt(
+                        &req.prompt,
+                        prompt::TileRole::FlatGround,
+                        colors as u32,
+                        tile_w,
+                        "",
+                        &req.era,
+                        "even",
+                        "",
+                    ),
+                    &s.prompt_prefix,
+                    &s.prompt_suffix,
+                )
+            };
+            let imgs = self
+                .run_image_gen(
+                    &cfg,
+                    WorkflowParams {
+                        prompt: p.clone(),
+                        width: 1024,
+                        height: 1024,
+                        seed: base_seed,
+                        steps: req.steps,
+                        cfg: req.cfg,
+                        batch: 1,
+                        init_image: None,
+                        mask_image: None,
+                        denoise: 1.0,
+                        unet: None,
+                        clip: None,
+                        vae: None,
+                        lora: None,
+                        lora_strength: req.lora_strength,
+                        sampler: None,
+                        scheduler: None,
+                        shift: None,
+                        negative_prompt: req.negative_prompt.clone(),
+                    },
+                )
+                .await?;
+            let img = imgs
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("iso tile returned no image"))?;
+            (img, p)
+        };
+
+        let raw_side = if thickness > 0 && !req.side_prompt.trim().is_empty() {
+            let sp = prompt::apply_prompt_template(
+                prompt::build_tile_role_prompt(
+                    req.side_prompt.trim(),
+                    prompt::TileRole::RaisedTerrain,
+                    colors as u32,
+                    tile_w,
+                    "",
+                    &req.era,
+                    "even",
+                    "",
+                ),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            );
+            self.run_image_gen(
+                &cfg,
+                WorkflowParams {
+                    prompt: sp,
+                    width: 1024,
+                    height: 1024,
+                    seed: base_seed.wrapping_add(17),
+                    steps: req.steps,
+                    cfg: req.cfg,
+                    batch: 1,
+                    init_image: None,
+                    mask_image: None,
+                    denoise: 1.0,
+                    unet: None,
+                    clip: None,
+                    vae: None,
+                    lora: None,
+                    lora_strength: req.lora_strength,
+                    sampler: None,
+                    scheduler: None,
+                    shift: None,
+                    negative_prompt: req.negative_prompt.clone(),
+                },
+            )
+            .await?
+            .into_iter()
+            .next()
+        } else {
+            None
+        };
+
+        let (top_tile, tmeta, _raw_seam) = pipeline::pixelate_seamless_tile(
+            &raw_top,
+            tile_w,
+            colors,
+            fixed_pal.as_deref(),
+            req.dither,
+            use_cs,
+            Some(use_dm),
+            mode,
+            req.band.clamp(0.05, 0.45),
+        );
+        let side_tile = raw_side.as_ref().map(|rs| {
+            let (st, _, _) = pipeline::pixelate_seamless_tile(
+                rs,
+                tile_w,
+                colors,
+                Some(&tmeta.palette),
+                req.dither,
+                use_cs,
+                Some(use_dm),
+                mode,
+                req.band.clamp(0.05, 0.45),
+            );
+            st
+        });
+
+        let iso_tile = pipeline::make_iso_diamond_tile(
+            &top_tile,
+            side_tile.as_ref(),
+            tile_w,
+            thickness,
+            omode,
+            outline_col,
+        );
+        let full_h = iso_tile.height();
+        let preview = pipeline::iso_tile_preview(&iso_tile, tile_w, tile_h, 5, 5);
+
+        let aid = new_id();
+        let tile_bytes = pipeline::encode(&iso_tile)?;
+        let preview_bytes = pipeline::encode(&preview)?;
+        let src_bytes = pipeline::encode(&raw_top)?;
+        let tsx = crate::exporters::make_iso_tiled_tsx(
+            &req.prompt,
+            "tile.png",
+            (iso_tile.width(), full_h),
+            tile_w,
+            tile_h,
+            full_h,
+            1,
+            1,
+        );
+        let tres = crate::exporters::make_iso_godot_tileset_tres(
+            &req.prompt,
+            "tile.png",
+            tile_w,
+            tile_h,
+            full_h,
+            1,
+            1,
+        );
+
+        let mut files: Vec<(&str, Vec<u8>)> = vec![
+            ("source.png", src_bytes),
+            ("tile.png", tile_bytes),
+            ("preview.png", preview_bytes),
+            ("iso_tile.tsx", tsx.into_bytes()),
+            ("iso_tileset.tres", tres.into_bytes()),
+        ];
+        let side_bytes_owned = match raw_side.as_ref() {
+            Some(rs) => Some(pipeline::encode(rs)?),
+            None => None,
+        };
+        if let Some(ref sb) = side_bytes_owned {
+            files.push(("raw_side.png", sb.clone()));
+        }
+
+        let pal_name = req.palette.as_deref().unwrap_or("auto");
+        let elapsed = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        let mut rec = self.store(
+            &cfg,
+            &aid,
+            "iso_tile",
+            if req.prompt.trim().is_empty() { "isometric tile" } else { &req.prompt },
+            files,
+            json!({
+                "prompt": used_prompt,
+                "side_prompt": req.side_prompt,
+                "size": tile_w,
+                "tile_width": tile_w,
+                "tile_height": tile_h,
+                "thickness": thickness,
+                "width": iso_tile.width(),
+                "height": full_h,
+                "colors": colors,
+                "palette": tmeta.palette,
+                "palette_name": pal_name,
+                "mode": mode,
+                "band": req.band,
+                "dither": req.dither,
+                "dither_method": use_dm,
+                "color_space": use_cs,
+                "outline": omode != "none",
+                "outline_mode": omode,
+                "outline_color": outline_col,
+                "seed": base_seed,
+                "elapsed": elapsed,
+            }),
+        )?;
+        if let Some(m) = rec.as_object_mut() {
+            m.insert("tiled_tsx_url".into(), json!(format!("/files/{aid}/iso_tile.tsx")));
+            m.insert("godot_tres_url".into(), json!(format!("/files/{aid}/iso_tileset.tres")));
+        }
+        Ok(rec)
     }
 
     pub async fn biome_tileset(&self, req: BiomeReq) -> Result<Value> {
@@ -3115,6 +3407,100 @@ impl StudioService {
                     obj.insert("seam_raw".into(), json!(raw_seam));
                 }
             }
+            "iso_tile" => {
+                let raw_bytes = std::fs::read(dir.join("source.png"))
+                    .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
+                let raw_top = pipeline::decode(&raw_bytes)?;
+                let raw_side = if dir.join("raw_side.png").is_file() {
+                    Some(pipeline::decode(&std::fs::read(dir.join("raw_side.png"))?)?)
+                } else {
+                    None
+                };
+                let tile_w = (req.size.unwrap_or_else(|| m_u32("size", 64)).clamp(16, 256) / 2).max(8) * 2;
+                let tile_h = tile_w / 2;
+                let thickness = req.thickness.unwrap_or_else(|| m_u32("thickness", 16)).min(64);
+                let colors = req.colors.unwrap_or_else(|| m_u32("colors", 16) as usize).clamp(2, 64);
+                let pal_name = req.palette.clone().unwrap_or_else(|| m_str("palette_name", "auto"));
+                let mode_in = req.mode.clone().unwrap_or_else(|| m_str("mode", "offset_blend"));
+                let mode = if matches!(mode_in.as_str(), "mirror" | "blend" | "offset_blend" | "none") {
+                    mode_in
+                } else {
+                    "offset_blend".into()
+                };
+                let band = req.band.unwrap_or_else(|| m_f32("band", 0.22)).clamp(0.05, 0.45);
+                let dither_flag = req.dither.unwrap_or_else(|| m_bool("dither", false));
+                let use_cs = req.color_space.clone().unwrap_or_else(|| m_str("color_space", &s.color_space));
+                let use_dm = req.dither_method.clone().unwrap_or_else(|| {
+                    if dither_flag { "bayer4".into() } else { m_str("dither_method", "none") }
+                });
+                let omode = req.outline_mode.clone().unwrap_or_else(|| m_str("outline_mode", "dark"));
+                let outline_col = req.outline_color.clone().unwrap_or_else(|| m_str("outline_color", &s.outline_color));
+                let fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
+
+                let (top_tile, tmeta, _) = pipeline::pixelate_seamless_tile(
+                    &raw_top,
+                    tile_w,
+                    colors,
+                    fixed_pal.as_deref(),
+                    dither_flag,
+                    &use_cs,
+                    Some(&use_dm),
+                    &mode,
+                    band,
+                );
+                let side_tile = raw_side.as_ref().map(|rs| {
+                    let (st, _, _) = pipeline::pixelate_seamless_tile(
+                        rs,
+                        tile_w,
+                        colors,
+                        Some(&tmeta.palette),
+                        dither_flag,
+                        &use_cs,
+                        Some(&use_dm),
+                        &mode,
+                        band,
+                    );
+                    st
+                });
+                let iso_tile = pipeline::make_iso_diamond_tile(
+                    &top_tile,
+                    side_tile.as_ref(),
+                    tile_w,
+                    thickness,
+                    &omode,
+                    &outline_col,
+                );
+                let full_h = iso_tile.height();
+                let preview = pipeline::iso_tile_preview(&iso_tile, tile_w, tile_h, 5, 5);
+                let title = m_str("title", "isometric tile");
+                let tsx = crate::exporters::make_iso_tiled_tsx(&title, "tile.png", (iso_tile.width(), full_h), tile_w, tile_h, full_h, 1, 1);
+                let tres = crate::exporters::make_iso_godot_tileset_tres(&title, "tile.png", tile_w, tile_h, full_h, 1, 1);
+                derived.push(("tile.png".into(), pipeline::encode(&iso_tile)?));
+                derived.push(("preview.png".into(), pipeline::encode(&preview)?));
+                derived.push(("iso_tile.tsx".into(), tsx.into_bytes()));
+                derived.push(("iso_tileset.tres".into(), tres.into_bytes()));
+
+                ensure_v1_snapshot(&dir, &mut meta)?;
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("size".into(), json!(tile_w));
+                    obj.insert("tile_width".into(), json!(tile_w));
+                    obj.insert("tile_height".into(), json!(tile_h));
+                    obj.insert("thickness".into(), json!(thickness));
+                    obj.insert("width".into(), json!(iso_tile.width()));
+                    obj.insert("height".into(), json!(full_h));
+                    obj.insert("colors".into(), json!(colors));
+                    obj.insert("palette".into(), json!(tmeta.palette));
+                    obj.insert("palette_name".into(), json!(pal_name));
+                    obj.insert("mode".into(), json!(mode));
+                    obj.insert("band".into(), json!(band));
+                    obj.insert("dither".into(), json!(dither_flag));
+                    obj.insert("dither_method".into(), json!(use_dm));
+                    obj.insert("color_space".into(), json!(use_cs));
+                    obj.insert("outline".into(), json!(omode != "none"));
+                    obj.insert("outline_mode".into(), json!(omode));
+                    obj.insert("outline_color".into(), json!(outline_col));
+                }
+            }
             "autotile" => {
                 let raw_bytes = std::fs::read(dir.join("source.png"))
                     .map_err(|_| anyhow::anyhow!("Asset {aid} has no raw source.png"))?;
@@ -3950,6 +4336,8 @@ impl StudioService {
         let dirs: u32 = if req.directions >= 8 { 8 } else { 4 };
         let labels: Vec<&str> = if dirs == 8 {
             vec!["south", "south_east", "east", "north_east", "north", "north_west", "west", "south_west"]
+        } else if req.iso_diagonals {
+            vec!["south_east", "south_west", "north_west", "north_east"]
         } else {
             vec!["front", "right", "back", "left"]
         };
@@ -3971,7 +4359,7 @@ impl StudioService {
             req.custom_prompt.trim().to_string()
         } else {
             let (nh_pos, _) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
-            let mut base = prompt::build_turnaround_prompt(
+            let mut base = prompt::build_turnaround_prompt_ex(
                 &req.prompt,
                 dirs,
                 &req.style,
@@ -3980,6 +4368,7 @@ impl StudioService {
                 &req.era,
                 &req.shading,
                 "",
+                req.iso_diagonals,
             );
             if !nh_pos.is_empty() {
                 base.push_str(", ");
@@ -4029,7 +4418,8 @@ impl StudioService {
                 let mut pose = scaled.clone();
                 if labels[i as usize].contains("left") || labels[i as usize].contains("west") {
                     pose = imageops::flip_horizontal(&pose);
-                } else if labels[i as usize] == "back" || labels[i as usize] == "north" {
+                }
+                if labels[i as usize] == "back" || labels[i as usize].starts_with("north") {
                     for px in pose.pixels_mut() {
                         if px[3] > 0 {
                             px[0] = (px[0] as f32 * 0.82) as u8;
@@ -4554,6 +4944,8 @@ impl StudioService {
         let dirs: u32 = if req.directions >= 8 { 8 } else { 4 };
         let labels: Vec<&str> = if dirs == 8 {
             vec!["south", "south_east", "east", "north_east", "north", "north_west", "west", "south_west"]
+        } else if req.iso_diagonals {
+            vec!["south_east", "south_west", "north_west", "north_east"]
         } else {
             vec!["south", "east", "north", "west"]
         };
@@ -4650,6 +5042,7 @@ impl StudioService {
                     erode_px: req.erode_px,
                     non_humanoid: req.non_humanoid,
                     source_asset_id: req.source_asset_id.clone(),
+                    iso_diagonals: req.iso_diagonals,
                 })
                 .await;
             if let Ok(ref res) = t_res {
@@ -5180,6 +5573,13 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         }
         if has("biome_tileset.tres") {
             obj.insert("godot_tileset_url".into(), json!(format!("/files/{aid}/biome_tileset.tres{q}")));
+        }
+        if has("iso_tile.tsx") {
+            obj.insert("tiled_tsx_url".into(), json!(format!("/files/{aid}/iso_tile.tsx{q}")));
+        }
+        if has("iso_tileset.tres") {
+            obj.insert("godot_tres_url".into(), json!(format!("/files/{aid}/iso_tileset.tres{q}")));
+            obj.insert("godot_tileset_url".into(), json!(format!("/files/{aid}/iso_tileset.tres{q}")));
         }
         let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}{q}")).collect();
         obj.insert("frame_urls".into(), json!(frame_urls));
@@ -6449,6 +6849,49 @@ mod tests {
         );
         let has_bright = out[0].pixels().any(|p| p[3] > 200 && p[0] > 220 && p[1] > 220);
         assert!(has_bright, "highlight should survive when maj=0 and desp=0");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn iso_tile_and_iso_turnaround_mock() {
+        let dir = std::env::temp_dir().join(format!("polypix64_iso_test_{}", Uuid::new_v4().simple()));
+        let mut cfg = AppConfig::default();
+        cfg.comfy.mode = ConnectionMode::Mock;
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+
+        let iso = studio
+            .make_iso_tile(IsoTileReq {
+                prompt: "mossy stone".into(),
+                side_prompt: "dark earth".into(),
+                size: 64,
+                thickness: 16,
+                colors: 16,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(iso["kind"], "iso_tile");
+        assert_eq!(iso["tile_width"], 64);
+        assert_eq!(iso["tile_height"], 32);
+        assert_eq!(iso["height"], 48);
+        assert!(iso["tiled_tsx_url"].as_str().unwrap().ends_with("iso_tile.tsx"));
+        assert!(iso["godot_tres_url"].as_str().unwrap().ends_with("iso_tileset.tres"));
+
+        let turn = studio
+            .turnaround(TurnaroundReq {
+                prompt: "iso knight".into(),
+                directions: 4,
+                iso_diagonals: true,
+                size: 64,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(turn["direction_labels"], json!(["south_east", "south_west", "north_west", "north_east"]));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>PolyPix64 — Local AI Pixel Art Studio, Sprite Animator &amp; MCP Server</title>
-  <meta name="description" content="PolyPix64 is a ~13 MB standalone Rust AI pixel-art studio, CLI, and 23-tool MCP server. Generate 128px sprites, 8-frame Wan 2.2 animations, 4/8-dir turnarounds, and seamless tilesets locally, erase backgrounds with Browser WebGPU BEN3 ONNX, and export to Godot, Unity, Tiled, RPG Maker, and Aseprite." />
-  <meta name="keywords" content="AI pixel art generator, local pixel art studio, sprite animation AI, Wan 2.2 pixel art, ComfyUI pixel art, BEN3 background remover, WebGPU ONNX, Godot SpriteFrames exporter, Aseprite .ase exporter, RPG Maker sprite generator, MCP server pixel art, PolyPix64" />
+  <title>PolyPix64 — Isometric &amp; Local AI Pixel Art Studio, Sprite Animator &amp; MCP</title>
+  <meta name="description" content="PolyPix64 v1.6.0 is a ~13 MB standalone Rust AI pixel-art studio, CLI, and 24-tool MCP server. Generate 2:1 isometric tilesets &amp; extruded terrain blocks, isometric buildings &amp; 4-dir diagonal turnarounds (SE/SW/NW/NE), 128px sprites, and 8-frame Wan 2.2 animations locally with Browser WebGPU BEN3 ONNX and Godot/Tiled/Unity/Aseprite export." />
+  <meta name="keywords" content="isometric pixel art generator, 2:1 isometric tileset AI, extruded isometric terrain block, AI pixel art studio, sprite animation AI, Wan 2.2 pixel art, ComfyUI pixel art, BEN3 background remover, WebGPU ONNX, Godot TileSet .tres, Tiled .tsx isometric, Aseprite .ase exporter, MCP server pixel art, PolyPix64" />
   <meta name="author" content="ilyassyaf" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="google-site-verification" content="VADD3tFtNaocwCu0d7c7hbZ3Y-5gITJeHt0xERDN9yQ" />
@@ -16,20 +16,20 @@
   <!-- Open Graph / Social Sharing -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="PolyPix64" />
-  <meta property="og:title" content="PolyPix64 v1.5.1 — Local AI Pixel-Art Studio &amp; Sprite Animator" />
-  <meta property="og:description" content="Standalone ~13 MB Rust pixel-art cartridge: generate 128px sprites &amp; Wan 2.2 animations on your own GPU, erase backgrounds with Browser WebGPU BEN3 ONNX, and export directly to Godot, Unity, Tiled, RPG Maker &amp; Aseprite." />
+  <meta property="og:title" content="PolyPix64 v1.6.0 — Isometric 2:1 &amp; Local AI Pixel-Art Studio" />
+  <meta property="og:description" content="Standalone ~13 MB Rust pixel-art cartridge: generate 2:1 isometric tiles &amp; extruded blocks, isometric buildings, 128px sprites &amp; Wan 2.2 animations on your GPU, erase backgrounds with WebGPU BEN3 ONNX, and export to Godot, Tiled, Unity, RPG Maker &amp; Aseprite." />
   <meta property="og:url" content="https://ilyassyaf.github.io/polypix64/" />
   <meta property="og:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="PolyPix64 v1.5.1 Studio interface with 128px Spellblade and Witch Alchemist pixel-art sprites" />
+  <meta property="og:image:alt" content="PolyPix64 v1.6.0 Studio interface with 2:1 isometric extruded terrain block, isometric tavern, and cyber ramen shop" />
 
   <!-- Twitter / X -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="PolyPix64 v1.5.1 — Local AI Pixel-Art Studio &amp; Sprite Animator" />
-  <meta name="twitter:description" content="Standalone Rust AI pixel-art studio, CLI &amp; 23-tool MCP server with Wan 2.2 animation, Browser WebGPU BEN3 background eraser, and Godot/Unity/Aseprite exports." />
+  <meta name="twitter:title" content="PolyPix64 v1.6.0 — Isometric 2:1 &amp; Local AI Pixel-Art Studio" />
+  <meta name="twitter:description" content="Standalone Rust AI pixel-art studio, CLI &amp; 24-tool MCP server with 2:1 isometric tiles/blocks, Wan 2.2 animation, Browser WebGPU BEN3 eraser, and Godot/Tiled/Aseprite exports." />
   <meta name="twitter:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
-  <meta name="twitter:image:alt" content="PolyPix64 v1.5.1 Studio interface and 128px pixel-art hero sprites" />
+  <meta name="twitter:image:alt" content="PolyPix64 v1.6.0 Isometric 2:1 Studio interface and pixel-art showcase" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -46,26 +46,28 @@
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "Pixel Art & Game Asset Studio",
         "operatingSystem": "Windows, macOS, Linux",
-        "softwareVersion": "1.5.2",
+        "softwareVersion": "1.6.0",
         "url": "https://ilyassyaf.github.io/polypix64/",
         "downloadUrl": "https://github.com/ilyassyaf/polypix64/releases/latest",
         "codeRepository": "https://github.com/ilyassyaf/polypix64",
-        "screenshot": "https://ilyassyaf.github.io/polypix64/screenshots/studio-dark.png",
+        "screenshot": "https://ilyassyaf.github.io/polypix64/screenshots/studio-iso.png",
         "image": "https://ilyassyaf.github.io/polypix64/screenshots/og-card.png",
-        "description": "Standalone Rust pixel-art studio, batch CLI, and 23-tool MCP server for generating, animating, cleaning, and exporting game-ready pixel art locally via ComfyUI or Cloud BYOK.",
+        "description": "Standalone Rust pixel-art studio, batch CLI, and 24-tool MCP server for generating 2:1 isometric tilesets & extruded terrain blocks, isometric buildings & turnarounds, 128px sprites, and Wan 2.2 animations locally via ComfyUI or Cloud BYOK.",
         "offers": {
           "@type": "Offer",
           "price": "0",
           "priceCurrency": "USD"
         },
         "featureList": [
+          "True 2:1 isometric diamond tiles & extruded terrain blocks with Tiled .tsx and Godot 4 .tres export",
+          "4-direction isometric diagonal turnarounds (SE, SW, NW, NE) and directional animation packs",
           "128px and up to 1024px AI pixel-art sprite generation",
           "Wan 2.2 I2V-A14B MoE 4-step sprite animation with First+Last Frame Loop Lock",
           "Browser WebGPU/WASM BEN3 AI background eraser with ComfyUI fallback",
           "Zero-GPU Pixel Lab with Oklab quantization, Bayer/Floyd dithering, and Anti-Boil",
           "16-tile and 47-tile Blob auto-tile sets and Biome sheets",
           "Exports to Aseprite .ase, Godot 4 .tres, Tiled .tsx, RPG Maker, Unity Slices, and .pp64",
-          "23-tool stdio MCP server for Claude, Cursor, and Codex"
+          "24-tool stdio MCP server for Claude, Cursor, and Codex"
         ]
       },
       {
@@ -611,7 +613,7 @@
           <option value="brick9999">9999-in-1 Brick</option>
           <option value="gameboy">Pocket Boy</option>
         </select>
-        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.5.2</a>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.6.0</a>
       </div>
     </div>
   </header>
@@ -619,37 +621,38 @@
   <main id="top" class="wrap">
     <section class="hero" style="margin-top: 8px;">
       <div>
-        <div class="eyebrow">v1.5.2 · Standalone Rust Binary · Zero Cloud Lock-in</div>
-        <h1>Local AI Pixel-Art Studio &amp; Animation Cartridge</h1>
+        <div class="eyebrow">v1.6.0 · Full Isometric Pack · Zero Cloud Lock-in</div>
+        <h1>Local AI Pixel-Art Studio &amp; Isometric Cartridge</h1>
         <p class="lead">
-          Generate crisp 128px sprites, 8-frame Wan 2.2 animations, 4/8-dir RPG turnarounds, and seamless tilesets on your own GPU — then erase backgrounds with browser WebGPU BEN3 ONNX and export straight to Godot, Unity, Tiled, RPG Maker, or Aseprite.
+          Generate true 2:1 isometric diamond tiles, extruded terrain blocks, isometric buildings, 4-dir diagonal turnarounds (SE/SW/NW/NE), crisp 128px sprites, and 8-frame Wan 2.2 animations on your own GPU — then erase backgrounds with WebGPU BEN3 ONNX and export straight to Godot, Tiled, Unity, RPG Maker, or Aseprite.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">⬇ Download v1.5.2</a>
+          <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">⬇ Download v1.6.0</a>
           <a class="btn" href="https://github.com/ilyassyaf/polypix64">GitHub Repo</a>
           <a class="btn btn-good" href="https://sociabuzz.com/ilyassyaf/tribe">☕ Support</a>
         </div>
         <div class="pill-row">
           <span class="spec-pill">~13 MB Single Binary</span>
-          <span class="spec-pill">RTX 4060 / 8 GB VRAM Ready</span>
+          <span class="spec-pill">2:1 Isometric Tiles &amp; Blocks</span>
           <span class="spec-pill">WebGPU BEN3 AI Eraser</span>
-          <span class="spec-pill">23-Tool MCP + CLI</span>
+          <span class="spec-pill">24-Tool MCP + CLI</span>
         </div>
       </div>
 
       <div class="frame-box">
         <div class="preview-tabs" id="studioTabs">
-          <button type="button" class="preview-tab active" data-src="screenshots/studio-dark.png" data-cap="PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060">Studio</button>
+          <button type="button" class="preview-tab active" data-src="screenshots/studio-iso.png" data-cap="◆ Isometric 2:1 — 128×92 Extruded Terrain Block, 5×5 Preview &amp; Tiled/Godot Export">◆ Isometric 2:1</button>
+          <button type="button" class="preview-tab" data-src="screenshots/studio-dark.png" data-cap="PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060">Studio</button>
           <button type="button" class="preview-tab" data-src="screenshots/pixel-lab.png" data-cap="⚡ Pixel Lab — Zero-GPU Tuning, Raw Matte Brush &amp; BEN3 WebGPU">⚡ Pixel Lab + BEN3</button>
           <button type="button" class="preview-tab" data-src="screenshots/playtest-stage.png" data-cap="🎮 Playtest Stage — WASD Movement, Action Bindings &amp; Hitbox/Pivot">🎮 Playtest</button>
           <button type="button" class="preview-tab" data-src="screenshots/clip-picker.png" data-cap="Clip Picker — Instant 200ms Repacking from Raw Wan 2.2 Frames">Clip Picker</button>
           <button type="button" class="preview-tab" data-src="screenshots/studio-light.png" data-cap="Fami Light Theme — 128×128 Witch Alchemist Sprite">Fami Light</button>
         </div>
         <div class="preview-stage" id="heroPreviewStage" title="Click to zoom">
-          <img id="heroPreviewImg" src="screenshots/studio-dark.png" alt="PolyPix64 Studio UI showing 128x128 Spellblade walk animation" width="1440" height="900" fetchpriority="high" />
+          <img id="heroPreviewImg" src="screenshots/studio-iso.png" alt="PolyPix64 v1.6.0 Studio UI showing 128x92 2:1 isometric extruded grass terrain block" width="1440" height="900" fetchpriority="high" />
         </div>
         <div class="preview-caption">
-          <span id="heroPreviewCap">PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060</span>
+          <span id="heroPreviewCap">◆ Isometric 2:1 — 128×92 Extruded Terrain Block, 5×5 Preview &amp; Tiled/Godot Export</span>
           <span>Click image to inspect 1440×900</span>
         </div>
       </div>
@@ -658,9 +661,52 @@
     <section id="gallery">
       <div class="sec-head">
         <h2>Real GPU Output Gallery</h2>
-        <span class="sec-sub">Generated locally on RTX 4060 Laptop GPU (8 GB VRAM) + BEN3 WebGPU ONNX</span>
+        <span class="sec-sub">Isometric 2:1 &amp; Side-View assets generated locally on RTX 4060 Laptop GPU (8 GB VRAM) + BEN3 WebGPU ONNX</span>
       </div>
       <div class="gallery-grid">
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-iso-hero-walk.gif" data-title="Isometric Ranger Walk (128×128, 8f Wan 2.2 SE)">
+            <img src="screenshots/anim-iso-hero-walk.gif" alt="128x128 isometric ranger southeast walk animation GIF generated with Wan 2.2" width="512" height="512" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Isometric Ranger Walk</h3>
+          <div class="card-meta">128×128 · 8f SE · Wan 2.2 + BEN3</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-iso-tavern.png" data-title="Isometric Medieval Tavern (128×128, BEN3 Cutout)">
+            <img src="screenshots/sample-iso-tavern.png" alt="128x128 isometric medieval stone and timber tavern building sprite" width="512" height="512" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Isometric Tavern</h3>
+          <div class="card-meta">128×128 · Building · BEN3 Cutout</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-iso-cyber-shop.png" data-title="Isometric Cyberpunk Ramen Kiosk (128×128, BEN3 Cutout)">
+            <img src="screenshots/sample-iso-cyber-shop.png" alt="128x128 isometric neon cyberpunk ramen kiosk building sprite" width="512" height="512" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Cyberpunk Ramen Shop</h3>
+          <div class="card-meta">128×128 · Neon Iso · BEN3 Cutout</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-iso-tileset.png" data-title="2:1 Extruded Meadow Block (128×92, 5×5 Staggered)">
+            <img src="screenshots/sample-iso-tileset.png" alt="128x92 2:1 extruded isometric meadow grass block 5x5 staggered preview" width="640" height="360" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">2:1 Extruded Iso Block</h3>
+          <div class="card-meta">128×92 · Tiled .tsx + Godot .tres</div>
+        </article>
+        <article class="card wide-2">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-iso-turnaround.png" data-title="Isometric 4-Direction Turnaround (SE / SW / NW / NE, 128×128)">
+            <img src="screenshots/sample-iso-turnaround.png" alt="128x128 4-direction isometric diagonal turnaround sheet SE SW NW NE" width="1024" height="256" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Isometric 4-Direction Turnaround (SE / SW / NW / NE)</h3>
+          <div class="card-meta">128×128 per diagonal · Reference-locked palette &amp; silhouette</div>
+        </article>
+        <article class="card wide-2">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-ben3-before-after.png" data-title="BEN3 AI Background Eraser Pipeline">
+            <img src="screenshots/sample-ben3-before-after.png" alt="BEN3 WebGPU AI background removal before and after comparison" width="1200" height="440" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">BEN3 AI Background Eraser</h3>
+          <div class="card-meta">1024px Raw AI → Browser WebGPU Alpha Matte → Crisp 128px Cutout</div>
+        </article>
+
         <article class="card">
           <div class="card-img-wrap" data-zoom="screenshots/anim-hero-walk.gif" data-title="Spellblade Walk (128×128, 8f Wan 2.2 Loop-Lock)">
             <img src="screenshots/anim-hero-walk.gif" alt="128x128 Spellblade knight walk cycle GIF generated with Wan 2.2" width="512" height="512" loading="lazy" decoding="async" />
@@ -725,13 +771,6 @@
           </div>
           <h3 class="card-title">4-Direction RPG Turnaround</h3>
           <div class="card-meta">128×128 per facing · Reference-locked palette &amp; silhouette</div>
-        </article>
-        <article class="card wide-2">
-          <div class="card-img-wrap" data-zoom="screenshots/sample-ben3-before-after.png" data-title="BEN3 AI Background Eraser Pipeline">
-            <img src="screenshots/sample-ben3-before-after.png" alt="BEN3 WebGPU AI background removal before and after comparison" width="1200" height="440" loading="lazy" decoding="async" />
-          </div>
-          <h3 class="card-title">BEN3 AI Background Eraser</h3>
-          <div class="card-meta">1024px Raw AI → Browser WebGPU Alpha Matte → Crisp 128px Cutout</div>
         </article>
       </div>
     </section>
@@ -803,15 +842,15 @@
           <div class="preview-tabs" id="quickTabs" style="margin-bottom: 0;">
             <button type="button" class="preview-tab active" data-cmd="binary">Portable Binary</button>
             <button type="button" class="preview-tab" data-cmd="cli">CLI Batch</button>
-            <button type="button" class="preview-tab" data-cmd="mcp">23-Tool MCP</button>
+            <button type="button" class="preview-tab" data-cmd="mcp">24-Tool MCP</button>
           </div>
           <button type="button" id="btnCopyCmd">📋 Copy</button>
         </div>
         <pre id="quickCode"># Start PolyPix64 Studio on http://127.0.0.1:8000
-.\polypix64-v1.5.2-windows-x86_64.exe serve
+.\polypix64-v1.6.0-windows-x86_64.exe serve
 
 # Or try 100% offline with the 9999-in-1 Demo Chip:
-.\polypix64-v1.5.2-windows-x86_64.exe serve --mock</pre>
+.\polypix64-v1.6.0-windows-x86_64.exe serve --mock</pre>
       </div>
     </section>
 
@@ -839,7 +878,7 @@
         </details>
         <details class="faq-item">
           <summary>Can AI coding agents control PolyPix64 via MCP?</summary>
-          <p>Yes. Run <code>polypix64 mcp</code> to expose 23 stdio JSON-RPC tools (including <code>generate_sprite</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>make_biome_tileset</code>, <code>reprocess_asset</code>, and <code>export_asset</code>) plus <code>polypix64://guide</code> to Claude Desktop, Claude Code, Cursor, or Codex.</p>
+          <p>Yes. Run <code>polypix64 mcp</code> to expose 24 stdio JSON-RPC tools (including <code>generate_sprite</code>, <code>make_isometric_tile</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>make_biome_tileset</code>, <code>reprocess_asset</code>, and <code>export_asset</code>) plus <code>polypix64://guide</code> to Claude Desktop, Claude Code, Cursor, or Codex.</p>
         </details>
       </div>
     </section>
@@ -847,7 +886,7 @@
 
   <footer>
     <div class="footer-inner">
-      <span>PolyPix64 v1.5.2 · Local-First Open Source Pixel-Art Cartridge</span>
+      <span>PolyPix64 v1.6.0 · Local-First Open Source Pixel-Art Cartridge</span>
       <div class="footer-links">
         <a href="guide.html">Docs</a>
         <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>
@@ -908,8 +947,8 @@
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
 
     const CMDS = {
-      binary: `# Start PolyPix64 Studio on http://127.0.0.1:8000\n.\\polypix64-v1.5.2-windows-x86_64.exe serve\n\n# Or try 100% offline with the 9999-in-1 Demo Chip:\n.\\polypix64-v1.5.2-windows-x86_64.exe serve --mock`,
-      cli: `polypix64 generate "arcane spellblade knight" --size 128 --colors 32 -o hero.png\npolypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 -o walk.gif\npolypix64 pixelate ./raw/*.png --out-dir ./out --size 64 --palette pico8\npolypix64 reprocess <asset_id> --key-mode ai_ben3 --tol 42`,
+      binary: `# Start PolyPix64 Studio on http://127.0.0.1:8000\n.\\polypix64-v1.6.0-windows-x86_64.exe serve\n\n# Or try 100% offline with the 9999-in-1 Demo Chip:\n.\\polypix64-v1.6.0-windows-x86_64.exe serve --mock`,
+      cli: `polypix64 generate "medieval tavern" --view iso --size 128 --colors 32 -o tavern.png\npolypix64 tileset "emerald grass" --iso --size 128 --thickness 28 -o iso_grass.png\npolypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 -o walk.gif\npolypix64 reprocess <asset_id> --key-mode ai_ben3 --tol 42`,
       mcp: `{\n  "mcpServers": {\n    "polypix64": {\n      "command": "E:\\\\path\\\\to\\\\polypix64.exe",\n      "args": ["mcp"]\n    }\n  }\n}`
     };
     const quickCode = document.getElementById('quickCode');

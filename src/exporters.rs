@@ -321,6 +321,57 @@ pub fn make_godot_tileset_tres(
     out
 }
 
+pub fn make_iso_tiled_tsx(
+    name: &str,
+    sheet_filename: &str,
+    sheet_size: (u32, u32),
+    tile_w: u32,
+    tile_h: u32,
+    full_h: u32,
+    cols: u32,
+    tile_count: u32,
+) -> String {
+    let (sw, sh) = sheet_size;
+    let esc_name = xml_escape(if name.trim().is_empty() { "iso_tiles" } else { name.trim() });
+    let esc_img = xml_escape(sheet_filename);
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tileset version=\"1.10\" tiledversion=\"1.10.2\" name=\"{esc_name}\" tilewidth=\"{tile_w}\" tileheight=\"{full_h}\" tilecount=\"{tile_count}\" columns=\"{cols}\">\n <grid orientation=\"isometric\" width=\"{tile_w}\" height=\"{tile_h}\"/>\n"
+    );
+    if full_h > tile_h {
+        let off_y = full_h - tile_h;
+        out.push_str(&format!(" <tileoffset x=\"0\" y=\"{off_y}\"/>\n"));
+    }
+    out.push_str(&format!(
+        " <image source=\"{esc_img}\" width=\"{sw}\" height=\"{sh}\"/>\n</tileset>\n"
+    ));
+    out
+}
+
+pub fn make_iso_godot_tileset_tres(
+    name: &str,
+    sheet_filename: &str,
+    tile_w: u32,
+    tile_h: u32,
+    full_h: u32,
+    cols: u32,
+    tile_count: u32,
+) -> String {
+    let clean_name = if name.trim().is_empty() { "iso_tiles" } else { name.trim() }.replace('"', "");
+    let mut out = format!(
+        "[gd_resource type=\"TileSet\" load_steps=3 format=3]\n\n[ext_resource type=\"Texture2D\" path=\"res://{sheet_filename}\" id=\"1_atlas\"]\n\n[sub_resource type=\"TileSetAtlasSource\" id=\"TileSetAtlasSource_1\"]\nresource_name = \"{clean_name}\"\ntexture = ExtResource(\"1_atlas\")\ntexture_region_size = Vector2i({tile_w}, {full_h})\n"
+    );
+    let c = cols.max(1);
+    for i in 0..tile_count.max(1) {
+        out.push_str(&format!("{}:{}/0 = 0\n", i % c, i / c));
+    }
+    out.push_str("\n[resource]\n");
+    out.push_str("tile_shape = 1\n");
+    out.push_str("tile_layout = 5\n");
+    out.push_str(&format!("tile_size = Vector2i({tile_w}, {tile_h})\n"));
+    out.push_str("sources/0 = SubResource(\"TileSetAtlasSource_1\")\n");
+    out
+}
+
 pub fn atlas_json(
     name: &str,
     sheet_size: (u32, u32),
@@ -1019,5 +1070,16 @@ mod tests {
         assert_eq!(vx.get_pixel(16, 16).0, [0, 120, 200, 255]);
         // Row 3 col 0 should match tag "north" frame 8
         assert_eq!(vx.get_pixel(16, 3 * 32 + 16).0, [120, 120, 200, 255]);
+    }
+
+    #[test]
+    fn iso_tiled_tsx_and_godot_tileset_emit_diamond_metadata() {
+        let tsx = make_iso_tiled_tsx("moss_iso", "tile.png", (64, 48), 64, 32, 48, 1, 1);
+        assert!(tsx.contains("<grid orientation=\"isometric\" width=\"64\" height=\"32\"/>"));
+        assert!(tsx.contains("<tileoffset x=\"0\" y=\"16\"/>"));
+        let tres = make_iso_godot_tileset_tres("moss_iso", "tile.png", 64, 32, 48, 1, 1);
+        assert!(tres.contains("tile_shape = 1"));
+        assert!(tres.contains("tile_size = Vector2i(64, 32)"));
+        assert!(tres.contains("texture_region_size = Vector2i(64, 48)"));
     }
 }

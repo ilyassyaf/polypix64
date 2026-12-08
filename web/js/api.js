@@ -47,6 +47,7 @@ export const api = {
   edit: (body) => req('/api/edit', { method: 'POST', body: JSON.stringify(body) }),
   tileset: (body) => req('/api/tileset', { method: 'POST', body: JSON.stringify(body) }),
   biomeTileset: (body) => req('/api/tiles/biome', { method: 'POST', body: JSON.stringify(body) }),
+  isoTile: (body) => req('/api/tiles/isometric', { method: 'POST', body: JSON.stringify(body) }),
   autotile: (body) => req('/api/autotile', { method: 'POST', body: JSON.stringify(body) }),
   animate: (body) => req('/api/animate', { method: 'POST', body: JSON.stringify(body) }),
   animateVideo: (body) => req('/api/animate-video', { method: 'POST', body: JSON.stringify(body) }),

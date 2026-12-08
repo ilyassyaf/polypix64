@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports &amp; MCP Guide</title>
-  <meta name="description" content="Complete PolyPix64 v1.5.2 documentation: ComfyUI External/Managed setup, 11-model catalog, high-res Wan 2.2 animation, Browser WebGPU BEN3 background eraser, Godot/Unity/Aseprite/RPG Maker exports, CLI, 23-tool MCP server, and LoRA training." />
+  <meta name="description" content="Complete PolyPix64 v1.6.0 documentation: 2:1 isometric tiles &amp; extruded blocks, 4-dir diagonal turnarounds, ComfyUI setup, Wan 2.2 animation, Browser WebGPU BEN3 eraser, Godot/Tiled/Unity/Aseprite exports, CLI, and 24-tool MCP server." />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="google-site-verification" content="VADD3tFtNaocwCu0d7c7hbZ3Y-5gITJeHt0xERDN9yQ" />
   <meta name="theme-color" content="#15141f" />
@@ -14,14 +14,14 @@
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="PolyPix64" />
   <meta property="og:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
-  <meta property="og:description" content="Step-by-step guide for PolyPix64 v1.5.2: ComfyUI models, high-res raw-source Wan 2.2 animation, Browser WebGPU BEN3 background eraser, game-engine exports, CLI, and 23-tool MCP." />
+  <meta property="og:description" content="Step-by-step guide for PolyPix64 v1.6.0: 2:1 isometric tiles &amp; blocks, ComfyUI models, high-res Wan 2.2 animation, WebGPU BEN3 eraser, game-engine exports, CLI, and 24-tool MCP." />
   <meta property="og:url" content="https://ilyassyaf.github.io/polypix64/guide.html" />
   <meta property="og:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
-  <meta name="twitter:description" content="Complete PolyPix64 v1.5.2 setup, ComfyUI models, BEN3 WebGPU eraser, game-engine exports, CLI &amp; 23-tool MCP reference." />
+  <meta name="twitter:description" content="Complete PolyPix64 v1.6.0 setup, 2:1 isometric tiles, ComfyUI models, BEN3 WebGPU eraser, game-engine exports, CLI &amp; 24-tool MCP reference." />
   <meta name="twitter:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -35,11 +35,11 @@
       {
         "@type": "TechArticle",
         "headline": "PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports & MCP Guide",
-        "description": "Complete setup and workflow documentation for PolyPix64 v1.5.2.",
+        "description": "Complete setup and workflow documentation for PolyPix64 v1.6.0.",
         "url": "https://ilyassyaf.github.io/polypix64/guide.html",
         "image": "https://ilyassyaf.github.io/polypix64/screenshots/og-card.png",
         "author": { "@type": "Person", "name": "ilyassyaf" },
-        "about": { "@type": "SoftwareApplication", "name": "PolyPix64", "softwareVersion": "1.5.2" }
+        "about": { "@type": "SoftwareApplication", "name": "PolyPix64", "softwareVersion": "1.6.0" }
       },
       {
         "@type": "BreadcrumbList",
@@ -426,7 +426,7 @@
           <option value="brick9999">9999-in-1 Brick</option>
           <option value="gameboy">Pocket Boy</option>
         </select>
-        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.5.2</a>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.6.0</a>
       </div>
     </div>
   </header>
@@ -439,28 +439,29 @@
         <li><a href="#models">2. ComfyUI &amp; Models</a></li>
         <li><a href="#animation">3. Wan 2.2 Animation</a></li>
         <li><a href="#pixel-lab">4. ⚡ Pixel Lab &amp; BEN3</a></li>
-        <li><a href="#exports">5. Engine Exports</a></li>
-        <li><a href="#cli-mcp">6. CLI &amp; 23-Tool MCP</a></li>
-        <li><a href="#lora">7. Custom LoRA Training</a></li>
+        <li><a href="#isometric">5. Isometric 2:1 &amp; Blocks</a></li>
+        <li><a href="#exports">6. Engine Exports</a></li>
+        <li><a href="#cli-mcp">7. CLI &amp; 24-Tool MCP</a></li>
+        <li><a href="#lora">8. Custom LoRA Training</a></li>
       </ul>
     </aside>
 
     <main class="doc-main">
       <div class="doc-hero">
-        <h1>PolyPix64 v1.5.2 Documentation</h1>
-        <p>Everything you need to install the ~13 MB binary, connect ComfyUI or Cloud BYOK, generate crisp <code>128px</code> Wan 2.2 animations without double-downscaling, erase backgrounds with Browser WebGPU BEN3 ONNX, and export directly to Godot, Unity, Tiled, RPG Maker, or Aseprite.</p>
+        <h1>PolyPix64 v1.6.0 Documentation</h1>
+        <p>Everything you need to install the ~13 MB binary, generate true <code>2:1</code> isometric tiles &amp; extruded blocks, crisp <code>128px</code> Wan 2.2 animations without double-downscaling, erase backgrounds with Browser WebGPU BEN3 ONNX, and export directly to Godot, Tiled, Unity, RPG Maker, or Aseprite.</p>
       </div>
 
       <section class="doc-section" id="quickstart">
         <h2>1. Quickstart &amp; Engine Modes</h2>
-        <p>Download the prebuilt binary for Windows (<code>polypix64-v1.5.2-windows-x86_64.exe</code>), macOS (<code>arm64</code> / <code>x86_64</code>), or Linux (<code>x86_64</code>) from <a href="https://github.com/ilyassyaf/polypix64/releases/latest">GitHub Releases</a>.</p>
+        <p>Download the prebuilt binary for Windows (<code>polypix64-v1.6.0-windows-x86_64.exe</code>), macOS (<code>arm64</code> / <code>x86_64</code>), or Linux (<code>x86_64</code>) from <a href="https://github.com/ilyassyaf/polypix64/releases/latest">GitHub Releases</a>.</p>
         <div class="code-wrap">
           <div class="code-bar"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">📋 Copy</button></div>
           <pre># Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.5.2-windows-x86_64.exe serve
+.\polypix64-v1.6.0-windows-x86_64.exe serve
 
 # Or run 100% offline without ComfyUI using the built-in 9999-in-1 Demo Chip:
-.\polypix64-v1.5.2-windows-x86_64.exe serve --mock</pre>
+.\polypix64-v1.6.0-windows-x86_64.exe serve --mock</pre>
         </div>
         <ul>
           <li><strong>Managed ComfyUI</strong>: Point the <strong>Cartridge Setup Wizard</strong> at a local ComfyUI folder + Python venv; PolyPix64 starts/stops ComfyUI automatically and streams live WebSocket step progress.</li>
@@ -500,7 +501,7 @@
       </section>
 
       <section class="doc-section" id="animation">
-        <h2>3. Crisp Wan 2.2 Animations (v1.5.2)</h2>
+        <h2>3. Crisp Wan 2.2 Animations (v1.5.2+)</h2>
         <ul>
           <li><strong>Avoid Double-Downscale (<code>use high-res raw source</code>)</strong>: Checked by default in the <strong>Animate</strong> tab. When animating a generated sprite, PolyPix64 feeds the original <code>1024×1024</code> <code>source.png</code> (+ cached <code>ai_mask.png</code>) directly into Wan 2.2 using <code>Lanczos3</code> downscaling instead of re-upscaling an already-quantized <code>64px</code>/<code>128px</code> canvas.</li>
           <li><strong>Video Resolution Presets</strong>: Choose <code>512</code> (default), <code>640 (HD)</code> (tested on 8 GB RTX 4060), or <code>768 (Ultra)</code> in <code>Video res</code>.</li>
@@ -524,8 +525,22 @@
         </div>
       </section>
 
+      <section class="doc-section" id="isometric">
+        <h2>5. Isometric 2:1 Tiles, Extruded Blocks &amp; Diagonal Turnarounds (v1.6.0)</h2>
+        <ul>
+          <li><strong>True 2:1 Diamond Tiles &amp; Extruded Blocks (<code>POST /api/tiles/isometric</code>)</strong>: Select <code>Isometric Diamond (2:1 Tile / Block)</code> in the <strong>Tiles</strong> tab to project any seamless ground texture onto a pixel-crisp <code>W × (W/2)</code> diamond, optionally extruding left/right cliff faces (<code>thickness</code> = <code>0</code>, <code>12</code>, <code>16</code>, <code>24</code>, <code>28</code>, or <code>32px</code>) and generating a staggered <code>5×5</code> tiling preview.</li>
+          <li><strong>1-Click Tiled &amp; Godot Isometric Exports</strong>: Every isometric tile asset outputs ready-to-import <code>iso_tile.tsx</code> (Tiled <code>orientation="isometric"</code>) and <code>iso_tileset.tres</code> (Godot 4 <code>tile_shape = 1</code>, <code>tile_layout = 4</code>).</li>
+          <li><strong>Isometric 4-Direction Diagonal Turnarounds (<code>iso_diagonals</code>)</strong>: Choose <code>4-Dir Isometric (SE/SW/NW/NE)</code> in the <strong>Animate</strong> tab (or pass <code>iso_diagonals: true</code> on <code>generate_turnaround</code> / <code>animate_directional_pack</code>) to generate reference-locked isometric diagonal character plates and animations.</li>
+          <li><strong>Isometric Buildings &amp; Props</strong>: Use <code>view = "iso"</code> in <strong>Generate</strong> (with <code>building</code> / <code>prop</code> styles + <code>BEN3</code> cutout) for crisp isometric RPG structures.</li>
+        </ul>
+        <div class="shot-frame">
+          <img src="screenshots/studio-iso.png" alt="PolyPix64 Studio Isometric 2:1 tab showing 128x92 extruded grass terrain block and 5x5 preview" width="1440" height="900" loading="lazy" />
+          <div class="shot-cap">Isometric 2:1 workflow — 128×92 extruded grass block, 5×5 staggered preview, and Tiled/Godot export links.</div>
+        </div>
+      </section>
+
       <section class="doc-section" id="exports">
-        <h2>5. Game-Engine Exports &amp; Live Sync</h2>
+        <h2>6. Game-Engine Exports &amp; Live Sync</h2>
         <ul>
           <li><strong>Aseprite (<code>.ase</code>)</strong>: Multi-frame binary <code>.ase</code> with layer opacity, palette, per-frame delays, and <code>0x2018</code> Animation Tags chunk.</li>
           <li><strong>Godot 4 (<code>.tres</code>)</strong>: <code>SpriteFrames</code> resources with named animations + <code>TileSet</code> resources (<code>TileSetAtlasSource</code> + terrain peering bits).</li>
@@ -536,10 +551,11 @@
       </section>
 
       <section class="doc-section" id="cli-mcp">
-        <h2>6. CLI Reference &amp; 23-Tool MCP Server</h2>
+        <h2>7. CLI Reference &amp; 24-Tool MCP Server</h2>
         <div class="code-wrap">
           <div class="code-bar"><span>PolyPix64 CLI Subcommands</span><button type="button" class="copy-btn">📋 Copy</button></div>
-          <pre>polypix64 generate "arcane spellblade knight" --size 128 --colors 32 -o hero.png
+          <pre>polypix64 generate "medieval stone tavern" --view iso --size 128 --colors 32 -o tavern.png
+polypix64 tileset "emerald meadow grass" --iso --size 128 --thickness 28 -o iso_grass.png
 polypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 --video -o walk.gif
 polypix64 animate "beetle" --pack-dirs 4 --non-humanoid --video -o beetle_4dir.gif
 polypix64 tileset "mossy stone" --biome --size 64 -o biome.png
@@ -547,7 +563,7 @@ polypix64 pixelate ./raw/*.png --out-dir ./out --size 64 --palette pico8 --dithe
 polypix64 reprocess 20261208-104526-5d63b3 --key-mode ai_ben3 --tol 42
 polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/sprites/</pre>
         </div>
-        <h3>MCP Server (23 Tools + <code>polypix64://guide</code>)</h3>
+        <h3>MCP Server (24 Tools + <code>polypix64://guide</code>)</h3>
         <div class="code-wrap">
           <div class="code-bar"><span>Claude Desktop / Cursor / Codex JSON</span><button type="button" class="copy-btn">📋 Copy</button></div>
           <pre>{
@@ -559,11 +575,11 @@ polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/
   }
 }</pre>
         </div>
-        <p><strong>Tools</strong>: <code>generate_sprite</code>, <code>make_tileset</code>, <code>generate_autotile</code>, <code>make_biome_tileset</code>, <code>animate_sprite</code>, <code>generate_turnaround</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>enhance_motion</code>, <code>reprocess_asset</code>, <code>edit_sprite</code>, <code>pixelate_image</code>, <code>recolour</code>, <code>export_asset</code>, <code>save_palette</code>, <code>list_palettes</code>, <code>list_presets</code>, <code>list_models</code>, <code>get_settings</code>, <code>update_settings</code>, <code>recent_work</code>, <code>engine_status</code>, <code>list_styles</code>.</p>
+        <p><strong>Tools</strong>: <code>generate_sprite</code>, <code>make_tileset</code>, <code>make_isometric_tile</code>, <code>generate_autotile</code>, <code>make_biome_tileset</code>, <code>animate_sprite</code>, <code>generate_turnaround</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>enhance_motion</code>, <code>reprocess_asset</code>, <code>edit_sprite</code>, <code>pixelate_image</code>, <code>recolour</code>, <code>export_asset</code>, <code>save_palette</code>, <code>list_palettes</code>, <code>list_presets</code>, <code>list_models</code>, <code>get_settings</code>, <code>update_settings</code>, <code>recent_work</code>, <code>engine_status</code>, <code>list_styles</code>.</p>
       </section>
 
       <section class="doc-section" id="lora">
-        <h2>7. Custom Wan 2.2 Pixel-Art LoRA Training</h2>
+        <h2>8. Custom Wan 2.2 Pixel-Art LoRA Training</h2>
         <p>Curate your cleanest PolyPix64 animations into a <code>480×480</code> nearest-neighbor dataset for <code>musubi-tuner</code> or <code>ai-toolkit</code>, then load the resulting <code>.safetensors</code> into <strong>Settings → Models &amp; Defaults → Video LoRA</strong>:</p>
         <div class="code-wrap">
           <div class="code-bar"><span>Dataset Prep Script</span><button type="button" class="copy-btn">📋 Copy</button></div>
@@ -579,7 +595,7 @@ polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/
 
   <footer>
     <div class="footer-inner">
-      <span>PolyPix64 v1.5.2 · Local-First Open Source Pixel-Art Cartridge</span>
+      <span>PolyPix64 v1.6.0 · Local-First Open Source Pixel-Art Cartridge</span>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>

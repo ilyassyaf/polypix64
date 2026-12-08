@@ -88,6 +88,7 @@ pub struct TurnaroundIn {
     pub erode_px: Option<u32>,
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
+    pub iso_diagonals: bool,
 }
 
 impl Default for TurnaroundIn {
@@ -120,6 +121,7 @@ impl Default for TurnaroundIn {
             erode_px: None,
             non_humanoid: false,
             source_asset_id: None,
+            iso_diagonals: false,
         }
     }
 }
@@ -353,6 +355,7 @@ pub struct VideoIn {
     pub anti_boil: f32,
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
+    pub iso_diagonals: bool,
 }
 
 impl Default for VideoIn {
@@ -395,6 +398,7 @@ impl Default for VideoIn {
             anti_boil: 0.0,
             non_humanoid: false,
             source_asset_id: None,
+            iso_diagonals: false,
         }
     }
 }
@@ -568,6 +572,7 @@ pub struct DirectionalPackIn {
     pub image_b64: Option<String>,
     pub turnaround_frames_b64: Vec<String>,
     pub source_asset_id: Option<String>,
+    pub iso_diagonals: bool,
 }
 
 impl Default for DirectionalPackIn {
@@ -612,6 +617,7 @@ impl Default for DirectionalPackIn {
             image_b64: None,
             turnaround_frames_b64: vec![],
             source_asset_id: None,
+            iso_diagonals: false,
         }
     }
 }
@@ -698,6 +704,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/downloads/cancel", post(api_cancel_download))
         .route("/api/tileset", post(api_tileset))
         .route("/api/tiles/biome", post(api_biome_tileset))
+        .route("/api/tiles/isometric", post(api_iso_tile))
         .route("/api/autotile", post(api_autotile))
         .route("/api/edit", post(api_edit))
         .route("/api/pixelate", post(api_pixelate))
@@ -1196,6 +1203,7 @@ async fn api_animate_video(
             anti_boil: body.anti_boil,
             non_humanoid: body.non_humanoid,
             source_asset_id: body.source_asset_id,
+            iso_diagonals: body.iso_diagonals,
         })
         .await
         .map(Json)
@@ -1267,6 +1275,7 @@ async fn api_animate_pack(
             init_bytes,
             turnaround_frames,
             source_asset_id: body.source_asset_id,
+            iso_diagonals: body.iso_diagonals,
         })
         .await
         .map(Json)
@@ -1347,6 +1356,112 @@ impl Default for AutotileIn {
             image_b64: None,
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct IsoTileIn {
+    pub prompt: String,
+    pub side_prompt: String,
+    pub size: u32,
+    pub thickness: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub era: String,
+    pub mode: String,
+    pub band: f32,
+    pub outline: bool,
+    pub outline_mode: Option<String>,
+    pub outline_color: Option<String>,
+    pub dither: bool,
+    pub dither_method: Option<String>,
+    pub color_space: Option<String>,
+    pub seed: Option<u64>,
+    pub raw_prompt: bool,
+    pub custom_prompt: String,
+    pub negative_prompt: Option<String>,
+    pub steps: Option<u32>,
+    pub cfg: Option<f64>,
+    pub lora_strength: Option<f64>,
+    pub image_b64: Option<String>,
+}
+
+impl Default for IsoTileIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            side_prompt: String::new(),
+            size: 64,
+            thickness: 16,
+            colors: 16,
+            palette: Some("auto".into()),
+            era: "16bit".into(),
+            mode: "offset_blend".into(),
+            band: 0.22,
+            outline: true,
+            outline_mode: Some("dark".into()),
+            outline_color: None,
+            dither: false,
+            dither_method: None,
+            color_space: None,
+            seed: None,
+            raw_prompt: false,
+            custom_prompt: String::new(),
+            negative_prompt: None,
+            steps: None,
+            cfg: None,
+            lora_strength: None,
+            image_b64: None,
+        }
+    }
+}
+
+async fn api_iso_tile(
+    State(st): State<AppState>,
+    Json(body): Json<IsoTileIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty()
+        && body.custom_prompt.trim().is_empty()
+        && body.image_b64.as_deref().unwrap_or("").trim().is_empty()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "detail": "prompt or image_b64 is required" })),
+        ));
+    }
+    let image_bytes = match &body.image_b64 {
+        Some(s) if !s.trim().is_empty() => Some(decode_b64(s)?),
+        _ => None,
+    };
+    st.studio
+        .make_iso_tile(crate::studio::IsoTileReq {
+            prompt: body.prompt,
+            side_prompt: body.side_prompt,
+            size: body.size,
+            thickness: body.thickness,
+            colors: body.colors,
+            palette: body.palette,
+            era: body.era,
+            mode: body.mode,
+            band: body.band,
+            outline: body.outline,
+            outline_mode: body.outline_mode,
+            outline_color: body.outline_color,
+            dither: body.dither,
+            dither_method: body.dither_method,
+            color_space: body.color_space,
+            seed: body.seed,
+            raw_prompt: body.raw_prompt,
+            custom_prompt: body.custom_prompt,
+            negative_prompt: body.negative_prompt,
+            steps: body.steps,
+            cfg: body.cfg,
+            lora_strength: body.lora_strength,
+            image_bytes,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
 }
 
 async fn api_autotile(
@@ -1436,6 +1551,7 @@ async fn api_turnaround(
             erode_px: body.erode_px,
             non_humanoid: body.non_humanoid,
             source_asset_id: body.source_asset_id,
+            iso_diagonals: body.iso_diagonals,
         })
         .await
         .map(Json)
@@ -2616,5 +2732,32 @@ mod tests {
         .await;
         assert_eq!(sc, StatusCode::OK);
         assert_eq!(rep2["has_ai_mask"], true);
+    }
+
+    #[tokio::test]
+    async fn iso_tile_and_iso_turnaround_http_routes_work() {
+        let (st, _dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+
+        let (sc, iso) = post_json(
+            &app,
+            "/api/tiles/isometric",
+            json!({"prompt": "mossy cobblestone", "size": 64, "thickness": 16, "colors": 16}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(iso["kind"], "iso_tile");
+        assert_eq!(iso["tile_width"], 64);
+        assert_eq!(iso["tile_height"], 32);
+        assert_eq!(iso["height"], 48);
+
+        let (sc, turn) = post_json(
+            &app,
+            "/api/turnaround",
+            json!({"prompt": "iso knight", "directions": 4, "iso_diagonals": true, "size": 64}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(turn["direction_labels"], json!(["south_east", "south_west", "north_west", "north_east"]));
     }
 }

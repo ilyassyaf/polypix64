@@ -2941,6 +2941,177 @@ pub fn pixelate_seamless_tile(
     (q, meta, raw_seam)
 }
 
+pub fn make_iso_diamond_tile(
+    top_tex: &RgbaImage,
+    side_tex: Option<&RgbaImage>,
+    tile_w: u32,
+    thickness_px: u32,
+    outline_mode: &str,
+    outline_color: &str,
+) -> RgbaImage {
+    let tw_out = (tile_w.clamp(16, 256) / 2).max(8) * 2;
+    let th_out = tw_out / 2;
+    let thick = thickness_px.min(64);
+    let full_h = th_out + thick;
+    let mut out = RgbaImage::new(tw_out, full_h);
+
+    let (sw, sh) = top_tex.dimensions();
+    if sw == 0 || sh == 0 {
+        return out;
+    }
+    let half_w = tw_out as f32 * 0.5;
+    let half_h = th_out as f32 * 0.5;
+    let mut bottom_y: Vec<Option<u32>> = vec![None; tw_out as usize];
+
+    for y in 0..th_out {
+        for x in 0..tw_out {
+            let dx = (x as f32 + 0.5) - half_w;
+            let dy = (y as f32 + 0.5) - half_h;
+            if (dx.abs() / half_w) + (dy.abs() / half_h) <= 1.0005 {
+                let u = ((dx / half_w + dy / half_h) * 0.5).rem_euclid(1.0);
+                let v = ((dy / half_h - dx / half_w) * 0.5).rem_euclid(1.0);
+                let sx = ((u * sw as f32) as u32).min(sw - 1);
+                let sy = ((v * sh as f32) as u32).min(sh - 1);
+                let mut p = *top_tex.get_pixel(sx, sy);
+                p[3] = 255;
+                out.put_pixel(x, y, p);
+                bottom_y[x as usize] = Some(y);
+            }
+        }
+    }
+
+    if thick > 0 {
+        // Sample a darkened earthy base color from top_tex when no side_tex is supplied
+        let mut avg = [0f32; 3];
+        let mut cnt = 0f32;
+        for p in top_tex.pixels().step_by(4) {
+            if p[3] > 127 {
+                avg[0] += p[0] as f32;
+                avg[1] += p[1] as f32;
+                avg[2] += p[2] as f32;
+                cnt += 1.0;
+            }
+        }
+        let base_earth = if cnt > 0.0 {
+            [
+                (avg[0] / cnt * 0.62 + 28.0).clamp(0.0, 255.0) as u8,
+                (avg[1] / cnt * 0.52 + 22.0).clamp(0.0, 255.0) as u8,
+                (avg[2] / cnt * 0.44 + 18.0).clamp(0.0, 255.0) as u8,
+            ]
+        } else {
+            [92, 72, 58]
+        };
+
+        for x in 0..tw_out {
+            let Some(by) = bottom_y[x as usize] else {
+                continue;
+            };
+            // Subtle front-rim bevel highlight on top diamond's front edge
+            let top_p = out.get_pixel_mut(x, by);
+            top_p[0] = (top_p[0] as u16 + 18).min(255) as u8;
+            top_p[1] = (top_p[1] as u16 + 18).min(255) as u8;
+            top_p[2] = (top_p[2] as u16 + 18).min(255) as u8;
+
+            let is_left = x < (tw_out / 2);
+            let shade = if is_left { 0.84 } else { 0.64 };
+            let u_side = if is_left {
+                x as f32 / (tw_out as f32 * 0.5).max(1.0)
+            } else {
+                (x - tw_out / 2) as f32 / (tw_out as f32 * 0.5).max(1.0)
+            };
+
+            for dz in 1..=thick {
+                let yy = by + dz;
+                if yy >= full_h {
+                    break;
+                }
+                let raw_col = if let Some(st) = side_tex {
+                    let (stw, sth) = st.dimensions();
+                    if stw > 0 && sth > 0 {
+                        let sx = ((u_side * stw as f32) as u32).min(stw - 1);
+                        let sy = (((dz - 1) as f32 / thick.max(1) as f32) * sth as f32) as u32;
+                        let p = st.get_pixel(sx, sy.min(sth - 1));
+                        [p[0], p[1], p[2]]
+                    } else {
+                        base_earth
+                    }
+                } else {
+                    // Grass/top overhang for first 2px, then stratified earth/stone bands
+                    if dz <= 2 {
+                        let tp = *out.get_pixel(x, by);
+                        [
+                            (tp[0] as f32 * 0.85) as u8,
+                            (tp[1] as f32 * 0.85) as u8,
+                            (tp[2] as f32 * 0.85) as u8,
+                        ]
+                    } else {
+                        let band = if ((x / 4 + dz / 3) % 3) == 0 { 0.90 } else { 1.0 };
+                        [
+                            (base_earth[0] as f32 * band) as u8,
+                            (base_earth[1] as f32 * band) as u8,
+                            (base_earth[2] as f32 * band) as u8,
+                        ]
+                    }
+                };
+                out.put_pixel(
+                    x,
+                    yy,
+                    Rgba([
+                        (raw_col[0] as f32 * shade).clamp(0.0, 255.0) as u8,
+                        (raw_col[1] as f32 * shade).clamp(0.0, 255.0) as u8,
+                        (raw_col[2] as f32 * shade).clamp(0.0, 255.0) as u8,
+                        255,
+                    ]),
+                );
+            }
+        }
+    }
+
+    if outline_mode != "none" {
+        out = add_outline(&out, outline_color, outline_mode, false);
+    }
+    out
+}
+
+pub fn iso_tile_preview(
+    tile: &RgbaImage,
+    tile_w: u32,
+    tile_h: u32,
+    cols: u32,
+    rows: u32,
+) -> RgbaImage {
+    let cols = cols.clamp(2, 9);
+    let rows = rows.clamp(2, 9);
+    let (tw, th) = (tile_w.max(2), tile_h.max(2));
+    let full_h = tile.height().max(th);
+    let pad = 12i64;
+    let total_w = ((cols + rows) * (tw / 2)) as i64 + pad * 2;
+    let total_h = ((cols + rows) * (th / 2)) as i64 + (full_h - th) as i64 + pad * 2;
+    let mut canvas = RgbaImage::from_fn(total_w.max(32) as u32, total_h.max(32) as u32, |x, y| {
+        if ((x / 8) + (y / 8)) & 1 == 0 {
+            Rgba([29, 27, 43, 255])
+        } else {
+            Rgba([37, 34, 54, 255])
+        }
+    });
+    let origin_x = ((rows - 1) * (tw / 2)) as i64 + pad;
+
+    // Back-to-front painter's order for clean isometric block overlap
+    for depth in 0..=(cols + rows - 2) {
+        for r in 0..rows {
+            for c in 0..cols {
+                if r + c != depth {
+                    continue;
+                }
+                let px = (c as i64 - r as i64) * (tw as i64 / 2) + origin_x;
+                let py = (c as i64 + r as i64) * (th as i64 / 2) + pad;
+                imageops::overlay(&mut canvas, tile, px, py);
+            }
+        }
+    }
+    canvas
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3534,5 +3705,24 @@ mod tests {
         let eroded = apply_ai_alpha_matte(&raw, &mask, 128, 1);
         assert_eq!(eroded.get_pixel(1, 1)[3], 0);
         assert_eq!(eroded.get_pixel(2, 2)[3], 255);
+    }
+
+    #[test]
+    fn iso_diamond_tile_and_block_geometry_and_preview() {
+        let mut top = RgbaImage::from_pixel(32, 32, Rgba([60, 180, 90, 255]));
+        top.put_pixel(16, 16, Rgba([120, 220, 120, 255]));
+        let side = RgbaImage::from_pixel(32, 16, Rgba([110, 82, 62, 255]));
+
+        let flat = make_iso_diamond_tile(&top, None, 64, 0, "none", "#14121f");
+        assert_eq!(flat.dimensions(), (64, 32));
+        assert_eq!(flat.get_pixel(0, 0)[3], 0);
+        assert_eq!(flat.get_pixel(32, 16)[3], 255);
+
+        let block = make_iso_diamond_tile(&top, Some(&side), 64, 16, "dark", "#14121f");
+        assert_eq!(block.dimensions(), (64, 48));
+        assert_eq!(block.get_pixel(32, 40)[3], 255);
+
+        let prev = iso_tile_preview(&block, 64, 32, 5, 5);
+        assert!(prev.width() >= 320 && prev.height() >= 170);
     }
 }

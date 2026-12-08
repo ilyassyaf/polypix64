@@ -85,7 +85,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.5.2"
+                    "version": "1.6.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -299,6 +299,30 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 text_block(serde_json::to_string_pretty(&rec)?),
             ])
         }
+        "make_isometric_tile" => {
+            let prompt = s_opt(&args, "prompt").ok_or_else(|| anyhow::anyhow!("missing prompt"))?;
+            let req = crate::studio::IsoTileReq {
+                prompt,
+                side_prompt: s_opt(&args, "side_prompt").unwrap_or_default(),
+                size: u_opt(&args, "size").unwrap_or(64),
+                thickness: u_opt(&args, "thickness").unwrap_or(16),
+                colors: u_opt(&args, "colors").unwrap_or(16) as usize,
+                palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                outline: b_opt(&args, "outline").unwrap_or(true),
+                outline_mode: s_opt(&args, "outline_mode"),
+                seed: args.get("seed").and_then(|v| v.as_u64()),
+                ..Default::default()
+            };
+            let rec = ctx.studio.make_iso_tile(req).await?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
+            let tile = std::fs::read(abs_path(&assets_dir, rec["tile_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&preview),
+                img_block(&tile),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
         "animate_sprite" => {
             let prompt = s_opt(&args, "prompt").ok_or_else(|| anyhow::anyhow!("missing prompt"))?;
             let req = AnimateReq {
@@ -368,6 +392,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     erode_px: u_opt(&args, "erode_px"),
                     non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                     source_asset_id: None,
+                    iso_diagonals: b_opt(&args, "iso_diagonals").unwrap_or(false),
                 })
                 .await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
@@ -420,6 +445,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                 source_asset_id: None,
+                iso_diagonals: false,
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
@@ -451,6 +477,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                 anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
                 init_bytes,
+                iso_diagonals: b_opt(&args, "iso_diagonals").unwrap_or(false),
                 ..Default::default()
             };
             let rec = ctx.studio.animate_directional_pack(req).await?;
@@ -757,6 +784,22 @@ fn tool_schemas() -> Value {
             },
             "required": ["prompt"]
         })),
+        ("make_isometric_tile", "Generate a true 2:1 isometric diamond tile or extruded terrain block with staggered 5x5 preview, Tiled isometric .tsx, and Godot 4 isometric TileSet .tres.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "side_prompt": { "type": "string" },
+                "size": { "type": "integer" },
+                "thickness": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "era": { "type": "string" },
+                "outline": { "type": "boolean" },
+                "outline_mode": { "type": "string" },
+                "seed": { "type": "integer" }
+            },
+            "required": ["prompt"]
+        })),
         ("animate_with_video", "Animate a sprite or scene using Wan 2.2 I2V-14B MoE (or configured custom video workflow).", json!({
             "type": "object",
             "properties": {
@@ -967,7 +1010,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 23);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 24);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),

@@ -1089,11 +1089,13 @@ function wireLeft() {
       const mode = $('tileModeKind').value;
       const isAuto = mode === 'autotile';
       const isBiome = mode === 'biome';
+      const isIso = mode === 'isometric';
       if ($('autoTileOpts')) $('autoTileOpts').hidden = !(isAuto || isBiome);
       if ($('biomeOpts')) $('biomeOpts').hidden = !isBiome;
+      if ($('isoTileOpts')) $('isoTileOpts').hidden = !isIso;
       if ($('autoTileBgField')) $('autoTileBgField').hidden = isBiome;
       if ($('autoTileFromCanvasLabel')) $('autoTileFromCanvasLabel').hidden = isBiome;
-      const lbl = isBiome ? 'Bake Biome Sheet' : (isAuto ? 'Bake Auto-Tile Set' : 'Bake Stage Tile');
+      const lbl = isIso ? 'Bake Isometric Tile' : (isBiome ? 'Bake Biome Sheet' : (isAuto ? 'Bake Auto-Tile Set' : 'Bake Stage Tile'));
       $('btnTile').dataset.label = lbl;
       const span = $('btnTile').querySelector('.lbl');
       if (span) span.textContent = lbl;
@@ -1300,16 +1302,51 @@ async function tileset() {
   const modeKind = $('tileModeKind')?.value || 'single';
   const autoMode = modeKind === 'autotile';
   const biomeMode = modeKind === 'biome';
-  const fromCanvas = autoMode && $('autoTileFromCanvas')?.checked;
+  const isoMode = modeKind === 'isometric';
+  const fromCanvas = (autoMode && $('autoTileFromCanvas')?.checked) || (isoMode && $('isoFromCanvas')?.checked);
   const subject = $('tilePrompt').value.trim();
   if (!subject && !fromCanvas) { toast('Describe the material first', true); return; }
   if ($('biomeExportLinks')) $('biomeExportLinks').hidden = true;
+  if ($('isoExportLinks')) $('isoExportLinks').hidden = true;
   if ($('btnTileCancel')) $('btnTileCancel').hidden = !biomeMode;
   try {
-    await withBusy($('btnTile'), biomeMode ? 'Baking Biome' : (autoMode ? 'Auto-Tiling' : 'Tiling'), async () => {
+    await withBusy($('btnTile'), isoMode ? 'Baking Iso' : (biomeMode ? 'Baking Biome' : (autoMode ? 'Auto-Tiling' : 'Tiling')), async () => {
       const post = readPostParams();
       let rec;
-      if (biomeMode) {
+      if (isoMode) {
+        let image_b64 = null;
+        if (fromCanvas) {
+          const cur = frame();
+          if (!cur) { toast('No active canvas frame', true); return; }
+          image_b64 = frameCanvas(cur, 1).toDataURL('image/png');
+        }
+        const om = post.outline_mode_raw === 'auto' ? 'dark' : post.outline_mode_raw;
+        rec = await api.isoTile({
+          prompt: subject,
+          side_prompt: $('isoSidePrompt')?.value.trim() || '',
+          size: post.size,
+          thickness: parseInt($('isoThickness')?.value || '16', 10),
+          colors: post.colors,
+          palette: post.palette,
+          era: $('tileEra').value,
+          mode: post.tile_mode,
+          band: post.tile_band,
+          outline: om !== 'none',
+          outline_mode: om,
+          outline_color: post.outline_color,
+          dither: post.dither,
+          dither_method: post.dither_method,
+          color_space: post.color_space,
+          seed: $('tileSeed').value ? parseInt($('tileSeed').value, 10) : null,
+          image_b64,
+        });
+        if ($('isoExportLinks')) {
+          if ($('dlIsoTsx') && rec.tiled_tsx_url) $('dlIsoTsx').href = rec.tiled_tsx_url;
+          if ($('dlIsoTres') && rec.godot_tres_url) $('dlIsoTres').href = rec.godot_tres_url;
+          $('isoExportLinks').hidden = false;
+        }
+        toast(`Isometric ${rec.tile_width}×${rec.height} (${rec.thickness}px depth)`);
+      } else if (biomeMode) {
         rec = await api.biomeTileset({
           prompt: subject,
           path_prompt: $('biomePathPrompt')?.value.trim() || '',
@@ -1655,9 +1692,12 @@ async function animate() {
   await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (usePack ? 'Baking Dir Pack' : (useVideo ? 'Rendering video' : 'Animating')), async () => {
     if (useTurn) {
       renderAnimVariants([]);
+      const turnRaw = $('animTurnDirs')?.value || '4';
+      const isIsoTurn = turnRaw === '4_iso';
       const rec = await api.turnaround({
         prompt: prompt || 'character sprite',
-        directions: parseInt($('animTurnDirs')?.value, 10) || 4,
+        directions: isIsoTurn ? 4 : (parseInt(turnRaw, 10) || 4),
+        iso_diagonals: isIsoTurn,
         strength: parseFloat($('animTurnStr')?.value) || 0.65,
         image_b64: $('animTurnFromCanvas')?.checked ? frameDataURL() : null,
         size: post.size,
@@ -1725,7 +1765,9 @@ async function animate() {
     if (usePack) {
       renderAnimVariants([]);
       const packUseVid = ($('animPackUseVideo')?.value || '1') === '1';
-      const dirs = parseInt($('animPackDirs')?.value, 10) || 4;
+      const packRaw = $('animPackDirs')?.value || '4';
+      const isIsoPack = packRaw === '4_iso';
+      const dirs = isIsoPack ? 4 : (parseInt(packRaw, 10) || 4);
       let turnaround_frames_b64 = [];
       if ($('animPackUseTurn')?.checked && state.project?.frames?.length === dirs) {
         turnaround_frames_b64 = state.project.frames.map((_, i) => frameDataURL(i, 1));
@@ -1733,6 +1775,7 @@ async function animate() {
       const rec = await api.animatePack({
         ...body,
         directions: dirs,
+        iso_diagonals: isIsoPack,
         frames_per_dir: parseInt($('animFrames').value, 10) || 6,
         use_video: packUseVid,
         image_b64: $('animPackFromCanvas')?.checked ? frameDataURL() : null,
@@ -1836,6 +1879,43 @@ async function pixelateCanvas() {
 }
 
 // ---------------------------------------------------------------- load assets
+async function syncTileUiFromAsset(rec) {
+  const isTile = ['tile', 'autotile', 'biome', 'iso_tile'].includes(rec?.kind);
+  if ($('tilePreviewImg')) {
+    if (isTile && rec.preview_url) {
+      $('tilePreviewImg').src = cacheBust(rec.preview_url);
+      $('tilePreviewImg').hidden = false;
+      if ($('tilePreviewTabs')) $('tilePreviewTabs').hidden = false;
+    } else {
+      $('tilePreviewImg').hidden = true;
+      if ($('tilePreviewTabs')) $('tilePreviewTabs').hidden = true;
+    }
+  }
+  if ($('biomeExportLinks')) {
+    if (rec?.kind === 'biome') {
+      if ($('dlBiomeJson') && rec.biome_json_url) $('dlBiomeJson').href = rec.biome_json_url;
+      if ($('dlBiomeTsx') && rec.tiled_tsx_url) $('dlBiomeTsx').href = rec.tiled_tsx_url;
+      if ($('dlBiomeTres') && rec.godot_tileset_url) $('dlBiomeTres').href = rec.godot_tileset_url;
+      $('biomeExportLinks').hidden = false;
+    } else {
+      $('biomeExportLinks').hidden = true;
+    }
+  }
+  if ($('isoExportLinks')) {
+    const tresUrl = rec?.godot_tres_url || rec?.godot_tileset_url;
+    if (rec?.kind === 'iso_tile' && (rec.tiled_tsx_url || tresUrl)) {
+      if ($('dlIsoTsx') && rec.tiled_tsx_url) $('dlIsoTsx').href = rec.tiled_tsx_url;
+      if ($('dlIsoTres') && tresUrl) $('dlIsoTres').href = tresUrl;
+      $('isoExportLinks').hidden = false;
+    } else {
+      $('isoExportLinks').hidden = true;
+    }
+  }
+  if (isTile) {
+    await setupTilePaintGrid(rec);
+  }
+}
+
 async function useSprite(rec) {
   clearCompare();
   setActiveAsset(rec);
@@ -1858,6 +1938,7 @@ async function useSprite(rec) {
   renderPanels();
   render();
   saveLocal();
+  await syncTileUiFromAsset(rec);
 }
 
 async function useAnimation(rec) {
@@ -2062,10 +2143,20 @@ function syncControlsFromAsset(rec) {
   } else if (k === 'edit') {
     if (rec.keep_palette != null && $('editKeepPalette')) $('editKeepPalette').checked = !!rec.keep_palette;
     if (rec.blend_palette != null && $('editBlendPalette')) $('editBlendPalette').checked = !!rec.blend_palette;
-  } else if (k === 'tile' || k === 'autotile' || k === 'biome') {
+  } else if (k === 'tile' || k === 'autotile' || k === 'biome' || k === 'iso_tile') {
     if ($('tileModeKind')) {
-      $('tileModeKind').value = k === 'tile' ? 'single' : k;
+      $('tileModeKind').value = k === 'tile' ? 'single' : (k === 'iso_tile' ? 'isometric' : k);
       $('tileModeKind').dispatchEvent(new Event('change'));
+    }
+    if (k === 'iso_tile' && rec.thickness != null && $('isoThickness')) {
+      const val = String(rec.thickness);
+      if (!Array.from($('isoThickness').options).some(o => o.value === val)) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = `${val}px`;
+        $('isoThickness').appendChild(opt);
+      }
+      $('isoThickness').value = val;
     }
     if (rec.mode && $('postTileMode')) $('postTileMode').value = rec.mode;
     if (rec.band != null && $('postTileBand')) {
@@ -2095,23 +2186,7 @@ async function applyAssetResult(rec, { pushUndoFirst = false } = {}) {
     await useAnimation(rec);
   } else {
     await useSprite(rec);
-    if (['tile', 'autotile', 'biome'].includes(rec.kind)) {
-      if ($('tilePreviewImg') && rec.preview_url) {
-        $('tilePreviewImg').src = cacheBust(rec.preview_url);
-        if ($('tilePreviewTabs')) $('tilePreviewTabs').hidden = false;
-      }
-      if ($('biomeExportLinks')) {
-        if (rec.kind === 'biome') {
-          if ($('dlBiomeJson') && rec.biome_json_url) $('dlBiomeJson').href = rec.biome_json_url;
-          if ($('dlBiomeTsx') && rec.tiled_tsx_url) $('dlBiomeTsx').href = rec.tiled_tsx_url;
-          if ($('dlBiomeTres') && rec.godot_tileset_url) $('dlBiomeTres').href = rec.godot_tileset_url;
-          $('biomeExportLinks').hidden = false;
-        } else {
-          $('biomeExportLinks').hidden = true;
-        }
-      }
-      await setupTilePaintGrid(rec);
-    } else if (rec.kind === 'edit') {
+    if (rec.kind === 'edit') {
       lastBeforeUrl = `/files/${rec.id}/before.png`;
       if ($('btnCompareBefore')) $('btnCompareBefore').hidden = false;
     }
@@ -2299,7 +2374,7 @@ function buildUnifiedReprocessPayload() {
   } else if (kind === 'edit') {
     payload.keep_palette = $('editKeepPalette')?.checked ?? true;
     payload.blend_palette = $('editBlendPalette')?.checked || false;
-  } else if (kind === 'tile' || kind === 'autotile' || kind === 'biome') {
+  } else if (kind === 'tile' || kind === 'autotile' || kind === 'biome' || kind === 'iso_tile') {
     payload.mode = post.tile_mode;
     payload.band = post.tile_band;
     payload.preview_layout = $('tileLayout')?.value || 'grid';
@@ -2308,6 +2383,9 @@ function buildUnifiedReprocessPayload() {
     payload.bg = post.tile_bg;
     payload.props = parseInt($('biomeProps')?.value || '3', 10);
     payload.power_of_two = post.tile_pot;
+    if (kind === 'iso_tile' && $('isoThickness')) {
+      payload.thickness = parseInt($('isoThickness').value || '16', 10);
+    }
   }
   return payload;
 }

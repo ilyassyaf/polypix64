@@ -1,23 +1,31 @@
 # PolyPix64
 
-> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 23-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI / Cloud BYOK backends.
+> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 24-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI / Cloud BYOK backends.
 
-[![Release v1.5.2](https://img.shields.io/badge/release-v1.5.2-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.6.0](https://img.shields.io/badge/release-v1.6.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Landing Page](https://img.shields.io/badge/site-GitHub%20Pages-38d958?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/)
 [![Docs](https://img.shields.io/badge/docs-Guide-2980ff?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/guide.html)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v1.5.2-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~13 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
+**[Download `polypix64-v1.6.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~13 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
 
-![PolyPix64 Studio — PolyPix 64 Dark Cartridge Theme](docs/screenshots/studio-dark.png)
+![PolyPix64 Studio — Isometric 2:1 Extruded Terrain Block](docs/screenshots/studio-iso.png)
 
 ---
 
 ## Real GPU Output Gallery
 
 Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via **ComfyUI + Z-Image-Turbo + Wan 2.2 I2V-A14B MoE (`Q4_K_S` GGUF + LightX2V 4-step + `Wan2-2-pixel-animate` LoRA)** and cleaned with **BEN3 AI Background Eraser (Browser WebGPU ONNX)**:
+
+| Iso Ranger Walk (`128px`, 8f SE) | Isometric Tavern (`128×128`) | Cyber Ramen Shop (`128×128`) | 2:1 Extruded Iso Block (`128×92`) |
+| :---: | :---: | :---: | :---: |
+| ![Isometric Ranger Walk Animation](docs/screenshots/anim-iso-hero-walk.gif) | ![Isometric Tavern](docs/screenshots/sample-iso-tavern.png) | ![Isometric Cyber Ramen Shop](docs/screenshots/sample-iso-cyber-shop.png) | ![2:1 Extruded Iso Block](docs/screenshots/sample-iso-tileset.png) |
+
+| Isometric 4-Dir Turnaround (`SE / SW / NW / NE`, `128×128`) |
+| :---: |
+| ![Isometric 4-Direction Turnaround](docs/screenshots/sample-iso-turnaround.png) |
 
 | Spellblade Walk (`128px`, 8f) | Spellblade Slash (`128px`, 8f) | Alchemist Cast (`128px`, 8f) | Knight Loop-Lock (`128px`, 8f) |
 | :---: | :---: | :---: | :---: |
@@ -72,7 +80,9 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 - **Selection & Masking**: Marquee, magic wand, and freehand lasso selection with Cut/Copy/Paste (`Ctrl+X/C/V`), arrow nudge, and **Selection → Edit Mask**.
 - **Multi-Layer Timeline**: Layer opacity/visibility/reordering/merge-down, named animation tags (`idle`, `walk`, `attack`), per-frame `duration_ms`, dual onion skinning, ping-pong playback, customizable hotkeys (`Settings → Hotkeys & Input`), and 5 retro console themes (**PolyPix 64**, **Fami Light**, **9999-in-1 Brick**, **Aseprite Slate**, **Pocket Boy**).
 
-### Seamless Tilesets, Auto-Tiling & Biome Sheets
+### Isometric 2:1 Tilesets, Auto-Tiling & Biome Sheets
+- **True 2:1 Isometric Diamond Tiles & Extruded Blocks**: Project seamless terrain onto pixel-crisp `W × (W/2)` diamond tiles with optional extruded left/right cliff faces (`thickness` `0–32px`), `5×5` staggered preview, and 1-click **Tiled `.tsx`** (`orientation="isometric"`) + **Godot 4 `.tres`** (`tile_shape = 1`) exports (`POST /api/tiles/isometric`, `polypix64 tileset --iso --thickness 28`, `make_isometric_tile`).
+- **Isometric 4-Direction Diagonal Turnarounds**: Generate reference-locked `SE / SW / NW / NE` diagonal turnarounds and directional animation packs (`iso_diagonals: true`).
 - **16-Tile & 47-Tile Blob Auto-Tiles**: Generate connected terrain tilesets from a prompt or the active canvas with **Flat Ground Blend** (organic pixel-cluster transitions without dark bevels) or **Raised Ledge / Wall** styling, plus pre-quantization seamless blending (`offset_blend`).
 - **Multi-Tile Biome Sheet Generator**: Generate cohesive ground variants, 2-texture path auto-tile transitions, and transparent scatter props on a locked palette (`POST /api/tiles/biome`, `polypix64 tileset --biome`, `make_biome_tileset`), and test live on the interactive **9×7 Multi-Brush Paint Grid** (`Path (Auto)`, `Ground`, `Prop`).
 
@@ -94,15 +104,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v1.5.2-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.6.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.5.2-windows-x86_64.exe serve
+.\polypix64-v1.6.0-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v1.5.2-windows-x86_64.exe serve --mock
+.\polypix64-v1.6.0-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source
@@ -126,6 +136,7 @@ polypix64 generate "a blue wizard holding a glowing staff" --size 64 --colors 24
 polypix64 animate "a knight in silver armour" --motion "walking cycle" --frames 6 -o knight.gif
 polypix64 edit wizard.png "give him a red cloak" --strength 0.55 -o wizard_red.png
 polypix64 tileset "mossy dungeon stone floor" --size 32 --mode offset_blend -o tile.png
+polypix64 tileset "emerald meadow grass" --iso --size 128 --thickness 28 -o iso_grass.png
 polypix64 tileset "mossy stone" --biome --size 32 -o biome.png
 polypix64 pixelate ./raw/*.png --out-dir ./out --size 48 --palette pico8 --dither-method floyd
 polypix64 repalette sprite.png --palette gameboy -o gb.png
@@ -136,7 +147,7 @@ polypix64 mcp [--mock]
 
 ---
 
-## MCP Server (23 Tools + `polypix64://guide`)
+## MCP Server (24 Tools + `polypix64://guide`)
 
 Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) at the binary:
 
@@ -151,7 +162,7 @@ Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) 
 }
 ```
 
-Exposed tools: `generate_sprite`, `make_tileset`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `animate_directional_pack`, `enhance_motion`, `reprocess_asset`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, plus resource `polypix64://guide`.
+Exposed tools: `generate_sprite`, `make_tileset`, `make_isometric_tile`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `animate_directional_pack`, `enhance_motion`, `reprocess_asset`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, plus resource `polypix64://guide`.
 
 ---
 
@@ -174,7 +185,7 @@ src/
   mock.rs        Offline 9999-in-1 procedural demo chip provider
   studio.rs      Shared Studio service, video repack & asset storage
   server.rs      Axum REST API + embedded web/ static assets
-  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (23 tools)
+  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (24 tools)
 web/             Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas + ben3.js WebGPU ONNX)
 docs/            GitHub Pages landing page (index.html), progress log & screenshots
 Cargo.toml       Rust crate manifest

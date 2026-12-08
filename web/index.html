@@ -212,7 +212,7 @@
       <div class="video-opts" id="turnOpts" hidden>
         <div class="row2">
           <label class="field"><span class="label">Directions</span>
-            <select id="animTurnDirs"><option value="4" selected>4-dir (F/R/B/L)</option><option value="8">8-dir (RPG)</option></select>
+            <select id="animTurnDirs"><option value="4" selected>4-dir (F/R/B/L)</option><option value="4_iso">4-dir Iso (SE/SW/NW/NE)</option><option value="8">8-dir (RPG)</option></select>
           </label>
           <label class="field"><span class="label">Ref strength</span>
             <input type="number" id="animTurnStr" value="0.65" min="0.35" max="0.9" step="0.05" />
@@ -224,7 +224,7 @@
       <div class="video-opts" id="packOpts" hidden>
         <div class="row2">
           <label class="field"><span class="label">Directions</span>
-            <select id="animPackDirs"><option value="4" selected>4-dir (S/E/N/W)</option><option value="8">8-dir (RPG)</option></select>
+            <select id="animPackDirs"><option value="4" selected>4-dir (S/E/N/W)</option><option value="4_iso">4-dir Iso (SE/SW/NW/NE)</option><option value="8">8-dir (RPG)</option></select>
           </label>
           <label class="field"><span class="label">Engine</span>
             <select id="animPackUseVideo"><option value="1" selected>Wan 2.2 Video</option><option value="0">Sprite Sheet</option></select>
@@ -319,10 +319,27 @@
       <label class="field"><span class="label">Tile Mode</span>
         <select id="tileModeKind">
           <option value="single" selected>Single Seamless Tile</option>
+          <option value="isometric">Isometric Diamond (2:1 Tile / Block)</option>
           <option value="autotile">Auto-Tile Set (16 / 47 RPG Terrain)</option>
           <option value="biome">Biome Sheet (Multi-Tile Atlas)</option>
         </select>
       </label>
+      <div id="isoTileOpts" class="row2" hidden>
+        <label class="field"><span class="label">Block Depth</span>
+          <select id="isoThickness">
+            <option value="0">0px (Flat Diamond)</option>
+            <option value="12">12px (Thin Slab)</option>
+            <option value="16" selected>16px (Block)</option>
+            <option value="24">24px (Deep Block)</option>
+            <option value="28">28px (Block+)</option>
+            <option value="32">32px (Tall Cliff)</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Side Wall (opt.)</span>
+          <input id="isoSidePrompt" placeholder="dark earth &amp; roots" />
+        </label>
+        <label class="check" style="grid-column:1/-1"><input type="checkbox" id="isoFromCanvas" /> Project active canvas tile into 2:1 isometric</label>
+      </div>
       <div id="autoTileOpts" class="row2" hidden>
         <label class="check" id="autoTileFromCanvasLabel" style="grid-column:1/-1"><input type="checkbox" id="autoTileFromCanvas" /> From active canvas sprite</label>
       </div>
@@ -351,6 +368,10 @@
         <a class="btn ghost tiny" id="dlBiomeJson" download="biome.json">biome.json</a>
         <a class="btn ghost tiny" id="dlBiomeTsx" download="biome.tsx">Tiled .tsx</a>
         <a class="btn ghost tiny" id="dlBiomeTres" download="biome_tileset.tres">Godot .tres</a>
+      </div>
+      <div id="isoExportLinks" class="row2" style="margin-top:6px" hidden>
+        <a class="btn ghost tiny" id="dlIsoTsx" download="iso_tile.tsx">Tiled Iso .tsx</a>
+        <a class="btn ghost tiny" id="dlIsoTres" download="iso_tileset.tres">Godot Iso .tres</a>
       </div>
       <div id="tilePreviewTabs" class="tile-preview-tabs" hidden>
         <button type="button" class="chip active" id="btnTileTabPreview">Preview</button>

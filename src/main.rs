@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.5.2",
+    version = "1.6.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -194,6 +194,10 @@ struct TileArgs {
     band: f32,
     #[arg(long)]
     biome: bool,
+    #[arg(long)]
+    iso: bool,
+    #[arg(long, default_value_t = 16)]
+    thickness: u32,
     #[arg(long, default_value = "")]
     path_prompt: String,
     #[arg(long, default_value = "")]
@@ -567,7 +571,23 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::Tileset(args) => {
             let (studio, assets_dir) = make_studio(cfg, args.mock);
-            if args.biome {
+            if args.iso {
+                let rec = studio
+                    .make_iso_tile(crate::studio::IsoTileReq {
+                        prompt: args.prompt,
+                        side_prompt: args.path_prompt,
+                        size: args.size,
+                        thickness: args.thickness,
+                        colors: args.colors,
+                        palette: Some(args.palette),
+                        mode: args.mode,
+                        band: args.band,
+                        seed: args.seed,
+                        ..Default::default()
+                    })
+                    .await?;
+                finish_file_op(&rec, &assets_dir, "tile.png", args.out.as_deref())
+            } else if args.biome {
                 let rec = studio
                     .biome_tileset(BiomeReq {
                         prompt: args.prompt,

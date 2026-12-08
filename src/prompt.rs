@@ -749,7 +749,7 @@ pub fn build_tile_role_prompt(
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn build_turnaround_prompt(
     subject: &str,
     directions: u32,
@@ -760,6 +760,31 @@ pub fn build_turnaround_prompt(
     shading: &str,
     custom_prompt: &str,
 ) -> String {
+    build_turnaround_prompt_ex(
+        subject,
+        directions,
+        style,
+        colors,
+        size,
+        era,
+        shading,
+        custom_prompt,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_turnaround_prompt_ex(
+    subject: &str,
+    directions: u32,
+    style: &str,
+    colors: u32,
+    size: u32,
+    era: &str,
+    shading: &str,
+    custom_prompt: &str,
+    iso_diagonals: bool,
+) -> String {
     if !custom_prompt.trim().is_empty() {
         return custom_prompt.trim().to_string();
     }
@@ -767,6 +792,8 @@ pub fn build_turnaround_prompt(
     let sh = lookup_triple(SHADINGS, shading);
     let dir_clause = if directions >= 8 {
         "8 completely separated full-body turnaround views in a single horizontal row (front, front-right, right side, back-right, back, back-left, left side, front-left)"
+    } else if iso_diagonals {
+        "true 2:1 isometric projection, 4 completely separated full-body isometric diagonal turnaround views in a single horizontal row (south-east isometric 3/4 front-right, south-west isometric 3/4 front-left, north-west isometric 3/4 back-left, north-east isometric 3/4 back-right)"
     } else {
         "4 completely separated full-body turnaround views in a single horizontal row (front view, right side view, back view, left side view)"
     };
@@ -1436,5 +1463,9 @@ mod tests {
         let north = build_directional_video_prompt("a knight", "walk", "north", 24, "16bit", "character", true, "auto", false, "");
         assert!(north.contains("no face visible"));
         assert!(!north.contains("non-humanoid anatomy"));
+
+        let iso_t = build_turnaround_prompt_ex("an isometric knight", 4, "character", 32, 128, "32bit", "auto", "", true);
+        assert!(iso_t.contains("2:1 isometric projection"));
+        assert!(iso_t.contains("south-east isometric"));
     }
 }

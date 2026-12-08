@@ -2762,16 +2762,46 @@ mod tests {
         let img = RgbaImage::from_pixel(4, 4, Rgba([22, 80, 255, 255]));
         let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
         let title = "月の Knight 💫";
-        let (sc, rec) = post_json(&app, "/api/export", json!({"frames_b64":[b64], "format":"all", "name":title})).await;
-        assert_eq!(sc, StatusCode::OK, "{rec}");
-        assert_eq!(rec["title"], title);
-        let root = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
-        for (key, ext) in [("ase_url", ".ase"), ("godot_url", ".tres")] {
-            let leaf = rec[key].as_str().unwrap().rsplit('/').next().unwrap();
-            assert!(leaf.ends_with(ext) && root.join(leaf).is_file());
-            assert!(leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)), "non-portable file: {leaf}");
+        for kind in ["phaser", "unity"] {
+            let sync = dir.path().join(format!("game-{kind}"));
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64], "format": "all", "name": title, "atlas_format": kind,
+                "sync_dir": sync, "palette": ["#1650ff"],
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            assert_eq!(rec["title"], title);
+            let root = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
             let mut zip = zip::ZipArchive::new(std::fs::File::open(root.join("bundle.zip")).unwrap()).unwrap();
-            assert!(zip.by_name(leaf).is_ok());
+            for (key, ext) in [("ase_url", ".ase"), ("godot_url", ".tres")] {
+                let url = rec[key].as_str().unwrap();
+                let leaf = url.rsplit('/').next().unwrap();
+                assert!(leaf.ends_with(ext));
+                assert!(leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)), "non-portable file: {leaf}");
+                let reply = app.clone().oneshot(Request::get(url).body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(reply.status(), StatusCode::OK, "{url}");
+                let served = axum::body::to_bytes(reply.into_body(), 64 * 1024).await.unwrap();
+                let mut packed = Vec::new();
+                std::io::Read::read_to_end(&mut zip.by_name(leaf).unwrap(), &mut packed).unwrap();
+                assert_eq!(served.as_ref(), packed);
+                assert_eq!(served.as_ref(), std::fs::read(root.join(leaf)).unwrap());
+                if ext == ".tres" {
+                    assert!(std::str::from_utf8(&served).unwrap().contains(&format!("\"name\": &\"{title}\"")));
+                }
+            }
+            let sync_atlas = rec["synced_files"].as_array().unwrap().iter()
+                .filter_map(Value::as_str).find(|f| f.ends_with("_atlas.json")).unwrap();
+            let synced: Value = serde_json::from_slice(&std::fs::read(sync_atlas).unwrap()).unwrap();
+            for atlas in [&rec["atlas"], &synced] {
+                if kind == "phaser" {
+                    assert!(atlas["frames"].get(format!("{title}_00.png")).is_some());
+                } else {
+                    assert_eq!(atlas["name"], title);
+                    assert_eq!(atlas["sprites"][0]["name"], format!("{title}_00"));
+                }
+            }
+            let mut palette = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name("palette.gpl").unwrap(), &mut palette).unwrap();
+            assert!(palette.lines().any(|line| line == format!("Name: {title}")));
         }
     }
 
@@ -2802,6 +2832,49 @@ mod tests {
             let tres = std::fs::read_to_string(sync.join("hero.tres")).unwrap();
             assert!(tres.contains("hero_sheet.png"));
         }
+    }
+
+    #[tokio::test]
+    async fn live_sync_reuses_a_unicode_titles_own_legacy_atlas() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let game = dir.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        // v1.7.1 mapped either of these titles to `_`; only the first owns these paths.
+        let legacy = game.join("__atlas.json");
+        std::fs::write(&legacy, json!({"frames": {"月_00.png": {}}, "meta": {"image": "sheet.png"}}).to_string()).unwrap();
+        let img = RgbaImage::from_pixel(2, 2, Rgba([20, 80, 160, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        for title in ["月", "雨"] {
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64], "format": "godot", "name": title,
+                "atlas_format": "generic", "sync_dir": game,
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            let atlas: Value = serde_json::from_slice(&std::fs::read(&legacy).unwrap()).unwrap();
+            assert_eq!(atlas["name"], "月");
+            assert_eq!(atlas["image"], "__sheet.png");
+            let written = rec["synced_files"].as_array().unwrap();
+            assert_eq!(written.iter().filter_map(Value::as_str).any(|f| std::path::Path::new(f) == legacy), title == "月");
+        }
+        assert!(std::fs::read_to_string(game.join("_.tres")).unwrap().contains("res://__sheet.png"));
+    }
+
+    #[tokio::test]
+    async fn live_sync_never_replaces_a_different_titles_dotted_alias() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let game = dir.path().join("game");
+        let img = RgbaImage::from_pixel(2, 2, Rgba([20, 80, 160, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        let request = |title| json!({"frames_b64": [b64], "name": title, "format": "godot", "sync_dir": game});
+        let (status, _) = post_json(&app, "/api/export", request("walk.v2")).await;
+        assert_eq!(status, StatusCode::OK);
+        let old_atlas = game.join("walk_v2_atlas.json");
+        let before = std::fs::read(&old_atlas).unwrap();
+        let (status, error) = post_json(&app, "/api/export", request("walk_v2")).await;
+        assert!(!status.is_success(), "{error}");
+        assert_eq!(std::fs::read(old_atlas).unwrap(), before);
     }
 
     #[tokio::test]

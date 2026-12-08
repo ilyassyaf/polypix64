@@ -771,8 +771,7 @@ async fn main() -> anyhow::Result<()> {
             for f in &args.frames {
                 frames.push(std::fs::read(f)?);
             }
-            let fmt = args.format.clone();
-            let name = args.name.clone();
+            let fmt = args.format;
             let rec = studio
                 .export_animation(ExportReq {
                     frames,
@@ -785,7 +784,7 @@ async fn main() -> anyhow::Result<()> {
                     power_of_two: false,
                     ping_pong: false,
                     atlas_format: "generic".into(),
-                    name: name.clone(),
+                    name: args.name,
                     palette: None,
                     frame_durations: None,
                     tags: vec![],
@@ -793,16 +792,20 @@ async fn main() -> anyhow::Result<()> {
                     sync_dir: args.sync_dir.map(|p| p.display().to_string()),
                 })
                 .await?;
-            let target_file = match fmt.as_str() {
-                "ase" => format!("{}.ase", asset_paths::export_slug(&name)),
-                "godot" => format!("{}.tres", asset_paths::export_slug(&name)),
-                "zip" => "bundle.zip".into(),
-                "webp" => "anim.webp".into(),
-                "apng" => "anim.apng".into(),
-                "sheet" => "sheet.png".into(),
-                _ => "anim.gif".into(),
+            let url_key = match fmt.as_str() {
+                "ase" => "ase_url",
+                "godot" => "godot_url",
+                "zip" => "zip_url",
+                "webp" => "webp_url",
+                "apng" => "apng_url",
+                "sheet" => "sheet_url",
+                _ => "gif_url",
             };
-            finish_file_op(&rec, &assets_dir, &target_file, args.out.as_deref())
+            let id = rec["id"].as_str().ok_or_else(|| anyhow::anyhow!("missing export id"))?;
+            let prefix = format!("/files/{id}/");
+            let target_file = rec[url_key].as_str().and_then(|url| url.strip_prefix(&prefix))
+                .ok_or_else(|| anyhow::anyhow!("missing local {url_key} on export"))?;
+            finish_file_op(&rec, &assets_dir, target_file, args.out.as_deref())
         }
     }
 }

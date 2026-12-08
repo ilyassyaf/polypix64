@@ -519,9 +519,9 @@ pub fn make_godot_tres(
             })
             .collect();
         anim_blocks.push(format!(
-            "{{\n\"frames\": [{}],\n\"loop\": true,\n\"name\": &\"{}\",\n\"speed\": {:.1}\n}}",
+            "{{\n\"frames\": [{}],\n\"loop\": true,\n\"name\": &{},\n\"speed\": {:.1}\n}}",
             frame_entries.join(", "),
-            t.name.replace('"', "\\\""),
+            json!(t.name),
             speed
         ));
     }
@@ -804,7 +804,7 @@ pub fn make_aseprite(
 }
 
 pub fn make_zip_bundle(
-    name: &str,
+    title: &str,
     frames: &[RgbaImage],
     sheet: &RgbaImage,
     atlas: &Value,
@@ -813,6 +813,7 @@ pub fn make_zip_bundle(
     ase_bytes: Option<&[u8]>,
     godot_tres: Option<&str>,
 ) -> Result<Vec<u8>> {
+    let file_stem = crate::asset_paths::export_slug(title, ".tres");
     let mut buf = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut buf);
@@ -827,18 +828,18 @@ pub fn make_zip_bundle(
         zw.write_all(serde_json::to_string_pretty(atlas)?.as_bytes())?;
         if let Some(pal) = palette.filter(|p| !p.is_empty()) {
             zw.start_file("palette.gpl", opts)?;
-            zw.write_all(export_gpl(name, pal).as_bytes())?;
+            zw.write_all(export_gpl(&title.replace(['\r', '\n'], " "), pal).as_bytes())?;
         }
         if let Some(g) = gif_bytes {
             zw.start_file("anim.gif", opts)?;
             zw.write_all(g)?;
         }
         if let Some(a) = ase_bytes {
-            zw.start_file(format!("{name}.ase"), opts)?;
+            zw.start_file(format!("{file_stem}.ase"), opts)?;
             zw.write_all(a)?;
         }
         if let Some(tres) = godot_tres {
-            zw.start_file(format!("{name}.tres"), opts)?;
+            zw.start_file(format!("{file_stem}.tres"), opts)?;
             zw.write_all(tres.as_bytes())?;
         }
         zw.finish()?;
@@ -983,6 +984,14 @@ mod tests {
         let tres = make_godot_tres("hero", "sheet.png", &rects, 100, None, &[]);
         assert!(tres.contains("\"speed\": 100.0"));
         assert!(tres.contains("\"duration\": 2.000"), "{tres}");
+    }
+
+    #[test]
+    fn godot_animation_names_are_quoted_as_data() {
+        let rects = [FrameRect { index: 0, x: 0, y: 0, w: 1, h: 1 }];
+        let title = "月の\\walk\"v2\"\nnext";
+        let tres = make_godot_tres(title, "sheet.png", &rects, 10, None, &[]);
+        assert!(tres.contains(r#""name": &"月の\\walk\"v2\"\nnext""#), "{tres}");
     }
 
     #[test]

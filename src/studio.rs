@@ -725,6 +725,48 @@ pub struct ExportReq {
     pub sync_dir: Option<String>,
 }
 
+fn sync_export_stem(dir: &Path, title: &str) -> Result<String> {
+    use std::io::{BufReader, Read};
+    let stem = crate::asset_paths::export_slug(title, "_atlas.json").replace('.', "_");
+    // v1.7.1 replaced every nonportable character with `_`. For portable titles
+    // (walk.v2 -> walk_v2) retain this convention even in a fresh destination.
+    let legacy: String = title.chars().take(201).map(|c| {
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }
+    }).collect();
+    let atlas_name = format!("{legacy}_atlas.json");
+    if crate::asset_paths::validate_filename(&legacy).is_err()
+        || crate::asset_paths::validate_filename(&atlas_name).is_err() {
+        return Ok(stem);
+    }
+
+    // Only reuse a lossy old alias if its atlas identifies this exact animation.
+    // Never take a path from the atlas or overwrite another title's game references.
+    const MAX_LEGACY_ATLAS: u64 = 8 * 1024 * 1024;
+    let path = file_in(dir, &atlas_name)?;
+    let meta = match path.metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(stem),
+        Err(e) => return Err(e.into()),
+    };
+    let atlas = if meta.is_file() && meta.len() <= MAX_LEGACY_ATLAS {
+        let reader = BufReader::new(std::fs::File::open(path)?).take(MAX_LEGACY_ATLAS);
+        serde_json::from_reader::<_, Value>(reader).ok()
+    } else {
+        None
+    };
+    let owns_alias = atlas.is_some_and(|atlas| match atlas["name"].as_str() {
+        Some(name) => name == title,
+        None => atlas["frames"].get(format!("{title}_00.png")).is_some(), // Phaser
+    });
+    if owns_alias {
+        Ok(legacy)
+    } else if legacy != stem {
+        Ok(stem) // distinct hashed filename for a nonportable title
+    } else {
+        bail!("Cannot confirm {atlas_name} belongs to this animation; choose a different sync name or folder")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct DirectionalPackReq {
@@ -5139,10 +5181,9 @@ impl StudioService {
         };
         let (sheet, rects) = exporters::pack_sheet(&scaled, req.columns, req.padding, req.spacing, req.power_of_two)?;
         let title = if req.name.trim().is_empty() { "sprite" } else { req.name.trim() };
-        let slug = crate::asset_paths::export_slug(title);
-        let name = slug.as_str();
+        let file_stem = crate::asset_paths::export_slug(title, ".tres");
         let atlas_for = |filename: &str| exporters::atlas_json(
-            name,
+            title,
             (filename, sheet.dimensions()),
             &rects,
             req.fps,
@@ -5160,14 +5201,15 @@ impl StudioService {
             req.frame_durations.as_deref(),
             &req.tags,
         )?;
-        let godot_tres = exporters::make_godot_tres(
-            name,
-            "sheet.png",
+        let godot_for = |filename: &str| exporters::make_godot_tres(
+            title,
+            filename,
             &rects,
             req.fps,
             req.frame_durations.as_deref(),
             &req.tags,
         );
+        let godot_tres = godot_for("sheet.png");
 
         let aid = new_id();
         let mut owned_names = Vec::new();
@@ -5203,16 +5245,16 @@ impl StudioService {
             has_apng = true;
         }
         if matches!(fmt, "ase" | "zip" | "all") {
-            files.push((format!("{name}.ase"), ase.clone()));
+            files.push((format!("{file_stem}.ase"), ase.clone()));
             has_ase = true;
         }
         if matches!(fmt, "godot" | "zip" | "all") {
-            files.push((format!("{name}.tres"), godot_tres.as_bytes().to_vec()));
+            files.push((format!("{file_stem}.tres"), godot_tres.as_bytes().to_vec()));
             has_godot = true;
         }
         if fmt == "zip" || fmt == "all" {
             let zb = exporters::make_zip_bundle(
-                name,
+                title,
                 &imgs,
                 &sheet,
                 &atlas,
@@ -5231,7 +5273,7 @@ impl StudioService {
             if !trimmed_dir.is_empty() {
                 let sync_path = std::path::PathBuf::from(trimmed_dir);
                 std::fs::create_dir_all(&sync_path)?;
-                let safe_name = name;
+                let safe_name = sync_export_stem(&sync_path, title)?;
                 let sheet_name = format!("{safe_name}_sheet.png");
                 let mut to_write: Vec<(String, Vec<u8>)> = vec![
                     (sheet_name.clone(), pipeline::encode(&sheet)?),
@@ -5241,7 +5283,7 @@ impl StudioService {
                     to_write.push((format!("{safe_name}.gif"), gif.clone()));
                 }
                 if has_godot {
-                    let tres = exporters::make_godot_tres(name, &sheet_name, &rects, req.fps, req.frame_durations.as_deref(), &req.tags);
+                    let tres = godot_for(&sheet_name);
                     to_write.push((format!("{safe_name}.tres"), tres.into_bytes()));
                 }
                 if has_ase {
@@ -5290,10 +5332,10 @@ impl StudioService {
                 m.insert("apng_url".into(), json!(format!("/files/{aid}/anim.apng")));
             }
             if has_ase {
-                m.insert("ase_url".into(), json!(format!("/files/{aid}/{name}.ase")));
+                m.insert("ase_url".into(), json!(format!("/files/{aid}/{file_stem}.ase")));
             }
             if has_godot {
-                m.insert("godot_url".into(), json!(format!("/files/{aid}/{name}.tres")));
+                m.insert("godot_url".into(), json!(format!("/files/{aid}/{file_stem}.tres")));
             }
             if has_zip {
                 m.insert("zip_url".into(), json!(format!("/files/{aid}/bundle.zip")));

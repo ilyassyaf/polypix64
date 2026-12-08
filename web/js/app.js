@@ -715,9 +715,13 @@ function wireTabs() {
   if ($('animPack')) $('animPack').onchange = () => syncAnimModes('pack');
   if ($('btnPackPreviewTurn')) {
     $('btnPackPreviewTurn').onclick = async () => {
-      const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim();
+      const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim() || state.activeAsset?.title?.trim() || '';
       const fromCanvas = $('animPackFromCanvas')?.checked;
-      if (!prompt && !fromCanvas) { toast('Describe the character or check start from canvas first', true); return; }
+      if (!prompt && !fromCanvas) {
+        $('animPrompt')?.focus();
+        toast('Describe the subject or check start from canvas first', true);
+        return;
+      }
       const post = readPostParams();
       const packRaw = $('animPackDirs')?.value || '4';
       const isIsoPack = packRaw === '4_iso';
@@ -731,6 +735,7 @@ function wireTabs() {
           video_size: parseInt($('animVideoSize')?.value, 10) || 512,
           strength: parseFloat($('animTurnStr')?.value) || 0.65,
           image_b64: fromCanvas ? frameDataURL() : null,
+          source_asset_id: (fromCanvas && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
           size: post.size,
           original_resolution: post.original_resolution,
           colors: post.colors,
@@ -1125,7 +1130,10 @@ function currentStyle() {
 }
 
 async function withBusy(btn, label, fn, cancelBtn = null) {
-  if (busy) return;
+  if (busy) {
+    toast('Another job is already running…', true);
+    return;
+  }
   busy = true;
   const started = Date.now();
   const base = btn.dataset.label || btn.textContent;
@@ -1683,16 +1691,30 @@ function renderAnimVariants(variants) {
 }
 
 async function animate() {
-  const useTurn = $('animTurnaround')?.checked;
-  const usePack = !useTurn && $('animPack')?.checked;
-  const useVideo = !useTurn && !usePack && $('animVideo').checked;
-  const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim();
-  if (!prompt && !(useTurn && $('animTurnFromCanvas')?.checked) && !(usePack && $('animPackFromCanvas')?.checked) && !(useVideo && $('animFromCanvas')?.checked)) { toast('Describe the character first', true); return; }
-  const post = readPostParams();
-  const animOutline = post.outline_mode_raw === 'auto' ? 'none' : post.outline_mode_raw;
-  const lockPal = post.keep_palette;
-  const nonHumanoid = $('animNonHumanoid')?.checked || false;
-  const negVal = $('animNegative')?.value.trim() || null;
+  let useTurn, usePack, useVideo, prompt, post, animOutline, lockPal, nonHumanoid, negVal;
+  try {
+    useTurn = $('animTurnaround')?.checked;
+    usePack = !useTurn && $('animPack')?.checked;
+    useVideo = !useTurn && !usePack && $('animVideo')?.checked;
+    prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim() || state.activeAsset?.title?.trim() || '';
+    const hasCanvasSource =
+      (useTurn && $('animTurnFromCanvas')?.checked) ||
+      (usePack && ($('animPackFromCanvas')?.checked || $('animPackUseTurn')?.checked)) ||
+      (useVideo && $('animFromCanvas')?.checked);
+    if (!prompt && !hasCanvasSource) {
+      $('animPrompt')?.focus();
+      toast('Describe the subject or check a canvas mode first', true);
+      return;
+    }
+    post = readPostParams();
+    animOutline = post.outline_mode_raw === 'auto' ? 'none' : post.outline_mode_raw;
+    lockPal = post.keep_palette;
+    nonHumanoid = $('animNonHumanoid')?.checked || false;
+    negVal = $('animNegative')?.value.trim() || null;
+  } catch (e) {
+    toast(e.message || String(e), true);
+    return;
+  }
 
   await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (usePack ? 'Baking Dir Pack' : (useVideo ? 'Rendering video' : 'Animating')), async () => {
     if (useTurn) {
@@ -1796,7 +1818,7 @@ async function animate() {
         motion_gain: parseFloat($('animGain').value),
         video_size: parseInt($('animVideoSize').value, 10),
         steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
-        source_asset_id: ($('animPackFromCanvas')?.checked && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
+        source_asset_id: (($('animPackFromCanvas')?.checked || $('animPackUseTurn')?.checked) && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
       });
       await useAnimation(rec);
       toast(`${rec.directions}-dir pack ready (${rec.frames} frames · ${(rec.tags || []).length} tags)`);

@@ -81,3 +81,69 @@ async fn stored_identity_precedes_gallery_reads_and_mutations() {
     assert_eq!(fs::read(alias_dir.join("source.png")).unwrap(), source);
     assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
 }
+
+#[test]
+fn creation_rolls_back_and_the_same_id_can_be_retried() {
+    let (_temp, cfg, studio) = gallery();
+    let assets = cfg.assets_dir_path();
+    fs::create_dir_all(&assets).unwrap();
+    let other = assets.join(".another-operation");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("keep"), b"unrelated").unwrap();
+    let id = AssetId::parse("Robin").unwrap();
+    let dest = assets.join("Robin");
+    let mut live_during_write = false;
+    let error = gallery_create::publish_record(&assets, id, |stage| {
+        fs::write(stage.join("first.png"), b"partial")?;
+        live_during_write = dest.exists();
+        Err(std::io::Error::other("injected write failure").into())
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "injected write failure");
+    assert!(!dest.exists(), "a failed write left the final ID behind");
+    assert!(
+        !live_during_write,
+        "an incomplete record was visible during the write"
+    );
+    assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
+    assert_eq!(fs::read(other.join("keep")).unwrap(), b"unrelated");
+
+    studio
+        .store(
+            &cfg,
+            "Robin",
+            "sprite",
+            "Robin",
+            vec![("source.png", b"complete".to_vec())],
+            json!({}),
+        )
+        .unwrap();
+    assert_eq!(id.record(&assets).unwrap().1["title"], "Robin");
+    assert_eq!(fs::read(dest.join("source.png")).unwrap(), b"complete");
+    assert!(studio
+        .store(&cfg, "Robin", "sprite", "collision", vec![], json!({}))
+        .is_err());
+    assert_eq!(id.record(&assets).unwrap().1["title"], "Robin");
+    assert_eq!(fs::read_dir(&assets).unwrap().count(), 2);
+}
+
+#[test]
+fn creation_preserves_an_empty_destination_created_before_publication() {
+    let (_temp, cfg, _) = gallery();
+    let assets = cfg.assets_dir_path();
+    let dest = assets.join("Robin");
+    let mut staged = false;
+    let result =
+        gallery_create::publish_record(&assets, AssetId::parse("Robin").unwrap(), |stage| {
+            fs::write(stage.join("meta.json"), br#"{"id":"Robin"}"#)?;
+            fs::create_dir(&dest)?; // independent winner; must not be replaced, even when empty
+            staged = true;
+            Ok(())
+        });
+    assert!(
+        staged && result.is_err(),
+        "did not refuse a late name collision"
+    );
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&assets).unwrap().count(), 1);
+}

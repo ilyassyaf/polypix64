@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.6.0",
+    version = "1.7.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -153,6 +153,8 @@ struct AnimateArgs {
     count: u32,
     #[arg(long)]
     pack_dirs: Option<u32>,
+    #[arg(long)]
+    per_dir: bool,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -476,6 +478,7 @@ async fn main() -> anyhow::Result<()> {
                         loop_lock: args.loop_lock,
                         anti_boil: args.anti_boil,
                         non_humanoid: args.non_humanoid,
+                        grid_mode: !args.per_dir,
                         ..Default::default()
                     })
                     .await?

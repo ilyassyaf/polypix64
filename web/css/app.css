@@ -1569,6 +1569,51 @@ input[type=checkbox]:checked::before {
   color: #111;
   padding: 1px 5px;
 }
+.clip-dir-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px;
+  background: var(--panel2);
+  border: 2px solid var(--line);
+}
+.clip-dir-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  background: var(--bg);
+  border: 2px solid var(--line2);
+  cursor: pointer;
+}
+.clip-dir-slot.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.clip-dir-slot-lbl {
+  font: 700 11px var(--mono);
+  color: var(--accent);
+  text-transform: uppercase;
+}
+.clip-dir-slot img {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: var(--panel);
+}
+.clip-dir-nudges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font: 10px var(--mono);
+}
+.clip-dir-nudges button {
+  padding: 1px 5px;
+  font-size: 10px;
+}
 
 .reprocess-btn {
   margin-top: 6px;

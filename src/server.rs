@@ -89,6 +89,8 @@ pub struct TurnaroundIn {
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
+    pub mode: String,
+    pub video_size: u32,
 }
 
 impl Default for TurnaroundIn {
@@ -122,6 +124,8 @@ impl Default for TurnaroundIn {
             non_humanoid: false,
             source_asset_id: None,
             iso_diagonals: false,
+            mode: "auto".into(),
+            video_size: 512,
         }
     }
 }
@@ -573,6 +577,7 @@ pub struct DirectionalPackIn {
     pub turnaround_frames_b64: Vec<String>,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
+    pub grid_mode: bool,
 }
 
 impl Default for DirectionalPackIn {
@@ -618,6 +623,7 @@ impl Default for DirectionalPackIn {
             turnaround_frames_b64: vec![],
             source_asset_id: None,
             iso_diagonals: false,
+            grid_mode: true,
         }
     }
 }
@@ -714,6 +720,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/assets", get(api_assets))
         .route("/api/assets/{aid}", get(api_get_asset).delete(api_delete_asset))
         .route("/api/assets/{aid}/repack", post(api_repack_asset))
+        .route("/api/assets/{aid}/continue-spin", post(api_continue_spin))
         .route("/api/assets/{aid}/reprocess", post(api_reprocess_asset))
         .route("/api/assets/{aid}/versions/{v}/activate", post(api_activate_asset_version))
         .route("/api/assets/{aid}/versions/{v}", delete(api_delete_asset_version))
@@ -1276,6 +1283,7 @@ async fn api_animate_pack(
             turnaround_frames,
             source_asset_id: body.source_asset_id,
             iso_diagonals: body.iso_diagonals,
+            grid_mode: body.grid_mode,
         })
         .await
         .map(Json)
@@ -1552,6 +1560,8 @@ async fn api_turnaround(
             non_humanoid: body.non_humanoid,
             source_asset_id: body.source_asset_id,
             iso_diagonals: body.iso_diagonals,
+            mode: body.mode,
+            video_size: body.video_size,
         })
         .await
         .map(Json)
@@ -1875,6 +1885,25 @@ async fn api_repack_asset(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     st.studio
         .repack_video_asset(&aid, body)
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ContinueSpinIn {
+    pub seed: Option<u64>,
+}
+
+async fn api_continue_spin(
+    State(st): State<AppState>,
+    AxumPath(aid): AxumPath<String>,
+    body: Option<Json<ContinueSpinIn>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let seed = body.and_then(|b| b.0.seed);
+    st.studio
+        .continue_turntable_spin(&aid, seed)
         .await
         .map(Json)
         .map_err(err500)
@@ -2759,5 +2788,70 @@ mod tests {
         .await;
         assert_eq!(sc, StatusCode::OK);
         assert_eq!(turn["direction_labels"], json!(["south_east", "south_west", "north_west", "north_east"]));
+        assert_eq!(turn["grid_cols"], 2);
+        assert_eq!(turn["grid_rows"], 2);
+
+        let turn_id = turn["id"].as_str().unwrap();
+        let (sc, pack) = post_json(
+            &app,
+            "/api/animate-pack",
+            json!({
+                "prompt": "iso knight",
+                "motion": "walk",
+                "directions": 4,
+                "iso_diagonals": true,
+                "grid_mode": true,
+                "frames_per_dir": 4,
+                "size": 32,
+                "use_video": true,
+                "source_asset_id": turn_id
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(pack["grid_mode"], true);
+        assert_eq!(pack["grid_cols"], 2);
+        assert_eq!(pack["grid_rows"], 2);
+        assert_eq!(pack["frames"], 16);
+        assert_eq!(pack["tags"].as_array().unwrap().len(), 4);
+
+        let (sc, v360) = post_json(
+            &app,
+            "/api/turnaround",
+            json!({
+                "prompt": "medieval tavern",
+                "style": "building",
+                "directions": 4,
+                "iso_diagonals": true,
+                "mode": "video_360",
+                "size": 32,
+                "video_size": 384
+            }),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(v360["turntable_mode"], "video_360");
+        assert_eq!(v360["raw_frame_urls"].as_array().unwrap().len(), 49);
+
+        let v360_id = v360["id"].as_str().unwrap();
+        let (sc, rep) = post_json(
+            &app,
+            &format!("/api/assets/{v360_id}/repack"),
+            json!({"selected_indices": [30, 5, 16, 25], "fps": 4, "loop": false, "impact": false}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(rep["kind"], "turnaround");
+        assert_eq!(rep["selected_indices"], json!([30, 5, 16, 25]));
+
+        let (sc, spun) = post_json(
+            &app,
+            &format!("/api/assets/{v360_id}/continue-spin"),
+            json!({"seed": 1234}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(spun["kind"], "turnaround");
+        assert_eq!(spun["raw_frame_urls"].as_array().unwrap().len(), 97);
     }
 }

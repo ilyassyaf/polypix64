@@ -3112,9 +3112,156 @@ pub fn iso_tile_preview(
     canvas
 }
 
+/// Deterministically slice a `cols x rows` sprite-sheet grid into `cols * rows` cells
+/// in row-major order (top-left to bottom-right).
+pub fn slice_grid_cells(img: &RgbaImage, cols: u32, rows: u32) -> Vec<RgbaImage> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let cw = img.width().max(cols);
+    let ch = img.height().max(rows);
+    let mut out = Vec::with_capacity((cols * rows) as usize);
+    for r in 0..rows {
+        let y0 = (r * ch) / rows;
+        let y1 = ((r + 1) * ch) / rows;
+        for c in 0..cols {
+            let x0 = (c * cw) / cols;
+            let x1 = ((c + 1) * cw) / cols;
+            let w = (x1 - x0).max(1);
+            let h = (y1 - y0).max(1);
+            out.push(imageops::crop_imm(img, x0, y0, w, h).to_image());
+        }
+    }
+    out
+}
+
+fn place_sprite_in_slot(
+    canvas: &mut RgbaImage,
+    sprite: &RgbaImage,
+    slot_x: u32,
+    slot_y: u32,
+    slot_w: u32,
+    slot_h: u32,
+    fill: f32,
+    anchor: &str,
+) {
+    let trimmed = trim(sprite, 0);
+    let src = if trimmed.width() >= 2 && trimmed.height() >= 2 { &trimmed } else { sprite };
+    let sw = src.width().max(1) as f32;
+    let sh = src.height().max(1) as f32;
+    let target_w = (slot_w as f32 * fill).max(1.0);
+    let target_h = (slot_h as f32 * fill).max(1.0);
+    let scale = (target_w / sw).min(target_h / sh);
+    let (nw, nh) = if scale >= 1.5 {
+        let k = scale.floor().max(1.0) as u32;
+        ((src.width() * k).min(slot_w.max(1)), (src.height() * k).min(slot_h.max(1)))
+    } else {
+        (((sw * scale).round() as u32).max(1).min(slot_w), ((sh * scale).round() as u32).max(1).min(slot_h))
+    };
+    let filter = if scale >= 1.5 { FilterType::Nearest } else { FilterType::Lanczos3 };
+    let scaled = imageops::resize(src, nw, nh, filter);
+    let ox = slot_x + (slot_w.saturating_sub(nw)) / 2;
+    let oy = if anchor == "center" {
+        slot_y + (slot_h.saturating_sub(nh)) / 2
+    } else {
+        let margin_b = ((slot_h as f32) * 0.08).round() as u32;
+        slot_y + slot_h.saturating_sub(nh + margin_b)
+    };
+    imageops::overlay(canvas, &scaled, ox as i64, oy as i64);
+}
+
+/// Compose `cells` into a uniform `cols x rows` plate of size `(out_w, out_h)` on solid `bg`.
+pub fn compose_grid_plate(
+    cells: &[RgbaImage],
+    cols: u32,
+    rows: u32,
+    out_w: u32,
+    out_h: u32,
+    bg: [u8; 3],
+    fill: f32,
+    anchor: &str,
+) -> RgbaImage {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let mut canvas = RgbaImage::from_pixel(out_w.max(cols), out_h.max(rows), Rgba([bg[0], bg[1], bg[2], 255]));
+    for (idx, cell) in cells.iter().take((cols * rows) as usize).enumerate() {
+        let r = (idx as u32) / cols;
+        let c = (idx as u32) % cols;
+        let x0 = (c * canvas.width()) / cols;
+        let x1 = ((c + 1) * canvas.width()) / cols;
+        let y0 = (r * canvas.height()) / rows;
+        let y1 = ((r + 1) * canvas.height()) / rows;
+        place_sprite_in_slot(&mut canvas, cell, x0, y0, (x1 - x0).max(1), (y1 - y0).max(1), fill, anchor);
+    }
+    canvas
+}
+
+/// Build an init plate + inpaint mask for a `cols x rows` turnaround reference lock:
+/// Cell (0, 0) holds `ref_img` and is masked black (`0`, keep/locked, inset 8px),
+/// while all other cells are empty `bg` and masked white (`255`, generate from scratch)
+/// so front-facing features never bleed into back/side cells.
+pub fn compose_turnaround_ref_and_mask(
+    ref_img: &RgbaImage,
+    cols: u32,
+    rows: u32,
+    cw: u32,
+    ch: u32,
+    bg: [u8; 3],
+    anchor: &str,
+) -> (RgbaImage, RgbaImage) {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let cw = cw.max(cols);
+    let ch = ch.max(rows);
+    let mut plate = RgbaImage::from_pixel(cw, ch, Rgba([bg[0], bg[1], bg[2], 255]));
+    let cell_w = cw / cols;
+    let cell_h = ch / rows;
+    place_sprite_in_slot(&mut plate, ref_img, 0, 0, cell_w.max(1), cell_h.max(1), 0.74, anchor);
+
+    let mut mask = RgbaImage::from_pixel(cw, ch, Rgba([255, 255, 255, 255]));
+    let inset = 8u32.min(cell_w / 4).min(cell_h / 4);
+    for y in inset..cell_h.saturating_sub(inset) {
+        for x in inset..cell_w.saturating_sub(inset) {
+            mask.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+    }
+    (plate, mask)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_slice_compose_and_turnaround_ref_mask_geometry() {
+        let mut c0 = RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 0]));
+        for y in 4..12 {
+            for x in 4..12 {
+                c0.put_pixel(x, y, Rgba([220, 40, 40, 255]));
+            }
+        }
+        let mut c1 = RgbaImage::from_pixel(16, 16, Rgba([0, 0, 0, 0]));
+        for y in 4..12 {
+            for x in 4..12 {
+                c1.put_pixel(x, y, Rgba([40, 220, 40, 255]));
+            }
+        }
+        let plate = compose_grid_plate(&[c0.clone(), c1.clone(), c0.clone(), c1.clone()], 2, 2, 128, 128, [255, 0, 255], 0.72, "bottom_center");
+        assert_eq!((plate.width(), plate.height()), (128, 128));
+        let cells = slice_grid_cells(&plate, 2, 2);
+        assert_eq!(cells.len(), 4);
+        assert_eq!((cells[0].width(), cells[0].height()), (64, 64));
+        // Cell 0 center is red, Cell 1 center is green
+        assert_eq!(cells[0].get_pixel(32, 32)[0], 220);
+        assert_eq!(cells[1].get_pixel(32, 32)[1], 220);
+
+        let (ref_plate, mask) = compose_turnaround_ref_and_mask(&c0, 4, 2, 256, 128, [255, 0, 255], "bottom_center");
+        assert_eq!((ref_plate.width(), ref_plate.height()), (256, 128));
+        // Cell (0,0) center has sprite and black (0) mask; cell (3,1) is magenta and white (255) mask
+        assert_eq!(ref_plate.get_pixel(32, 32)[0], 220);
+        assert_eq!(mask.get_pixel(32, 32)[0], 0);
+        assert_eq!(ref_plate.get_pixel(224, 96).0, [255, 0, 255, 255]);
+        assert_eq!(mask.get_pixel(224, 96)[0], 255);
+    }
 
     #[test]
     fn smart_chroma_key_removes_enclosed_pocket() {

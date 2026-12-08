@@ -208,15 +208,24 @@
         <p class="hint" id="animPromptPreviewText" hidden></p>
       </div>
       <div class="sec-head">Mode</div>
-      <label class="check"><input type="checkbox" id="animTurnaround" /> RPG character turnaround (4-dir / 8-dir)</label>
+      <label class="check"><input type="checkbox" id="animTurnaround" /> 360° Turntable / Turnaround (Sprite, Building, Prop, Creature…)</label>
       <div class="video-opts" id="turnOpts" hidden>
         <div class="row2">
           <label class="field"><span class="label">Directions</span>
             <select id="animTurnDirs"><option value="4" selected>4-dir (F/R/B/L)</option><option value="4_iso">4-dir Iso (SE/SW/NW/NE)</option><option value="8">8-dir (RPG)</option></select>
           </label>
+          <label class="field"><span class="label">Engine</span>
+            <select id="animTurnMode">
+              <option value="video_360" selected>360° Video Orbit (Wan 2.2)</option>
+              <option value="image_grid">Fast Image Grid (Z-Image)</option>
+            </select>
+          </label>
+        </div>
+        <div class="row2">
           <label class="field"><span class="label">Ref strength</span>
             <input type="number" id="animTurnStr" value="0.65" min="0.35" max="0.9" step="0.05" />
           </label>
+          <span class="hint" style="align-self:end;padding-bottom:6px">Pick exact frame per angle after orbit</span>
         </div>
         <label class="check"><input type="checkbox" id="animTurnFromCanvas" checked /> reference-lock active canvas sprite</label>
       </div>
@@ -230,6 +239,12 @@
             <select id="animPackUseVideo"><option value="1" selected>Wan 2.2 Video</option><option value="0">Sprite Sheet</option></select>
           </label>
         </div>
+        <label class="field"><span class="label">Pack Mode</span>
+          <select id="animPackMode">
+            <option value="grid" selected>1-Pass Grid (Fast, Phase-Synced)</option>
+            <option value="per_dir">Per-Dir HD (Slower, Max Detail)</option>
+          </select>
+        </label>
         <label class="check"><input type="checkbox" id="animPackFromCanvas" /> start from active canvas sprite</label>
         <label class="check"><input type="checkbox" id="animPackUseTurn" /> animate current timeline turnaround frames</label>
         <button class="btn ghost tiny" id="btnPackPreviewTurn" type="button" title="Generate 4/8-dir turnaround plates first so you can inspect or edit them before animating">1. Preview Turnaround Plates</button>
@@ -1183,8 +1198,8 @@
 <!-- ------------------------------------------------ clip picker modal -->
 <div class="modal" id="clipPickerModal">
   <div class="modal-card clip-modal-card">
-    <h2>Pick Clip Frames &amp; Timing</h2>
-    <div class="clip-toolbar">
+    <h2 id="clipModalTitle">Pick Clip Frames &amp; Timing</h2>
+    <div class="clip-toolbar" id="clipStdToolbar">
       <span class="label">Auto count:</span>
       <button class="chip" type="button" data-auto-frames="4">4</button>
       <button class="chip" type="button" data-auto-frames="6">6</button>
@@ -1194,9 +1209,12 @@
       <label class="check"><input type="checkbox" id="clipLoop" checked /> loop</label>
       <label class="check"><input type="checkbox" id="clipImpact" checked /> impact</label>
       <span class="spacer"></span>
+      <button class="btn ghost tiny" id="clipDirAutoEven" type="button" hidden>Auto Even</button>
+      <button class="btn ghost tiny" id="clipContinueSpin" type="button" hidden title="Continue the 360° turntable from the last raw frame to reveal remaining angles">+ Continue Spin</button>
       <span class="hint" id="clipSelCount">0 selected</span>
       <button class="btn ghost tiny" id="clipClear" type="button">Clear</button>
     </div>
+    <div class="clip-dir-bar" id="clipDirBar" hidden></div>
     <div class="clip-grid" id="clipGrid"></div>
     <div class="row2">
       <button class="btn primary" id="clipApply" type="button">Apply Selection</button>

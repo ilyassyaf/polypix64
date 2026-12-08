@@ -791,25 +791,132 @@ pub fn build_turnaround_prompt_ex(
     let st = style_spec(style);
     let sh = lookup_triple(SHADINGS, shading);
     let dir_clause = if directions >= 8 {
-        "8 completely separated full-body turnaround views in a single horizontal row (front, front-right, right side, back-right, back, back-left, left side, front-left)"
+        "4x2 grid sprite sheet layout (4 columns, 2 rows), 8 completely separated full-body views of the exact same character evenly spaced in cells, NO grid lines or boxes: top row left-to-right shows (1) front south facing camera, (2) 3/4 front-right south-east, (3) right side profile east, (4) 3/4 back-right north-east seen from behind; bottom row left-to-right shows (5) pure rear back view north facing away from camera showing ONLY the back of the head, hood, cape, and back armor with NO face or eyes visible, (6) 3/4 back-left north-west seen from behind with NO face visible, (7) left side profile west, (8) 3/4 front-left south-west"
     } else if iso_diagonals {
-        "true 2:1 isometric projection, 4 completely separated full-body isometric diagonal turnaround views in a single horizontal row (south-east isometric 3/4 front-right, south-west isometric 3/4 front-left, north-west isometric 3/4 back-left, north-east isometric 3/4 back-right)"
+        "true 2:1 isometric orthographic projection, 2x2 grid sprite sheet layout (2 columns, 2 rows), 4 completely separated full-body isometric diagonal views evenly spaced in cells, NO grid lines or boxes: top-left shows south-east 3/4 front-right facing camera, top-right shows south-west 3/4 front-left facing camera, bottom-left shows north-west 3/4 back-left seen from behind facing away showing ONLY the back of the head/hood/cape with NO face or eyes visible, bottom-right shows north-east 3/4 back-right seen from behind facing away with NO face or eyes visible"
     } else {
-        "4 completely separated full-body turnaround views in a single horizontal row (front view, right side view, back view, left side view)"
+        "orthographic 2x2 grid sprite sheet layout (2 columns, 2 rows), 4 completely separated full-body turnaround views evenly spaced in cells, NO grid lines or boxes: top-left shows front view facing camera, top-right shows right side profile, bottom-left shows pure rear back view seen from behind facing away showing ONLY the back of the head/hood/cape with NO face or eyes visible, bottom-right shows left side profile"
     };
     let parts = [
         "Pixel art style.".to_string(),
-        format!("pixel art character turnaround reference sheet of {}, {}", subject.trim().trim_end_matches('.'), st.subject),
+        format!("2D pixel art character turnaround sprite sheet of {}, {}", subject.trim().trim_end_matches('.'), st.subject),
         era_clause(era).to_string(),
         format!(
-            "{dir_clause}, never two rows, wide empty white space between each pose, generous empty white margin on the left and right edges, consistent character proportions, identical outfit and palette across every direction, feet on the same ground line"
+            "{dir_clause}, consistent character height and proportions in every cell, identical outfit, colors, and asymmetric equipment kept on the same anatomical left/right hand across every rotation, centered inside each grid cell"
         ),
         sh.to_string(),
         pixel_rules(colors),
-        format!("each frame about {size}x{size} pixels"),
-        TRANSPARENT_BACKDROP.to_string(),
-        "no text, no labels, no numbers, no grid lines, no borders, no watermark".to_string(),
+        format!("each character about {size}x{size} pixels"),
+        "isolated on a solid bright magenta (#FF00FF) chroma-key background, flat uniform magenta backdrop".to_string(),
+        "no text, no labels, no numbers, no grid lines, no divider lines, no boxes, no borders, no watermark".to_string(),
     ];
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_grid_directional_video_prompt(
+    subject: &str,
+    motion: &str,
+    cols: u32,
+    _rows: u32,
+    iso_diagonals: bool,
+    era: &str,
+    style: &str,
+    impact: bool,
+    anchor: &str,
+    non_humanoid: bool,
+    custom_prompt: &str,
+) -> String {
+    if !custom_prompt.trim().is_empty() {
+        return custom_prompt.trim().to_string();
+    }
+    let subj = strip_backdrop(subject);
+    let trimmed = motion.trim().trim_end_matches('.');
+    let eff_anchor = resolve_anim_anchor(anchor, style, motion);
+    let layout = if cols >= 4 {
+        "fixed 4x2 sprite sheet grid of 8 directional views"
+    } else if iso_diagonals {
+        "fixed 2x2 isometric sprite sheet grid of 4 diagonal views (SE, SW, NW back, NE back)"
+    } else {
+        "fixed 2x2 sprite sheet grid of 4 directional views (front, right, back, left)"
+    };
+    let mut parts = vec![
+        "Pixel art style.".to_string(),
+        format!("{layout} of {subj}"),
+        era_clause(era).to_string(),
+        format!("every character performs {trimmed} simultaneously in place inside its own grid cell"),
+        "locked static camera, characters never cross cell boundaries, preserve every character's exact facing direction across all frames (rear/back views stay facing away with no face visible)".to_string(),
+        "identical outfit, palette, and asymmetric weapons kept consistent per cell".to_string(),
+    ];
+    let (nh_pos, _) = non_humanoid_clause(non_humanoid, style);
+    if !nh_pos.is_empty() {
+        parts.push(nh_pos.to_string());
+    }
+    if impact {
+        parts.push("clear expressive silhouettes with crisp readable poses".to_string());
+    }
+    if eff_anchor == "center" {
+        parts.push("each sprite centered in its cell".to_string());
+    } else {
+        parts.push("feet planted cleanly near the bottom of each cell".to_string());
+    }
+    parts.push("solid uniform bright chroma key background, no grid lines, quantized stepped sprite animation cadence, crisp square pixels, zero motion blur".to_string());
+    parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+pub fn build_turntable_video_prompt(
+    subject: &str,
+    style: &str,
+    era: &str,
+    iso_diagonals: bool,
+    non_humanoid: bool,
+    custom_prompt: &str,
+) -> String {
+    if !custom_prompt.trim().is_empty() {
+        return custom_prompt.trim().to_string();
+    }
+    let subj = strip_backdrop(subject);
+    let is_obj = matches!(style, "building" | "vehicle" | "prop" | "item" | "weapon" | "effect");
+    let subject_kind = match style {
+        "building" => "miniature 3D building diorama model",
+        "vehicle" => "miniature 3D vehicle / mech model",
+        "prop" => "miniature 3D tabletop prop model",
+        "item" => "miniature 3D RPG item / equipment model",
+        "weapon" => "miniature 3D weapon / gear model",
+        "creature" => "creature / monster",
+        "effect" => "miniature 3D crystal / effect model",
+        _ => "character",
+    };
+    let back_detail = match style {
+        "building" => "showing the front facade, right side wall, complete rear back wall and roof overhang at the midpoint, and left side wall",
+        "vehicle" => "showing the front, right flank, full rear exhaust/back at the midpoint, and left flank",
+        "prop" | "item" | "weapon" | "effect" => "showing the front, right side, complete rear back side at the midpoint, and left side",
+        _ => "showing the front, right profile, full rear back view of the back/cloak/head at the midpoint with no face visible, and left profile",
+    };
+    let spin_clause = if is_obj {
+        format!(
+            "camera locked stationary, rapid fast 360-degree clockwise full circular spin on a high-speed rotating turntable completing a full 360-degree revolution rapidly in 2 seconds around its vertical axis, {back_detail}, finishing back at the starting angle"
+        )
+    } else {
+        format!(
+            "camera locked stationary, subject holds a steady neutral pose while smoothly rotating one full 360-degree turn in a single continuous direction around its vertical axis, {back_detail}, finishing back at the starting angle"
+        )
+    };
+    let mut parts = vec![
+        "Pixel art style.".to_string(),
+        format!("continuous 360-degree clockwise {subject_kind} turntable rotation in place of {subj}"),
+        era_clause(era).to_string(),
+        spin_clause,
+        "consistent silhouette, proportions, palette, and asymmetric details kept on the same anatomical side throughout the entire 360-degree rotation".to_string(),
+    ];
+    if iso_diagonals {
+        parts.push("true 2:1 orthographic isometric elevated camera angle maintained throughout the entire 360-degree turntable spin".to_string());
+    }
+    let (nh_pos, _) = non_humanoid_clause(non_humanoid, style);
+    if !nh_pos.is_empty() {
+        parts.push(nh_pos.to_string());
+    }
+    parts.push("solid flat uniform bright chroma-key background, crisp square pixels, zero motion blur".to_string());
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
@@ -1256,9 +1363,12 @@ mod tests {
     #[test]
     fn turnaround_prompt_4dir_and_8dir() {
         let p4 = build_turnaround_prompt("a knight", 4, "character", 24, 64, "16bit", "auto", "");
-        assert!(p4.contains("4 completely separated full-body turnaround views"));
+        assert!(p4.contains("2x2 grid sprite sheet layout"));
+        assert!(p4.contains("NO face or eyes visible"));
+        assert!(p4.contains("#FF00FF"));
         let p8 = build_turnaround_prompt("a knight", 8, "character", 24, 64, "16bit", "auto", "");
-        assert!(p8.contains("8 completely separated full-body turnaround views"));
+        assert!(p8.contains("4x2 grid sprite sheet layout"));
+        assert!(p8.contains("NO face or eyes visible"));
     }
 
     #[test]
@@ -1465,7 +1575,30 @@ mod tests {
         assert!(!north.contains("non-humanoid anatomy"));
 
         let iso_t = build_turnaround_prompt_ex("an isometric knight", 4, "character", 32, 128, "32bit", "auto", "", true);
-        assert!(iso_t.contains("2:1 isometric projection"));
-        assert!(iso_t.contains("south-east isometric"));
+        assert!(iso_t.contains("2:1 isometric orthographic projection"));
+        assert!(iso_t.contains("2x2 grid sprite sheet layout"));
+        assert!(iso_t.contains("south-east 3/4 front-right"));
+
+        let gv = build_grid_directional_video_prompt("a ranger", "walking cycle", 4, 2, false, "32bit", "character", true, "auto", false, "");
+        assert!(gv.contains("fixed 4x2 sprite sheet grid"));
+        assert!(gv.contains("rear/back views stay facing away"));
+    }
+
+    #[test]
+    fn turntable_video_prompt_covers_all_categories() {
+        for (st, expected) in [
+            ("character", "no face visible"),
+            ("creature", "no face visible"),
+            ("building", "rear back wall"),
+            ("vehicle", "rear exhaust/back"),
+            ("prop", "rear back side"),
+            ("item", "rear back side"),
+            ("weapon", "rear back side"),
+        ] {
+            let p = build_turntable_video_prompt("test subject", st, "32bit", true, st == "creature", "");
+            assert!(p.contains("360-degree clockwise"), "style {st}");
+            assert!(p.contains(expected), "style {st} missing {expected}: {p}");
+            assert!(p.contains("2:1 orthographic isometric"), "style {st}");
+        }
     }
 }

@@ -719,11 +719,16 @@ function wireTabs() {
       const fromCanvas = $('animPackFromCanvas')?.checked;
       if (!prompt && !fromCanvas) { toast('Describe the character or check start from canvas first', true); return; }
       const post = readPostParams();
-      const dirs = parseInt($('animPackDirs')?.value, 10) || 4;
+      const packRaw = $('animPackDirs')?.value || '4';
+      const isIsoPack = packRaw === '4_iso';
+      const dirs = isIsoPack ? 4 : (parseInt(packRaw, 10) || 4);
       await withBusy($('btnPackPreviewTurn'), 'Turnaround', async () => {
         const rec = await api.turnaround({
           prompt: prompt || 'character sprite',
           directions: dirs,
+          iso_diagonals: isIsoPack,
+          mode: $('animTurnMode')?.value || 'video_360',
+          video_size: parseInt($('animVideoSize')?.value, 10) || 512,
           strength: parseFloat($('animTurnStr')?.value) || 0.65,
           image_b64: fromCanvas ? frameDataURL() : null,
           size: post.size,
@@ -1698,6 +1703,8 @@ async function animate() {
         prompt: prompt || 'character sprite',
         directions: isIsoTurn ? 4 : (parseInt(turnRaw, 10) || 4),
         iso_diagonals: isIsoTurn,
+        mode: $('animTurnMode')?.value || 'video_360',
+        video_size: parseInt($('animVideoSize')?.value, 10) || 512,
         strength: parseFloat($('animTurnStr')?.value) || 0.65,
         image_b64: $('animTurnFromCanvas')?.checked ? frameDataURL() : null,
         size: post.size,
@@ -1726,6 +1733,9 @@ async function animate() {
       await useAnimation(rec);
       toast(`${rec.directions}-dir turnaround ready (${rec.frames} frames)`);
       loadHistory();
+      if (Array.isArray(rec.raw_frame_urls) && rec.raw_frame_urls.length) {
+        openClipPicker();
+      }
       return;
     }
     const loopOn = $('animLoop')?.checked ?? true;
@@ -1776,6 +1786,7 @@ async function animate() {
         ...body,
         directions: dirs,
         iso_diagonals: isIsoPack,
+        grid_mode: ($('animPackMode')?.value || 'grid') !== 'per_dir',
         frames_per_dir: parseInt($('animFrames').value, 10) || 6,
         use_video: packUseVid,
         image_b64: $('animPackFromCanvas')?.checked ? frameDataURL() : null,
@@ -2458,6 +2469,20 @@ async function runReprocess(btn, buildPayload) {
 }
 
 let clipDraftIndices = [];
+let clipActiveDirSlot = 0;
+
+function formatDirLabel(lbl) {
+  const m = {
+    south: 'S', south_east: 'SE', east: 'E', north_east: 'NE',
+    north: 'N', north_west: 'NW', west: 'W', south_west: 'SW',
+    front: 'F', right: 'R', back: 'B', left: 'L',
+  };
+  return m[lbl] || String(lbl || '').toUpperCase();
+}
+
+function isDirPickerMode(rec) {
+  return !!(rec && rec.kind === 'turnaround' && Array.isArray(rec.direction_labels) && rec.direction_labels.length > 0);
+}
 
 function syncClipPickerBtn() {
   const btn = $('btnClipPicker');
@@ -2465,10 +2490,65 @@ function syncClipPickerBtn() {
   const rec = state.activeAnimAsset;
   if (rec && Array.isArray(rec.raw_frame_urls) && rec.raw_frame_urls.length) {
     btn.hidden = false;
-    btn.textContent = `🎞 Clip (${rec.frames}/${rec.raw_frame_urls.length})`;
+    btn.textContent = isDirPickerMode(rec)
+      ? `🧭 Pick Dirs (${rec.frames}/${rec.raw_frame_urls.length})`
+      : `🎞 Clip (${rec.frames}/${rec.raw_frame_urls.length})`;
   } else {
     btn.hidden = true;
   }
+}
+
+function renderDirBar() {
+  const rec = state.activeAnimAsset;
+  const bar = $('clipDirBar');
+  if (!bar) return;
+  if (!isDirPickerMode(rec)) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = '';
+  const rawUrls = rec.raw_frame_urls || [];
+  const labels = rec.direction_labels || [];
+  labels.forEach((lbl, slotIdx) => {
+    const fIdx = Math.max(0, Math.min(rawUrls.length - 1, clipDraftIndices[slotIdx] ?? 0));
+    const slot = document.createElement('div');
+    slot.className = 'clip-dir-slot' + (slotIdx === clipActiveDirSlot ? ' active' : '');
+    slot.onclick = () => {
+      clipActiveDirSlot = slotIdx;
+      renderDirBar();
+    };
+    const tag = document.createElement('div');
+    tag.className = 'clip-dir-slot-lbl';
+    tag.textContent = formatDirLabel(lbl);
+    const img = document.createElement('img');
+    img.src = rawUrls[fIdx] || '';
+    img.alt = lbl;
+    const nudges = document.createElement('div');
+    nudges.className = 'clip-dir-nudges';
+    const prev = document.createElement('button');
+    prev.type = 'button'; prev.className = 'btn ghost'; prev.textContent = '◀';
+    prev.onclick = (e) => {
+      e.stopPropagation();
+      clipActiveDirSlot = slotIdx;
+      clipDraftIndices[slotIdx] = (fIdx - 1 + rawUrls.length) % rawUrls.length;
+      renderClipGrid();
+    };
+    const fLbl = document.createElement('span');
+    fLbl.textContent = `F${String(fIdx).padStart(2, '0')}`;
+    const next = document.createElement('button');
+    next.type = 'button'; next.className = 'btn ghost'; next.textContent = '▶';
+    next.onclick = (e) => {
+      e.stopPropagation();
+      clipActiveDirSlot = slotIdx;
+      clipDraftIndices[slotIdx] = (fIdx + 1) % rawUrls.length;
+      renderClipGrid();
+    };
+    nudges.append(prev, fLbl, next);
+    slot.append(tag, img, nudges);
+    bar.appendChild(slot);
+  });
 }
 
 function renderClipGrid() {
@@ -2476,13 +2556,26 @@ function renderClipGrid() {
   const grid = $('clipGrid');
   const cnt = $('clipSelCount');
   if (!rec || !grid) return;
-  if (cnt) cnt.textContent = `${clipDraftIndices.length} selected`;
+  const dirMode = isDirPickerMode(rec);
+  renderDirBar();
+  if (cnt) {
+    cnt.textContent = dirMode
+      ? `Slot: ${formatDirLabel(rec.direction_labels[clipActiveDirSlot] || '')}`
+      : `${clipDraftIndices.length} selected`;
+  }
   grid.innerHTML = '';
   (rec.raw_frame_urls || []).forEach((url, idx) => {
+    const dirTags = [];
+    if (dirMode) {
+      clipDraftIndices.forEach((v, sIdx) => {
+        if (v === idx && rec.direction_labels[sIdx]) dirTags.push(formatDirLabel(rec.direction_labels[sIdx]));
+      });
+    }
     const order = clipDraftIndices.indexOf(idx);
+    const isSel = dirMode ? dirTags.length > 0 : order >= 0;
     const tile = document.createElement('button');
     tile.type = 'button';
-    tile.className = 'clip-tile' + (order >= 0 ? ' selected' : '');
+    tile.className = 'clip-tile' + (isSel ? ' selected' : '');
     const img = document.createElement('img');
     img.src = url;
     img.alt = `F${idx}`;
@@ -2492,16 +2585,21 @@ function renderClipGrid() {
     idxTag.textContent = `F${String(idx).padStart(2, '0')}`;
     tile.appendChild(img);
     tile.appendChild(idxTag);
-    if (order >= 0) {
+    if (isSel) {
       const ordTag = document.createElement('span');
       ordTag.className = 'clip-order';
-      ordTag.textContent = `#${order + 1}`;
+      ordTag.textContent = dirMode ? dirTags.join(',') : `#${order + 1}`;
       tile.appendChild(ordTag);
     }
     tile.onclick = () => {
-      const pos = clipDraftIndices.indexOf(idx);
-      if (pos >= 0) clipDraftIndices.splice(pos, 1);
-      else clipDraftIndices.push(idx);
+      if (dirMode) {
+        clipDraftIndices[clipActiveDirSlot] = idx;
+        clipActiveDirSlot = (clipActiveDirSlot + 1) % rec.direction_labels.length;
+      } else {
+        const pos = clipDraftIndices.indexOf(idx);
+        if (pos >= 0) clipDraftIndices.splice(pos, 1);
+        else clipDraftIndices.push(idx);
+      }
       renderClipGrid();
     };
     grid.appendChild(tile);
@@ -2511,10 +2609,31 @@ function renderClipGrid() {
 function openClipPicker() {
   const rec = state.activeAnimAsset;
   if (!rec || !Array.isArray(rec.raw_frame_urls) || !rec.raw_frame_urls.length) return;
+  const dirMode = isDirPickerMode(rec);
   clipDraftIndices = [...(rec.selected_indices || [])];
-  if ($('clipFps')) $('clipFps').value = rec.fps || 10;
-  if ($('clipLoop')) $('clipLoop').checked = rec.loop ?? true;
-  if ($('clipImpact')) $('clipImpact').checked = rec.impact ?? true;
+  if (dirMode) {
+    const dirs = rec.direction_labels.length;
+    const nRaw = rec.raw_frame_urls.length;
+    if (clipDraftIndices.length !== dirs) {
+      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+    }
+    clipActiveDirSlot = 0;
+  }
+  if ($('clipModalTitle')) {
+    $('clipModalTitle').textContent = dirMode
+      ? `Pick Frame for Each Direction (${rec.direction_labels.length}-Dir)`
+      : 'Pick Clip Frames & Timing';
+  }
+  document.querySelectorAll('[data-auto-frames]').forEach((b) => { b.hidden = dirMode; });
+  if ($('clipDirAutoEven')) $('clipDirAutoEven').hidden = !dirMode;
+  if ($('clipContinueSpin')) $('clipContinueSpin').hidden = !dirMode;
+  if ($('clipClear')) $('clipClear').hidden = dirMode;
+  if ($('clipLoop')?.closest('label')) $('clipLoop').closest('label').hidden = dirMode;
+  if ($('clipImpact')?.closest('label')) $('clipImpact').closest('label').hidden = dirMode;
+  if ($('clipApply')) $('clipApply').textContent = dirMode ? 'Apply Directions' : 'Apply Selection';
+  if ($('clipFps')) $('clipFps').value = rec.fps || (dirMode ? 4 : 10);
+  if ($('clipLoop')) $('clipLoop').checked = dirMode ? false : (rec.loop ?? true);
+  if ($('clipImpact')) $('clipImpact').checked = dirMode ? false : (rec.impact ?? true);
   renderClipGrid();
   $('clipPickerModal')?.classList.add('open');
 }
@@ -3731,6 +3850,30 @@ function wireTimeline() {
   }
   if ($('clipClear')) {
     $('clipClear').onclick = () => { clipDraftIndices = []; renderClipGrid(); };
+  }
+  if ($('clipDirAutoEven')) {
+    $('clipDirAutoEven').onclick = () => {
+      const rec = state.activeAnimAsset;
+      if (!isDirPickerMode(rec)) return;
+      const dirs = rec.direction_labels.length;
+      const nRaw = rec.raw_frame_urls.length;
+      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+      renderClipGrid();
+    };
+  }
+  if ($('clipContinueSpin')) {
+    $('clipContinueSpin').onclick = async () => {
+      const rec = state.activeAnimAsset;
+      if (!rec || !isDirPickerMode(rec)) return;
+      await withBusy($('clipContinueSpin'), 'Spinning…', async () => {
+        const updated = await api.continueSpin(rec.id, {});
+        clipDraftIndices = [...(updated.selected_indices || [])];
+        await useAnimation(updated);
+        renderClipGrid();
+        loadHistory();
+        toast(`Extended orbit to ${(updated.raw_frame_urls || []).length} raw frames`);
+      });
+    };
   }
   document.querySelectorAll('[data-auto-frames]').forEach((btn) => {
     btn.onclick = async () => {

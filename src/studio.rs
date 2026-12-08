@@ -633,6 +633,7 @@ pub struct ReprocessReq {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct TurnaroundReq {
     pub prompt: String,
     pub directions: u32,
@@ -662,6 +663,8 @@ pub struct TurnaroundReq {
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
+    pub mode: String,
+    pub video_size: u32,
 }
 
 impl Default for TurnaroundReq {
@@ -695,6 +698,8 @@ impl Default for TurnaroundReq {
             non_humanoid: false,
             source_asset_id: None,
             iso_diagonals: false,
+            mode: "auto".into(),
+            video_size: 512,
         }
     }
 }
@@ -762,6 +767,7 @@ pub struct DirectionalPackReq {
     pub turnaround_frames: Vec<Vec<u8>>,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
+    pub grid_mode: bool,
 }
 
 fn new_id() -> String {
@@ -3006,6 +3012,16 @@ impl StudioService {
                 .filter(|&i| i < raw_frames.len())
                 .take(32)
                 .collect(),
+            _ if meta.get("kind").and_then(|v| v.as_str()) == Some("turnaround") && req.frames.is_none() => {
+                meta.get("selected_indices")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_u64().map(|u| u as usize)).filter(|&i| i < raw_frames.len()).collect())
+                    .filter(|v: &Vec<usize>| !v.is_empty())
+                    .unwrap_or_else(|| {
+                        let target_n = prev_frames.clamp(2, raw_frames.len().min(24) as u32) as usize;
+                        (0..target_n).map(|i| ((i as f32) * ((raw_frames.len().saturating_sub(1)) as f32) / (target_n as f32)).round() as usize).collect()
+                    })
+            }
             _ => {
                 let target_n = req.frames.unwrap_or(prev_frames).clamp(2, raw_frames.len().min(24) as u32);
                 pipeline::pick_video_keyframe_indices(&raw_frames, target_n as usize, eff_loop, is_cyclic)
@@ -3129,6 +3145,133 @@ impl StudioService {
         .await?
     }
 
+    /// Continue a 360-degree turntable spin from the last raw frame of an existing turnaround
+    /// asset, appending the newly generated frames onto `raw_frame_files` and repacking.
+    pub async fn continue_turntable_spin(&self, aid: &str, seed_override: Option<u64>) -> Result<Value> {
+        validate_asset_id(aid)?;
+        let cfg = self.config.read().await.clone();
+        let s = &cfg.pipeline;
+        let assets_dir = cfg.assets_dir_path();
+        let dir = assets_dir.join(aid);
+        let meta_path = dir.join("meta.json");
+        let raw_meta = std::fs::read_to_string(&meta_path)
+            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
+        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+
+        let mut raw_files: Vec<String> = meta
+            .get("raw_frame_files")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default();
+        let last_name = raw_files
+            .last()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Asset {aid} has no raw orbit frames to continue"))?;
+        let last_bytes = std::fs::read(dir.join(&last_name))?;
+        let last_raw = pipeline::decode(&last_bytes)?;
+
+        let vp = meta
+            .get("prompt")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.trim().is_empty())
+            .map(|x| x.to_string())
+            .unwrap_or_else(|| {
+                let title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("subject");
+                let st = meta.get("style").and_then(|v| v.as_str()).unwrap_or("character");
+                let iso = meta.get("iso_diagonals").and_then(|v| v.as_bool()).unwrap_or(false);
+                let nh = meta.get("non_humanoid").and_then(|v| v.as_bool()).unwrap_or(false);
+                prompt::build_turntable_video_prompt(title, st, "32bit", iso, nh, "")
+            });
+        let style = meta.get("style").and_then(|v| v.as_str()).unwrap_or("character").to_string();
+        let dirs = meta.get("directions").and_then(|v| v.as_u64()).unwrap_or(4).max(2) as usize;
+        let fps = meta.get("fps").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
+        let nh = meta.get("non_humanoid").and_then(|v| v.as_bool()).unwrap_or(false);
+
+        let vid_sz = (last_raw.width().clamp(384, 768) / 16) * 16;
+        let start_plate = if last_raw.width() == vid_sz && last_raw.height() == vid_sz {
+            last_raw
+        } else {
+            imageops::resize(&last_raw, vid_sz, vid_sz, FilterType::Lanczos3)
+        };
+
+        let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe");
+        let is_obj = matches!(style.as_str(), "building" | "vehicle" | "prop" | "item" | "weapon" | "effect");
+        let length: u32 = if is_obj { 49 } else { 33 };
+        let eff_shift = if is_moe { s.wan_shift.clamp(1.0, 12.0) } else { 7.4 };
+        let seed = random_seed(seed_override);
+        let (_, nh_neg) = prompt::non_humanoid_clause(nh, &style);
+        let eff_vid_neg = if nh_neg.is_empty() {
+            None
+        } else {
+            let base_neg = &s.video_negative_prompt;
+            Some(if base_neg.trim().is_empty() { nh_neg.to_string() } else { format!("{base_neg}, {nh_neg}") })
+        };
+
+        let new_frames = if cfg.comfy.mode == ConnectionMode::Mock {
+            mock::generate_video(&vp, vid_sz, vid_sz, length, Some(seed), Some(&start_plate))
+        } else if cfg.comfy.mode == ConnectionMode::Cloud {
+            let neg = eff_vid_neg.as_deref().unwrap_or(&s.video_negative_prompt);
+            self.cloud
+                .generate_video_frames(&cfg.cloud, &vp, neg, vid_sz, vid_sz, length, seed, Some(&start_plate))
+                .await?
+        } else {
+            let _g = self.gpu_lock.lock().await;
+            let init_name = self.comfy.upload_image(pipeline::encode(&start_plate)?, None).await?;
+            let wf = build_wan_workflow(
+                &cfg,
+                &vp,
+                vid_sz,
+                vid_sz,
+                length,
+                seed,
+                Some(init_name.as_str()),
+                None,
+                None,
+                Some(eff_shift),
+                eff_vid_neg.as_deref(),
+                false,
+            );
+            let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
+            let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
+            let mut v = Vec::with_capacity(bytes.len());
+            for b in bytes {
+                v.push(pipeline::decode(&b)?);
+            }
+            v
+        };
+
+        for rf in new_frames.into_iter().skip(1) {
+            let idx = raw_files.len();
+            let rnm = format!("raw_{idx:02}.png");
+            std::fs::write(dir.join(&rnm), pipeline::encode(&rf)?)?;
+            raw_files.push(rnm);
+        }
+
+        let total_raw = raw_files.len().max(1);
+        let new_indices: Vec<usize> = (0..dirs)
+            .map(|i| (((i as f32) * ((total_raw.saturating_sub(1)) as f32) / (dirs as f32)).round() as usize).min(total_raw - 1))
+            .collect();
+
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("raw_frame_files".into(), json!(raw_files));
+            obj.insert("selected_indices".into(), json!(new_indices));
+        }
+        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+
+        self.repack_video_asset(
+            aid,
+            RepackVideoReq {
+                selected_indices: Some(new_indices),
+                fps: Some(fps),
+                loop_anim: Some(false),
+                impact: Some(false),
+                label: Some(format!("spin {total_raw}f")),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
     pub async fn reprocess_asset(&self, aid: &str, req: ReprocessReq) -> Result<Value> {
         validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
@@ -3143,7 +3286,7 @@ impl StudioService {
             .unwrap_or("")
             .to_string();
 
-        if kind == "animation"
+        if (kind == "animation" || kind == "turnaround")
             && pre_meta
                 .get("raw_frame_files")
                 .and_then(|v| v.as_array())
@@ -4046,7 +4189,13 @@ impl StudioService {
                     pipeline::apply_matte_overrides(&raw, &mut keyed, mm);
                 }
                 let work = pipeline::defringe_matte(&keyed, bg_key, 0.85);
-                let mut pieces = pipeline::frames_from_sheet(&work, dirs as usize);
+                let grid_cols = m_u32("grid_cols", 0);
+                let grid_rows = m_u32("grid_rows", 0);
+                let mut pieces = if grid_cols >= 2 && grid_rows >= 2 && grid_cols * grid_rows == dirs {
+                    pipeline::slice_grid_cells(&work, grid_cols, grid_rows)
+                } else {
+                    pipeline::frames_from_sheet(&work, dirs as usize)
+                };
                 let cleaned: Vec<RgbaImage> = pieces
                     .iter()
                     .map(|x| {
@@ -4401,56 +4550,287 @@ impl StudioService {
             }
         }
 
-        let cw = ((dirs * 256).clamp(1024, 2048) / 16) * 16;
-        let ch = 768u32;
-        let seed = random_seed(req.seed);
+        let use_video_360 = req.mode == "video_360"
+            || (req.mode != "image_grid"
+                && cfg.comfy.mode != ConnectionMode::Mock
+                && (s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe")
+                    || s.video_workflow_profile.eq_ignore_ascii_case("custom")));
 
-        let ref_plate = ref_img.as_ref().map(|im| {
-            let mut plate = RgbaImage::from_pixel(cw, ch, Rgba([255, 255, 255, 255]));
-            let slot_w = cw / dirs;
-            let target_h = (ch as f32 * 0.72).round() as u32;
-            let scale = (target_h as f32 / im.height().max(1) as f32)
-                .min((slot_w as f32 * 0.72) / im.width().max(1) as f32);
-            let nw = ((im.width() as f32 * scale).round() as u32).max(1);
-            let nh = ((im.height() as f32 * scale).round() as u32).max(1);
-            let scaled = imageops::resize(im, nw, nh, FilterType::Nearest);
-            for i in 0..dirs {
-                let mut pose = scaled.clone();
-                if labels[i as usize].contains("left") || labels[i as usize].contains("west") {
-                    pose = imageops::flip_horizontal(&pose);
+        let seed = random_seed(req.seed);
+        let omode = req
+            .outline_mode
+            .as_deref()
+            .unwrap_or(if req.outline { "dark" } else { "none" });
+        let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
+
+        if use_video_360 {
+            let start_src = if let Some(im) = ref_img.clone() {
+                im
+            } else {
+                let start_view = if req.iso_diagonals { "iso" } else { "front" };
+                let start_facing = if req.iso_diagonals { "southeast" } else { "south" };
+                let mut sp = prompt::build_sprite_prompt(
+                    &req.prompt,
+                    &req.style,
+                    start_view,
+                    colors as u32,
+                    size,
+                    "",
+                    "chroma_auto",
+                    &req.era,
+                    &req.shading,
+                    "auto",
+                    start_facing,
+                    None,
+                    "",
+                );
+                let (nh_pos, _) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+                if !nh_pos.is_empty() {
+                    sp.push_str(", ");
+                    sp.push_str(nh_pos);
                 }
-                if labels[i as usize] == "back" || labels[i as usize].starts_with("north") {
-                    for px in pose.pixels_mut() {
-                        if px[3] > 0 {
-                            px[0] = (px[0] as f32 * 0.82) as u8;
-                            px[1] = (px[1] as f32 * 0.82) as u8;
-                            px[2] = (px[2] as f32 * 0.88) as u8;
-                        }
-                    }
+                let full_sp = prompt::apply_prompt_template(sp, &s.prompt_prefix, &s.prompt_suffix);
+                if cfg.comfy.mode == ConnectionMode::Mock {
+                    mock::generate(&full_sp, 1024, 1024, Some(seed))
+                } else if cfg.comfy.mode == ConnectionMode::Cloud {
+                    let neg = req.negative_prompt.as_deref().unwrap_or(&s.negative_prompt);
+                    let imgs = self.cloud.generate_images(&cfg.cloud, &full_sp, neg, 1024, 1024, seed, None, 1, None).await?;
+                    imgs.into_iter().next().ok_or_else(|| anyhow::anyhow!("Cloud start sprite returned no image"))?
+                } else {
+                    let raws = self.run_image_gen(&cfg, WorkflowParams {
+                        prompt: full_sp,
+                        width: 1024,
+                        height: 1024,
+                        seed,
+                        steps: None,
+                        cfg: None,
+                        batch: 1,
+                        init_image: None,
+                        mask_image: None,
+                        denoise: 1.0,
+                        unet: None,
+                        clip: None,
+                        vae: None,
+                        lora: None,
+                        lora_strength: None,
+                        sampler: None,
+                        scheduler: None,
+                        shift: None,
+                        negative_prompt: req.negative_prompt.clone(),
+                    }).await?;
+                    raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No start sprite generated"))?
                 }
-                let x = (i * slot_w + (slot_w - nw) / 2) as i64;
-                let y = ((ch - nh) / 2) as i64;
-                imageops::overlay(&mut plate, &pose, x, y);
+            };
+
+            if fixed_pal.is_none() && req.keep_palette {
+                fixed_pal = palette_from_ref_image(&start_src, colors, use_cs);
+                locked_palette_vec = fixed_pal.clone();
             }
-            plate
+
+            let is_moe = s.video_workflow_profile.eq_ignore_ascii_case("wan22_i2v_14b_moe");
+            let is_custom_vid = s.video_workflow_profile.eq_ignore_ascii_case("custom");
+            let use_chroma_plate = is_moe || is_custom_vid;
+            let vid_sz = ((req.video_size.clamp(384, 768)) / 16) * 16;
+            let start_plate = if use_chroma_plate || cfg.comfy.mode == ConnectionMode::Mock {
+                let key_rgb = pipeline::pick_contrasting_key_color(&start_src);
+                pipeline::prepare_wan_start_plate_with_bg(&start_src, vid_sz, eff_anchor, key_rgb, 0.70)
+            } else {
+                pipeline::prepare_wan_start_plate(&start_src, vid_sz, eff_anchor)
+            };
+
+            let vp = if req.raw_prompt && !req.custom_prompt.trim().is_empty() {
+                req.custom_prompt.trim().to_string()
+            } else {
+                let base = prompt::build_turntable_video_prompt(
+                    &req.prompt,
+                    &req.style,
+                    &req.era,
+                    req.iso_diagonals,
+                    req.non_humanoid,
+                    &req.custom_prompt,
+                );
+                prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
+            };
+
+            let (_, nh_neg) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+            let eff_vid_neg = if nh_neg.is_empty() {
+                req.negative_prompt.clone()
+            } else {
+                let base_neg = req.negative_prompt.as_deref().unwrap_or(&s.video_negative_prompt);
+                Some(if base_neg.trim().is_empty() { nh_neg.to_string() } else { format!("{base_neg}, {nh_neg}") })
+            };
+            let is_obj = matches!(req.style.as_str(), "building" | "vehicle" | "prop" | "item" | "weapon" | "effect");
+            let length: u32 = if is_obj { 49 } else { 33 };
+            let eff_shift = if is_moe { s.wan_shift.clamp(1.0, 12.0) } else { 7.4 };
+
+            let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
+                mock::generate_video(&vp, vid_sz, vid_sz, length, Some(seed), Some(&start_plate))
+            } else if cfg.comfy.mode == ConnectionMode::Cloud {
+                let neg = eff_vid_neg.as_deref().unwrap_or(&s.video_negative_prompt);
+                self.cloud.generate_video_frames(&cfg.cloud, &vp, neg, vid_sz, vid_sz, length, seed, Some(&start_plate)).await?
+            } else {
+                let _g = self.gpu_lock.lock().await;
+                let init_name = self.comfy.upload_image(pipeline::encode(&start_plate)?, None).await?;
+                let wf = build_wan_workflow(
+                    &cfg,
+                    &vp,
+                    vid_sz,
+                    vid_sz,
+                    length,
+                    seed,
+                    Some(init_name.as_str()),
+                    None,
+                    None,
+                    Some(eff_shift),
+                    eff_vid_neg.as_deref(),
+                    false,
+                );
+                let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
+                let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
+                let mut v = Vec::with_capacity(bytes.len());
+                for b in bytes {
+                    v.push(pipeline::decode(&b)?);
+                }
+                v
+            };
+
+            let n_raw = raw_frames.len().max(1);
+            let selected_indices: Vec<usize> = (0..dirs as usize)
+                .map(|i| (((i as f32) * ((n_raw.saturating_sub(1)) as f32) / (dirs as f32)).round() as usize).min(n_raw - 1))
+                .collect();
+
+            let (out_frames, sheet_img, gif, _beat_durs, fixed) = pack_video_selection(
+                &raw_frames,
+                &selected_indices,
+                "turntable rotation",
+                4,
+                size,
+                colors,
+                fixed_pal,
+                use_cs,
+                use_dm,
+                omode,
+                outline_col,
+                eff_anchor,
+                req.original_resolution,
+                req.stabilize,
+                false,
+                false,
+                false,
+                use_tol,
+                use_erode,
+                0.0,
+                None,
+                None,
+                None,
+                None,
+                0,
+                0,
+            )?;
+
+            let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
+            let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
+            let aid = new_id();
+            let mut owned_names = Vec::with_capacity(out_frames.len());
+            let mut raw_names = Vec::with_capacity(raw_frames.len());
+            let mut files = vec![
+                ("source.png".to_string(), pipeline::encode(&start_plate)?),
+                ("start_plate.png".to_string(), pipeline::encode(&start_plate)?),
+                ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+                ("anim.gif".to_string(), gif),
+            ];
+            for (i, rf) in raw_frames.iter().enumerate() {
+                let rnm = format!("raw_{i:02}.png");
+                raw_names.push(rnm.clone());
+                files.push((rnm, pipeline::encode(rf)?));
+            }
+            for (i, f) in out_frames.iter().enumerate() {
+                let fnm = format!("frame_{i:02}.png");
+                owned_names.push(fnm.clone());
+                files.push((fnm, pipeline::encode(f)?));
+            }
+            let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            return self.store(
+                &cfg,
+                &aid,
+                "turnaround",
+                &req.prompt,
+                file_refs,
+                json!({
+                    "prompt": vp,
+                    "turntable_mode": "video_360",
+                    "directions": dirs,
+                    "direction_labels": labels,
+                    "iso_diagonals": req.iso_diagonals,
+                    "frames": out_frames.len(),
+                    "fps": 4,
+                    "loop": false,
+                    "impact": false,
+                    "size": size,
+                    "frame_width": fw,
+                    "frame_height": fh,
+                    "original_resolution": req.original_resolution,
+                    "anchor": eff_anchor,
+                    "stabilize": req.stabilize,
+                    "colors": colors,
+                    "palette": fixed,
+                    "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                    "palette_locked": locked_palette_vec.is_some(),
+                    "reference_locked": ref_img.is_some(),
+                    "keep_palette": req.keep_palette,
+                    "locked_palette": locked_palette_vec,
+                    "style": req.style,
+                    "key_tolerance": use_tol,
+                    "erode_px": use_erode,
+                    "color_space": use_cs,
+                    "dither_method": use_dm,
+                    "outline": omode != "none",
+                    "outline_mode": omode,
+                    "outline_color": outline_col,
+                    "width": sheet_img.width(),
+                    "height": sheet_img.height(),
+                    "frame_files": owned_names,
+                    "raw_frame_files": raw_names,
+                    "selected_indices": selected_indices,
+                    "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+                }),
+            );
+        }
+
+        let (cols, rows, cw, ch): (u32, u32, u32, u32) = if dirs == 8 {
+            (4, 2, 1536, 768)
+        } else {
+            (2, 2, 1024, 1024)
+        };
+
+        let ref_and_mask = ref_img.as_ref().map(|im| {
+            let key_rgb = [255u8, 0, 255];
+            pipeline::compose_turnaround_ref_and_mask(im, cols, rows, cw, ch, key_rgb, eff_anchor)
         });
 
         let raw = if cfg.comfy.mode == ConnectionMode::Mock {
-            if let Some(plate) = ref_plate {
-                plate
+            if let Some((ref plate, _)) = ref_and_mask {
+                let mut mock_grid = mock::generate_grid_sheet(&p, cols, rows, cw, ch, Some(seed));
+                // Keep Cell (0,0) from ref_plate so mock mirrors reference lock cleanly
+                let cell0 = imageops::crop_imm(plate, 0, 0, cw / cols, ch / rows).to_image();
+                imageops::overlay(&mut mock_grid, &cell0, 0, 0);
+                mock_grid
             } else {
-                mock::generate_sheet(&p, dirs, cw, ch, Some(seed))
+                mock::generate_grid_sheet(&p, cols, rows, cw, ch, Some(seed))
             }
         } else if cfg.comfy.mode == ConnectionMode::Cloud {
             let neg = req.negative_prompt.as_deref().unwrap_or(&s.negative_prompt);
+            let init_ref = ref_and_mask.as_ref().map(|(pl, _)| pl);
             let imgs = self
                 .cloud
-                .generate_images(&cfg.cloud, &p, neg, cw, ch, seed, None, 1, ref_plate.as_ref())
+                .generate_images(&cfg.cloud, &p, neg, cw, ch, seed, None, 1, init_ref)
                 .await?;
             imgs.into_iter().next().ok_or_else(|| anyhow::anyhow!("Cloud turnaround returned no image"))?
-        } else if let Some(plate) = ref_plate {
+        } else if let Some((plate, mask)) = ref_and_mask {
             let _g = self.gpu_lock.lock().await;
             let init_name = self.comfy.upload_image(pipeline::encode(&plate)?, None).await?;
+            let m_fname = format!("polypix_turn_mask_{}.png", &Uuid::new_v4().simple().to_string()[..10]);
+            let mask_name = self.comfy.upload_image(pipeline::encode(&mask)?, Some(&m_fname)).await?;
             let wf = build_image_workflow(
                 &cfg,
                 &WorkflowParams {
@@ -4462,8 +4842,8 @@ impl StudioService {
                     cfg: None,
                     batch: 1,
                     init_image: Some(init_name),
-                    mask_image: None,
-                    denoise: req.strength.clamp(0.35, 0.90) as f64,
+                    mask_image: Some(mask_name),
+                    denoise: 1.0,
                     unet: None,
                     clip: None,
                     vae: None,
@@ -4514,7 +4894,7 @@ impl StudioService {
             bg_key,
             0.85,
         );
-        let mut pieces = pipeline::frames_from_sheet(&work, dirs as usize);
+        let mut pieces = pipeline::slice_grid_cells(&work, cols, rows);
         let cleaned: Vec<RgbaImage> = pieces
             .iter()
             .map(|x| {
@@ -4530,11 +4910,6 @@ impl StudioService {
         }
         pieces = pipeline::stabilize_frames(&pieces, req.stabilize, eff_anchor, 2);
 
-        let omode = req
-            .outline_mode
-            .as_deref()
-            .unwrap_or(if req.outline { "dark" } else { "none" });
-        let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
         let (out_frames, fixed) = finalize_anim_frames(
             pieces,
             size,
@@ -4582,6 +4957,9 @@ impl StudioService {
                 "prompt": p,
                 "directions": dirs,
                 "direction_labels": labels,
+                "grid_cols": cols,
+                "grid_rows": rows,
+                "iso_diagonals": req.iso_diagonals,
                 "frames": out_frames.len(),
                 "fps": 4,
                 "size": size,
@@ -5008,52 +5386,115 @@ impl StudioService {
         };
 
         let mut dir_plates: Vec<RgbaImage> = Vec::with_capacity(dirs as usize);
+        let mut turnaround_raw_grid: Option<RgbaImage> = None;
+        let (grid_cols, grid_rows): (u32, u32) = if dirs == 8 { (4, 2) } else { (2, 2) };
         if req.turnaround_frames.len() == dirs as usize {
             for b in &req.turnaround_frames {
                 dir_plates.push(pipeline::decode(b)?);
             }
         } else {
-            let t_res = self
-                .turnaround(TurnaroundReq {
-                    prompt: req.prompt.clone(),
-                    directions: dirs,
-                    size,
-                    colors,
-                    palette: req.palette.clone(),
-                    seed: Some(base_seed),
-                    style: req.style.clone(),
-                    era: req.era.clone(),
-                    shading: "auto".into(),
-                    color_space: req.color_space.clone(),
-                    dither_method: req.dither_method.clone(),
-                    outline: false,
-                    outline_mode: Some("none".into()),
-                    outline_color: None,
-                    image_bytes: req.init_bytes.clone(),
-                    strength: 0.65,
-                    keep_palette: true,
-                    raw_prompt: req.raw_prompt,
-                    custom_prompt: String::new(),
-                    negative_prompt: req.negative_prompt.clone(),
-                    original_resolution: req.original_resolution,
-                    anchor: eff_anchor.to_string(),
-                    stabilize: req.stabilize,
-                    key_tolerance: req.key_tolerance,
-                    erode_px: req.erode_px,
-                    non_humanoid: req.non_humanoid,
-                    source_asset_id: req.source_asset_id.clone(),
-                    iso_diagonals: req.iso_diagonals,
-                })
-                .await;
-            if let Ok(ref res) = t_res {
-                let f_urls = res["frame_urls"].as_array().cloned().unwrap_or_default();
-                let assets_dir = cfg.assets_dir_path();
-                for u in f_urls.iter().take(dirs as usize) {
-                    let rel = u.as_str().unwrap_or("").trim_start_matches("/files/");
-                    let rel_clean = rel.split('?').next().unwrap_or(rel);
-                    if let Ok(bytes) = std::fs::read(assets_dir.join(rel_clean)) {
-                        if let Ok(im) = pipeline::decode(&bytes) {
-                            dir_plates.push(im);
+            if let Some(ref sid) = req.source_asset_id {
+                let sdir = cfg.assets_dir_path().join(sid);
+                if let Ok(mbytes) = std::fs::read(sdir.join("meta.json")) {
+                    if let Ok(mval) = serde_json::from_slice::<Value>(&mbytes) {
+                        let is_turn = mval.get("kind").and_then(|v| v.as_str()) == Some("turnaround");
+                        let gc = mval.get("grid_cols").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        let gr = mval.get("grid_rows").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                        if is_turn {
+                            let raw_files: Vec<String> = mval
+                                .get("raw_frame_files")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                                .unwrap_or_default();
+                            let sel_idx: Vec<usize> = mval
+                                .get("selected_indices")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|u| u as usize)).collect())
+                                .unwrap_or_default();
+                            if !raw_files.is_empty() && sel_idx.len() == dirs as usize {
+                                for &idx in &sel_idx {
+                                    if let Some(rf_name) = raw_files.get(idx) {
+                                        if let Ok(rb) = std::fs::read(sdir.join(rf_name)) {
+                                            if let Ok(rim) = pipeline::decode(&rb) {
+                                                let bk = pipeline::dominant_border_color(&rim);
+                                                let k = pipeline::defringe_matte(&pipeline::chroma_key(&rim, Some(bk), use_tol, use_erode, "smart"), bk, 0.85);
+                                                dir_plates.push(pipeline::trim(&k, 0));
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if gc == grid_cols && gr == grid_rows {
+                                if let Ok(sbytes) = std::fs::read(sdir.join("source.png")) {
+                                    if let Ok(raw_grid) = pipeline::decode(&sbytes) {
+                                        turnaround_raw_grid = Some(raw_grid);
+                                        for i in 0..dirs {
+                                            if let Ok(fb) = std::fs::read(sdir.join(format!("frame_{i:02}.png"))) {
+                                                if let Ok(fim) = pipeline::decode(&fb) {
+                                                    dir_plates.push(fim);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if dir_plates.len() != dirs as usize {
+                dir_plates.clear();
+                turnaround_raw_grid = None;
+                let t_res = self
+                    .turnaround(TurnaroundReq {
+                        prompt: req.prompt.clone(),
+                        directions: dirs,
+                        size,
+                        colors,
+                        palette: req.palette.clone(),
+                        seed: Some(base_seed),
+                        style: req.style.clone(),
+                        era: req.era.clone(),
+                        shading: "auto".into(),
+                        color_space: req.color_space.clone(),
+                        dither_method: req.dither_method.clone(),
+                        outline: false,
+                        outline_mode: Some("none".into()),
+                        outline_color: None,
+                        image_bytes: req.init_bytes.clone(),
+                        strength: 0.65,
+                        keep_palette: true,
+                        raw_prompt: req.raw_prompt,
+                        custom_prompt: String::new(),
+                        negative_prompt: req.negative_prompt.clone(),
+                        original_resolution: req.original_resolution,
+                        anchor: eff_anchor.to_string(),
+                        stabilize: req.stabilize,
+                        key_tolerance: req.key_tolerance,
+                        erode_px: req.erode_px,
+                        non_humanoid: req.non_humanoid,
+                        source_asset_id: req.source_asset_id.clone(),
+                        iso_diagonals: req.iso_diagonals,
+                        mode: "auto".into(),
+                        video_size,
+                    })
+                    .await;
+                if let Ok(ref res) = t_res {
+                    let assets_dir = cfg.assets_dir_path();
+                    if let Some(tid) = res.get("id").and_then(|v| v.as_str()) {
+                        if let Ok(sbytes) = std::fs::read(assets_dir.join(tid).join("source.png")) {
+                            if let Ok(raw_grid) = pipeline::decode(&sbytes) {
+                                turnaround_raw_grid = Some(raw_grid);
+                            }
+                        }
+                    }
+                    let f_urls = res["frame_urls"].as_array().cloned().unwrap_or_default();
+                    for u in f_urls.iter().take(dirs as usize) {
+                        let rel = u.as_str().unwrap_or("").trim_start_matches("/files/");
+                        let rel_clean = rel.split('?').next().unwrap_or(rel);
+                        if let Ok(bytes) = std::fs::read(assets_dir.join(rel_clean)) {
+                            if let Ok(im) = pipeline::decode(&bytes) {
+                                dir_plates.push(im);
+                            }
                         }
                     }
                 }
@@ -5110,7 +5551,136 @@ impl StudioService {
         let mut tags: Vec<exporters::AnimTag> = Vec::with_capacity(dirs as usize);
         let mut first_raw_source: Option<RgbaImage> = None;
 
-        for (di, label) in labels.iter().enumerate() {
+        if req.grid_mode && req.use_video {
+            let (vid_w, vid_h): (u32, u32) = if dirs == 8 {
+                let vw = (((video_size as f32 * 1.3).round() as u32).clamp(640, 896) / 16) * 16;
+                let vh = ((vw / 2) / 16 * 16).max(256);
+                (vw, vh)
+            } else {
+                let vw = ((video_size.clamp(512, 768)) / 16) * 16;
+                (vw, vw)
+            };
+            let start_grid = if let Some(raw_grid) = turnaround_raw_grid {
+                imageops::resize(&raw_grid, vid_w, vid_h, FilterType::Lanczos3)
+            } else {
+                let key_rgb = pipeline::pick_contrasting_key_color(&dir_plates[0]);
+                pipeline::compose_grid_plate(&dir_plates, grid_cols, grid_rows, vid_w, vid_h, key_rgb, 0.72, eff_anchor)
+            };
+            let p = if req.raw_prompt {
+                if !req.custom_prompt.trim().is_empty() {
+                    req.custom_prompt.trim().to_string()
+                } else {
+                    req.prompt.trim().to_string()
+                }
+            } else {
+                let mut base = prompt::build_grid_directional_video_prompt(
+                    &req.prompt,
+                    &req.motion,
+                    grid_cols,
+                    grid_rows,
+                    req.iso_diagonals,
+                    &req.era,
+                    &req.style,
+                    req.impact,
+                    eff_anchor,
+                    req.non_humanoid,
+                    &req.custom_prompt,
+                );
+                if eff_loop {
+                    base.push_str(", seamless start-to-end loop");
+                }
+                prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
+            };
+            let use_end_lock = is_moe && req.loop_lock && eff_loop && !is_destroy;
+            self.comfy
+                .set_batch_stage(1, 1, &format!("Grid {grid_cols}×{grid_rows} ({dirs}-dir)"))
+                .await;
+            let raw_grid_frames: Vec<RgbaImage> = if cfg.comfy.mode == ConnectionMode::Mock {
+                mock::generate_video(&p, vid_w, vid_h, length, Some(base_seed), Some(&start_grid))
+            } else if cfg.comfy.mode == ConnectionMode::Cloud {
+                let neg = eff_vid_neg.as_deref().unwrap_or(&s.video_negative_prompt);
+                self.cloud
+                    .generate_video_frames(&cfg.cloud, &p, neg, vid_w, vid_h, length, base_seed, Some(&start_grid))
+                    .await?
+            } else {
+                let _g = self.gpu_lock.lock().await;
+                let init_name = self.comfy.upload_image(pipeline::encode(&start_grid)?, None).await?;
+                let wf = build_wan_workflow(
+                    &cfg,
+                    &p,
+                    vid_w,
+                    vid_h,
+                    length,
+                    base_seed,
+                    Some(init_name.as_str()),
+                    req.steps,
+                    req.video_cfg,
+                    Some(eff_shift),
+                    eff_vid_neg.as_deref(),
+                    use_end_lock,
+                );
+                let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
+                let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
+                let mut v = Vec::with_capacity(bytes.len());
+                for b in bytes {
+                    v.push(pipeline::decode(&b)?);
+                }
+                v
+            };
+            first_raw_source = Some(start_grid);
+            let selected_indices = pipeline::pick_video_keyframe_indices(&raw_grid_frames, frames_per_dir as usize, eff_loop, is_cyclic);
+            let sliced_per_frame: Vec<Vec<RgbaImage>> = raw_grid_frames
+                .iter()
+                .map(|f| pipeline::slice_grid_cells(f, grid_cols, grid_rows))
+                .collect();
+            for (di, label) in labels.iter().enumerate() {
+                let cell_frames: Vec<RgbaImage> = sliced_per_frame
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, cells)| cells.get(di).cloned().unwrap_or_else(|| raw_grid_frames[fi].clone()))
+                    .collect();
+                let (dir_frames, _, _, _, _) = pack_video_selection(
+                    &cell_frames,
+                    &selected_indices,
+                    &req.motion,
+                    fps,
+                    size,
+                    colors,
+                    shared_pal.clone(),
+                    use_cs,
+                    use_dm,
+                    omode,
+                    outline_col,
+                    eff_anchor,
+                    req.original_resolution,
+                    req.stabilize,
+                    req.impact,
+                    is_jump,
+                    is_destroy,
+                    use_tol,
+                    use_erode,
+                    req.anti_boil,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                    0,
+                )?;
+                let start_idx = all_frames.len();
+                all_frames.extend(dir_frames);
+                let end_idx = all_frames.len().saturating_sub(1);
+                if end_idx >= start_idx {
+                    tags.push(exporters::AnimTag {
+                        name: (*label).to_string(),
+                        from: start_idx,
+                        to: end_idx,
+                        direction: "forward".into(),
+                    });
+                }
+            }
+        } else {
+            for (di, label) in labels.iter().enumerate() {
             if di > 0 && self.comfy.is_cancelled() {
                 break;
             }
@@ -5321,6 +5891,7 @@ impl StudioService {
                 });
             }
         }
+        }
         self.comfy
             .set_progress(crate::comfy::JobProgress::default())
             .await;
@@ -5366,6 +5937,10 @@ impl StudioService {
                 "prompt": req.prompt,
                 "motion": req.motion,
                 "directional_pack": true,
+                "grid_mode": req.grid_mode && req.use_video,
+                "grid_cols": grid_cols,
+                "grid_rows": grid_rows,
+                "iso_diagonals": req.iso_diagonals,
                 "directions": dirs,
                 "direction_labels": labels,
                 "plate_urls": plate_urls,
@@ -6892,6 +7467,88 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(turn["direction_labels"], json!(["south_east", "south_west", "north_west", "north_east"]));
+        assert_eq!(turn["grid_cols"], 2);
+        assert_eq!(turn["grid_rows"], 2);
+
+        let t8 = studio
+            .turnaround(TurnaroundReq {
+                prompt: "ranger with left sword".into(),
+                directions: 8,
+                size: 32,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(t8["grid_cols"], 4);
+        assert_eq!(t8["grid_rows"], 2);
+        assert_eq!(t8["frames"], 8);
+
+        let t8_id = t8["id"].as_str().unwrap();
+        let rep = studio
+            .reprocess_asset(t8_id, ReprocessReq { size: Some(48), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(rep["frames"], 8);
+
+        let pack = studio
+            .animate_directional_pack(DirectionalPackReq {
+                prompt: "ranger with left sword".into(),
+                motion: "walking cycle".into(),
+                directions: 8,
+                frames_per_dir: 4,
+                size: 32,
+                use_video: true,
+                grid_mode: true,
+                source_asset_id: Some(t8_id.to_string()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(pack["grid_mode"], true);
+        assert_eq!(pack["grid_cols"], 4);
+        assert_eq!(pack["grid_rows"], 2);
+        assert_eq!(pack["frames"], 32);
+        assert_eq!(pack["tags"].as_array().unwrap().len(), 8);
+
+        let v360 = studio
+            .turnaround(TurnaroundReq {
+                prompt: "medieval stone tavern".into(),
+                style: "building".into(),
+                directions: 4,
+                iso_diagonals: true,
+                mode: "video_360".into(),
+                size: 32,
+                video_size: 384,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(v360["turntable_mode"], "video_360");
+        assert_eq!(v360["style"], "building");
+        assert_eq!(v360["raw_frame_files"].as_array().unwrap().len(), 49);
+        assert_eq!(v360["selected_indices"].as_array().unwrap().len(), 4);
+
+        let v360_id = v360["id"].as_str().unwrap();
+        let repacked = studio
+            .repack_video_asset(
+                v360_id,
+                RepackVideoReq {
+                    selected_indices: Some(vec![31, 4, 16, 24]),
+                    fps: Some(4),
+                    loop_anim: Some(false),
+                    impact: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(repacked["kind"], "turnaround");
+        assert_eq!(repacked["selected_indices"], json!([31, 4, 16, 24]));
+        assert_eq!(repacked["direction_labels"], json!(["south_east", "south_west", "north_west", "north_east"]));
+
+        let spun = studio.continue_turntable_spin(v360_id, Some(999)).await.unwrap();
+        assert_eq!(spun["kind"], "turnaround");
+        assert_eq!(spun["raw_frame_files"].as_array().unwrap().len(), 97);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

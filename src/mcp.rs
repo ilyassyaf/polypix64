@@ -85,7 +85,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.6.0"
+                    "version": "1.7.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -393,6 +393,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                     source_asset_id: None,
                     iso_diagonals: b_opt(&args, "iso_diagonals").unwrap_or(false),
+                    mode: s_opt(&args, "mode").unwrap_or_else(|| "auto".into()),
+                    video_size: u_opt(&args, "video_size").unwrap_or(512),
                 })
                 .await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
@@ -478,6 +480,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
                 init_bytes,
                 iso_diagonals: b_opt(&args, "iso_diagonals").unwrap_or(false),
+                grid_mode: b_opt(&args, "grid_mode").unwrap_or(true),
                 ..Default::default()
             };
             let rec = ctx.studio.animate_directional_pack(req).await?;
@@ -832,12 +835,14 @@ fn tool_schemas() -> Value {
             },
             "required": ["prompt"]
         })),
-        ("animate_directional_pack", "Generate a 4-dir or 8-dir turnaround-seeded animation pack with direction tags and shared palette.", json!({
+        ("animate_directional_pack", "Generate a 2x2 (4-dir) or 4x2 (8-dir) turnaround-seeded animation pack (1-pass grid Wan 2.2 by default, or per-dir HD) with direction tags and shared palette.", json!({
             "type": "object",
             "properties": {
                 "prompt": { "type": "string" },
                 "motion": { "type": "string" },
                 "directions": { "type": "integer", "enum": [4, 8] },
+                "iso_diagonals": { "type": "boolean" },
+                "grid_mode": { "type": "boolean" },
                 "frames_per_dir": { "type": "integer" },
                 "size": { "type": "integer" },
                 "colors": { "type": "integer" },
@@ -885,16 +890,22 @@ fn tool_schemas() -> Value {
             },
             "required": ["asset_id"]
         })),
-        ("generate_turnaround", "Generate a 4-direction or 8-direction RPG character turnaround sheet (optional reference image).", json!({
+        ("generate_turnaround", "Generate a 4-direction, 4-dir isometric, or 8-direction turnaround sheet (360° Wan 2.2 video orbit or 2x2/4x2 image grid) for characters, creatures, buildings, props, items, weapons, or vehicles.", json!({
             "type": "object",
             "properties": {
                 "prompt": { "type": "string" },
                 "directions": { "type": "integer", "enum": [4, 8] },
+                "iso_diagonals": { "type": "boolean" },
+                "mode": { "type": "string", "enum": ["auto", "video_360", "image_grid"] },
+                "style": { "type": "string" },
+                "era": { "type": "string" },
                 "size": { "type": "integer" },
+                "video_size": { "type": "integer" },
                 "colors": { "type": "integer" },
                 "palette": { "type": "string" },
                 "image_path": { "type": "string" },
-                "strength": { "type": "number" }
+                "strength": { "type": "number" },
+                "non_humanoid": { "type": "boolean" }
             },
             "required": ["prompt"]
         })),

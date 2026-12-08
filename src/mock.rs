@@ -114,6 +114,30 @@ pub fn generate_sheet(prompt: &str, frames: u32, width: u32, height: u32, seed: 
     sheet
 }
 
+pub fn generate_grid_sheet(prompt: &str, cols: u32, rows: u32, width: u32, height: u32, seed: Option<u64>) -> RgbaImage {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let mut sheet = RgbaImage::from_pixel(width.max(cols * 32), height.max(rows * 32), Rgba([255, 0, 255, 255]));
+    let cw = sheet.width() / cols;
+    let ch = sheet.height() / rows;
+    let base = seed.unwrap_or_else(|| prompt_seed(prompt));
+    for r in 0..rows {
+        for c in 0..cols {
+            let idx = r * cols + c;
+            let sprite = generate(
+                prompt,
+                (cw * 3 / 4).max(16),
+                (ch * 3 / 4).max(16),
+                Some(base.wrapping_add(idx as u64)),
+            );
+            let x = (c * cw + (cw - sprite.width()) / 2) as i64;
+            let y = (r * ch + (ch - sprite.height()) / 2) as i64;
+            imageops::overlay(&mut sheet, &sprite, x, y);
+        }
+    }
+    sheet
+}
+
 pub fn generate_from_image(
     _prompt: &str,
     init: &RgbaImage,

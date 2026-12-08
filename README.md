@@ -4,6 +4,7 @@
 
 [![Release v1.5.2](https://img.shields.io/badge/release-v1.5.2-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Landing Page](https://img.shields.io/badge/site-GitHub%20Pages-38d958?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/)
+[![Docs](https://img.shields.io/badge/docs-Guide-2980ff?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/guide.html)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)

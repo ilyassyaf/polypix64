@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en" data-theme="polypix64">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports &amp; MCP Guide</title>
+  <meta name="description" content="Complete PolyPix64 v1.5.2 documentation: ComfyUI External/Managed setup, 11-model catalog, high-res Wan 2.2 animation, Browser WebGPU BEN3 background eraser, Godot/Unity/Aseprite/RPG Maker exports, CLI, 23-tool MCP server, and LoRA training." />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="google-site-verification" content="VADD3tFtNaocwCu0d7c7hbZ3Y-5gITJeHt0xERDN9yQ" />
+  <meta name="theme-color" content="#15141f" />
+  <link rel="canonical" href="https://ilyassyaf.github.io/polypix64/guide.html" />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="PolyPix64" />
+  <meta property="og:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
+  <meta property="og:description" content="Step-by-step guide for PolyPix64 v1.5.2: ComfyUI models, high-res raw-source Wan 2.2 animation, Browser WebGPU BEN3 background eraser, game-engine exports, CLI, and 23-tool MCP." />
+  <meta property="og:url" content="https://ilyassyaf.github.io/polypix64/guide.html" />
+  <meta property="og:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
+  <meta name="twitter:description" content="Complete PolyPix64 v1.5.2 setup, ComfyUI models, BEN3 WebGPU eraser, game-engine exports, CLI &amp; 23-tool MCP reference." />
+  <meta name="twitter:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "TechArticle",
+        "headline": "PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports & MCP Guide",
+        "description": "Complete setup and workflow documentation for PolyPix64 v1.5.2.",
+        "url": "https://ilyassyaf.github.io/polypix64/guide.html",
+        "image": "https://ilyassyaf.github.io/polypix64/screenshots/og-card.png",
+        "author": { "@type": "Person", "name": "ilyassyaf" },
+        "about": { "@type": "SoftwareApplication", "name": "PolyPix64", "softwareVersion": "1.5.2" }
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://ilyassyaf.github.io/polypix64/" },
+          { "@type": "ListItem", "position": 2, "name": "Docs", "item": "https://ilyassyaf.github.io/polypix64/guide.html" }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root,
+    [data-theme="polypix64"] {
+      --bg: #15141f;
+      --bg2: #1d1b2b;
+      --panel: #252236;
+      --panel2: #312d47;
+      --line: #433e60;
+      --line2: #5d5682;
+      --text: #f5f2e8;
+      --dim: #b4aecf;
+      --dim2: #7e789c;
+      --accent: #ffd026;
+      --accent-ink: #15141f;
+      --accent2: #2980ff;
+      --good: #38d958;
+      --bad: #e62e3d;
+      --shadow: #09080f;
+    }
+    [data-theme="fami-light"] {
+      --bg: #f0ece1;
+      --bg2: #e5dfd1;
+      --panel: #faf7ef;
+      --panel2: #ece6d8;
+      --line: #b9b09a;
+      --line2: #8c826b;
+      --text: #1c1926;
+      --dim: #4c465e;
+      --dim2: #777089;
+      --accent: #e62e3d;
+      --accent-ink: #ffffff;
+      --accent2: #2980ff;
+      --good: #1f9e40;
+      --bad: #c71d2c;
+      --shadow: #bfb6a2;
+    }
+    [data-theme="brick9999"] {
+      --bg: #24211b;
+      --bg2: #2e2a21;
+      --panel: #383328;
+      --panel2: #4a4334;
+      --line: #615742;
+      --line2: #877859;
+      --text: #fff7d6;
+      --dim: #d4c69a;
+      --dim2: #998c66;
+      --accent: #e62e3d;
+      --accent-ink: #fff7d6;
+      --accent2: #ffd026;
+      --good: #38d958;
+      --bad: #e62e3d;
+      --shadow: #12100c;
+    }
+    [data-theme="gameboy"] {
+      --bg: #0f380f;
+      --bg2: #174117;
+      --panel: #1f4a1f;
+      --panel2: #306230;
+      --line: #447a38;
+      --line2: #8bac0f;
+      --text: #c4d84d;
+      --dim: #9bbc0f;
+      --dim2: #8bac0f;
+      --accent: #9bbc0f;
+      --accent-ink: #0f380f;
+      --accent2: #c4d84d;
+      --good: #9bbc0f;
+      --bad: #d8eb75;
+      --shadow: #071e07;
+    }
+
+    * { box-sizing: border-box; border-radius: 0 !important; }
+    html { scroll-behavior: smooth; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Pixelify Sans', ui-monospace, Consolas, monospace;
+      font-size: 16px;
+      line-height: 1.55;
+      overflow-x: hidden;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    img { display: block; max-width: 100%; height: auto; }
+    code {
+      background: var(--bg2);
+      border: 1px solid var(--line);
+      padding: 1px 5px;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 13.5px;
+      color: var(--accent);
+      word-break: break-word;
+    }
+
+    .stripe {
+      height: 4px;
+      width: 100%;
+      background: linear-gradient(90deg, #e62e3d 0 25%, #ffd026 25% 50%, #38d958 50% 75%, #2980ff 75% 100%);
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--bg2);
+      border-bottom: 2px solid var(--line);
+      box-shadow: 0 4px 0 var(--shadow);
+    }
+    .topbar-inner {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-family: 'Press Start 2P', monospace;
+      font-size: 14px;
+    }
+    .brand img { width: 28px; height: 28px; image-rendering: pixelated; }
+    .badge-9999 {
+      background: var(--bad);
+      color: #fff;
+      border: 2px solid var(--accent);
+      padding: 2px 7px;
+      font-size: 10px;
+      font-family: 'Press Start 2P', monospace;
+      box-shadow: 2px 2px 0 var(--shadow);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .nav-links a { color: var(--dim); font-weight: 600; font-size: 15px; }
+    .nav-links a.active, .nav-links a:hover { color: var(--accent); text-decoration: none; }
+    .nav-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+    select, button, .btn {
+      font-family: 'Pixelify Sans', ui-monospace, monospace;
+      font-size: 14px;
+      font-weight: 600;
+      border: 2px solid var(--line2);
+      background: var(--panel);
+      color: var(--text);
+      padding: 7px 12px;
+      cursor: pointer;
+      box-shadow: 3px 3px 0 var(--shadow);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover, button:hover { border-color: var(--accent); text-decoration: none; }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--text);
+    }
+
+    .docs-shell {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 28px 18px 64px;
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    .toc {
+      position: sticky;
+      top: 76px;
+      background: var(--panel);
+      border: 2px solid var(--line2);
+      box-shadow: 5px 5px 0 var(--shadow);
+      padding: 14px;
+    }
+    .toc-title {
+      font-family: 'Press Start 2P', monospace;
+      font-size: 11px;
+      color: var(--accent);
+      margin: 0 0 10px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--line);
+    }
+    .toc ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .toc a {
+      display: block;
+      padding: 5px 8px;
+      color: var(--dim);
+      border: 1px solid transparent;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .toc a:hover {
+      color: var(--accent);
+      background: var(--bg2);
+      border-color: var(--line);
+      text-decoration: none;
+    }
+
+    .doc-main { min-width: 0; }
+    .doc-hero {
+      background: var(--panel);
+      border: 2px solid var(--line2);
+      box-shadow: 6px 6px 0 var(--shadow);
+      padding: 20px;
+      margin-bottom: 26px;
+    }
+    h1 {
+      font-family: 'Press Start 2P', monospace;
+      font-size: clamp(18px, 2.5vw, 26px);
+      line-height: 1.4;
+      margin: 0 0 10px;
+      text-shadow: 3px 3px 0 var(--shadow);
+    }
+    .doc-section {
+      background: var(--panel);
+      border: 2px solid var(--line2);
+      box-shadow: 5px 5px 0 var(--shadow);
+      padding: 20px;
+      margin-bottom: 22px;
+      scroll-margin-top: 78px;
+    }
+    h2 {
+      font-family: 'Press Start 2P', monospace;
+      font-size: 15px;
+      color: var(--accent);
+      margin: 0 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--line);
+    }
+    h3 {
+      font-size: 17px;
+      margin: 18px 0 8px;
+      color: var(--text);
+    }
+    p { margin: 0 0 12px; color: var(--dim); }
+    ul, ol { margin: 0 0 14px; padding-left: 22px; color: var(--dim); }
+    li { margin-bottom: 6px; }
+    strong { color: var(--text); }
+
+    .code-wrap {
+      position: relative;
+      margin: 12px 0 16px;
+      background: var(--bg);
+      border: 2px solid var(--line);
+    }
+    .code-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 10px;
+      background: var(--bg2);
+      border-bottom: 1px solid var(--line);
+      font-size: 12.5px;
+      color: var(--dim);
+    }
+    .copy-btn {
+      padding: 3px 9px;
+      font-size: 12.5px;
+      box-shadow: 2px 2px 0 var(--shadow);
+    }
+    pre {
+      margin: 0;
+      padding: 12px;
+      overflow-x: auto;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--text);
+    }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 2px solid var(--line);
+      margin: 12px 0 16px;
+      background: var(--bg);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 600px;
+      font-size: 14px;
+    }
+    th, td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg2);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    td { color: var(--dim); }
+
+    .shot-frame {
+      border: 2px solid var(--line);
+      background: var(--bg);
+      padding: 8px;
+      margin: 12px 0 4px;
+    }
+    .shot-frame img { width: 100%; height: auto; }
+    .shot-cap { font-size: 13px; color: var(--dim); margin-top: 6px; }
+
+    footer {
+      border-top: 2px solid var(--line);
+      background: var(--bg2);
+      padding: 24px 18px;
+    }
+    .footer-inner {
+      max-width: 1220px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      color: var(--dim);
+      font-size: 14px;
+    }
+    .footer-links { display: flex; gap: 16px; flex-wrap: wrap; }
+
+    @media (max-width: 900px) {
+      .docs-shell { grid-template-columns: 1fr; }
+      .toc { position: static; }
+      .toc ul { flex-direction: row; flex-wrap: wrap; }
+      .toc a { border-color: var(--line); background: var(--bg2); }
+    }
+    @media (max-width: 540px) {
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="stripe"></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="index.html">
+        <img src="favicon.svg" alt="PolyPix64 Cartridge Logo" width="28" height="28" />
+        <span>PolyPix64</span>
+        <span class="badge-9999">9999-IN-1</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="index.html">Home</a>
+        <a href="guide.html" class="active">Docs</a>
+        <a href="index.html#gallery">Gallery</a>
+        <a href="index.html#faq">FAQ</a>
+      </nav>
+      <div class="nav-actions">
+        <select id="themeSelect" aria-label="Theme">
+          <option value="polypix64">PolyPix 64</option>
+          <option value="fami-light">Fami Light</option>
+          <option value="brick9999">9999-in-1 Brick</option>
+          <option value="gameboy">Pocket Boy</option>
+        </select>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.5.2</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="docs-shell">
+    <aside class="toc" aria-label="Documentation sections">
+      <div class="toc-title">CARTRIDGE DOCS</div>
+      <ul>
+        <li><a href="#quickstart">1. Quickstart &amp; Modes</a></li>
+        <li><a href="#models">2. ComfyUI &amp; Models</a></li>
+        <li><a href="#animation">3. Wan 2.2 Animation</a></li>
+        <li><a href="#pixel-lab">4. ⚡ Pixel Lab &amp; BEN3</a></li>
+        <li><a href="#exports">5. Engine Exports</a></li>
+        <li><a href="#cli-mcp">6. CLI &amp; 23-Tool MCP</a></li>
+        <li><a href="#lora">7. Custom LoRA Training</a></li>
+      </ul>
+    </aside>
+
+    <main class="doc-main">
+      <div class="doc-hero">
+        <h1>PolyPix64 v1.5.2 Documentation</h1>
+        <p>Everything you need to install the ~13 MB binary, connect ComfyUI or Cloud BYOK, generate crisp <code>128px</code> Wan 2.2 animations without double-downscaling, erase backgrounds with Browser WebGPU BEN3 ONNX, and export directly to Godot, Unity, Tiled, RPG Maker, or Aseprite.</p>
+      </div>
+
+      <section class="doc-section" id="quickstart">
+        <h2>1. Quickstart &amp; Engine Modes</h2>
+        <p>Download the prebuilt binary for Windows (<code>polypix64-v1.5.2-windows-x86_64.exe</code>), macOS (<code>arm64</code> / <code>x86_64</code>), or Linux (<code>x86_64</code>) from <a href="https://github.com/ilyassyaf/polypix64/releases/latest">GitHub Releases</a>.</p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">📋 Copy</button></div>
+          <pre># Start Studio on http://127.0.0.1:8000 (opens browser automatically)
+.\polypix64-v1.5.2-windows-x86_64.exe serve
+
+# Or run 100% offline without ComfyUI using the built-in 9999-in-1 Demo Chip:
+.\polypix64-v1.5.2-windows-x86_64.exe serve --mock</pre>
+        </div>
+        <ul>
+          <li><strong>Managed ComfyUI</strong>: Point the <strong>Cartridge Setup Wizard</strong> at a local ComfyUI folder + Python venv; PolyPix64 starts/stops ComfyUI automatically and streams live WebSocket step progress.</li>
+          <li><strong>External ComfyUI</strong>: Connect to any already-running ComfyUI instance (e.g. <code>http://127.0.0.1:8188</code>).</li>
+          <li><strong>Cloud BYOK</strong>: Use fal.ai, Replicate, Seedance, Kling, Wan Cloud, or OpenAI-compatible HTTP endpoints (API keys stay local and are stripped from exported profiles).</li>
+        </ul>
+        <div class="shot-frame">
+          <img src="screenshots/wizard-setup.png" alt="PolyPix64 Cartridge Setup Wizard showing ComfyUI checks and model catalog" width="1440" height="900" loading="lazy" />
+          <div class="shot-cap">Cartridge Setup Wizard — probes ComfyUI nodes, checkpoints, and resumable HuggingFace model downloads.</div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="models">
+        <h2>2. ComfyUI Setup &amp; Model Catalog</h2>
+        <p>Use the <strong>Cartridge Setup Wizard</strong> (Step 3) to download curated HuggingFace models with HTTP Range resume support directly into your ComfyUI <code>models/</code> folders (or <code>&lt;data_dir&gt;/models/ben3/</code> for BEN3 ONNX):</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Model</th><th>Folder</th><th>Size</th><th>Role</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>z_image_turbo_fp8_e4m3fn.safetensors</code></td><td><code>diffusion_models</code></td><td>~6.1 GB</td><td>Primary fast 9-step sprite UNet (Required)</td></tr>
+              <tr><td><code>qwen_3_4b_fp8_mixed.safetensors</code></td><td><code>text_encoders</code></td><td>~4.0 GB</td><td>Text encoder for Z-Image-Turbo (Required)</td></tr>
+              <tr><td><code>ae.safetensors</code></td><td><code>vae</code></td><td>~335 MB</td><td>Shared Flux / Z-Image VAE (Required)</td></tr>
+              <tr><td><code>pixel_art_style_z_image_turbo.safetensors</code></td><td><code>loras</code></td><td>~180 MB</td><td>Recommended pixel-art style LoRA</td></tr>
+              <tr><td><code>umt5_xxl_fp8_e4m3fn_scaled.safetensors</code></td><td><code>text_encoders</code></td><td>~4.9 GB</td><td>Wan 2.2 I2V-14B text encoder</td></tr>
+              <tr><td><code>Wan2.2-I2V-A14B-HighNoise-Q4_K_S.gguf</code></td><td><code>unet</code></td><td>~8.3 GB</td><td>High-noise 14B MoE video UNet (8 GB VRAM)</td></tr>
+              <tr><td><code>Wan2.2-I2V-A14B-LowNoise-Q4_K_S.gguf</code></td><td><code>unet</code></td><td>~8.3 GB</td><td>Low-noise 14B MoE video UNet (8 GB VRAM)</td></tr>
+              <tr><td><code>wan_2.1_vae.safetensors</code></td><td><code>vae</code></td><td>~242 MB</td><td>8× spatial VAE required by Wan 2.2 14B</td></tr>
+              <tr><td><code>wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors</code></td><td><code>loras</code></td><td>~1.2 GB</td><td>4-step distillation LoRA (HighNoise)</td></tr>
+              <tr><td><code>wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors</code></td><td><code>loras</code></td><td>~1.2 GB</td><td>4-step distillation LoRA (LowNoise)</td></tr>
+              <tr><td><code>wan2.2_animate_adapter_model.safetensors</code></td><td><code>loras</code></td><td>~2.3 GB</td><td><code>styly-agents/Wan2-2-pixel-animate</code> LoRA</td></tr>
+              <tr><td><code>ben3_model_fp16.onnx</code></td><td><code>ben3</code></td><td>~217 MB</td><td>BEN3 AI Background Eraser (Browser WebGPU/WASM)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="doc-section" id="animation">
+        <h2>3. Crisp Wan 2.2 Animations (v1.5.2)</h2>
+        <ul>
+          <li><strong>Avoid Double-Downscale (<code>use high-res raw source</code>)</strong>: Checked by default in the <strong>Animate</strong> tab. When animating a generated sprite, PolyPix64 feeds the original <code>1024×1024</code> <code>source.png</code> (+ cached <code>ai_mask.png</code>) directly into Wan 2.2 using <code>Lanczos3</code> downscaling instead of re-upscaling an already-quantized <code>64px</code>/<code>128px</code> canvas.</li>
+          <li><strong>Video Resolution Presets</strong>: Choose <code>512</code> (default), <code>640 (HD)</code> (tested on 8 GB RTX 4060), or <code>768 (Ultra)</code> in <code>Video res</code>.</li>
+          <li><strong>First+Last Frame Loop Lock</strong>: Uses <code>WanFirstLastFrameToVideo</code> so frame 0 and the end frame lock cleanly for seamless walk/idle cycles.</li>
+          <li><strong>Clip Frame Picker</strong>: Click <code>Clip (N/M)</code> in the timeline to swap frames, change FPS, or switch between <code>4</code>, <code>6</code>, <code>8</code>, and <code>12</code> frames in ~200 ms without touching the GPU.</li>
+          <li><strong>Turnaround-Seeded 4/8-Dir Packs</strong>: Generate multi-direction hero plates first (<code>1. Preview Turnaround Plates</code>), edit them if desired, then bake all directions onto one locked palette with auto-populated timeline tags.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="pixel-lab">
+        <h2>4. ⚡ Pixel Lab, BEN3 AI Background Eraser &amp; Matte Brush</h2>
+        <p>Heavy GPU generation happens on the left; instant zero-GPU pixel iteration happens in <strong>⚡ Pixel Lab</strong> on the right:</p>
+        <ul>
+          <li><strong>AI (BEN3) Background Eraser</strong>: Select <code>Key: AI (BEN3)</code> to download <code>ben3_model_fp16.onnx</code> (~217 MB) once and run <code>1024×1024</code> segmentation in your browser via <strong>WebGPU / WASM</strong> (or auto-fallback to ComfyUI <code>RMBG</code> / <code>BEN3</code> nodes). Masks cache as <code>ai_mask.png</code> so changing <code>Tol</code> or <code>Erode</code> takes &lt;1 second.</li>
+          <li><strong>Raw Matte Brush &amp; Key Color Retry</strong>: Use <code>🧪 Pick</code> to sample any backdrop pixel from the raw preview, or paint <code>🟢 Keep</code> / <code>🔴 Erase</code> strokes directly over the raw AI image before clicking <code>✂ Retry BG</code>.</li>
+          <li><strong>Anti-Boil &amp; Δ Shimmer Diff</strong>: Stabilize minor temporal shimmer across animation frames while inspecting exact pixel diffs.</li>
+        </ul>
+        <div class="shot-frame">
+          <img src="screenshots/sample-ben3-before-after.png" alt="BEN3 WebGPU AI Background Eraser 3-step pipeline" width="1200" height="440" loading="lazy" />
+          <div class="shot-cap">BEN3 pipeline: 1024px raw AI output → WebGPU alpha matte → crisp 128px sprite cutout.</div>
+        </div>
+      </section>
+
+      <section class="doc-section" id="exports">
+        <h2>5. Game-Engine Exports &amp; Live Sync</h2>
+        <ul>
+          <li><strong>Aseprite (<code>.ase</code>)</strong>: Multi-frame binary <code>.ase</code> with layer opacity, palette, per-frame delays, and <code>0x2018</code> Animation Tags chunk.</li>
+          <li><strong>Godot 4 (<code>.tres</code>)</strong>: <code>SpriteFrames</code> resources with named animations + <code>TileSet</code> resources (<code>TileSetAtlasSource</code> + terrain peering bits).</li>
+          <li><strong>RPG Maker MV/MZ (48px) &amp; VX Ace (32px)</strong>: Ready-to-drop <code>3×4</code> <code>$character.png</code> grids.</li>
+          <li><strong>Tiled (<code>.tsx</code>), Unity &amp; Phaser</strong>: Wang-set tilesets, Y-flipped Unity sprite slices, Phaser JSON, WebP, APNG, GIF, and single-file <code>.pp64</code> project archives.</li>
+          <li><strong>Live Project Sync</strong>: Set a target folder in the Export modal (<code>sync_dir</code>) or pass <code>--sync-dir</code> in CLI to overwrite engine assets in 1 click.</li>
+        </ul>
+      </section>
+
+      <section class="doc-section" id="cli-mcp">
+        <h2>6. CLI Reference &amp; 23-Tool MCP Server</h2>
+        <div class="code-wrap">
+          <div class="code-bar"><span>PolyPix64 CLI Subcommands</span><button type="button" class="copy-btn">📋 Copy</button></div>
+          <pre>polypix64 generate "arcane spellblade knight" --size 128 --colors 32 -o hero.png
+polypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 --video -o walk.gif
+polypix64 animate "beetle" --pack-dirs 4 --non-humanoid --video -o beetle_4dir.gif
+polypix64 tileset "mossy stone" --biome --size 64 -o biome.png
+polypix64 pixelate ./raw/*.png --out-dir ./out --size 64 --palette pico8 --dither-method floyd
+polypix64 reprocess 20261208-104526-5d63b3 --key-mode ai_ben3 --tol 42
+polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/sprites/</pre>
+        </div>
+        <h3>MCP Server (23 Tools + <code>polypix64://guide</code>)</h3>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Claude Desktop / Cursor / Codex JSON</span><button type="button" class="copy-btn">📋 Copy</button></div>
+          <pre>{
+  "mcpServers": {
+    "polypix64": {
+      "command": "E:\\path\\to\\polypix64.exe",
+      "args": ["mcp"]
+    }
+  }
+}</pre>
+        </div>
+        <p><strong>Tools</strong>: <code>generate_sprite</code>, <code>make_tileset</code>, <code>generate_autotile</code>, <code>make_biome_tileset</code>, <code>animate_sprite</code>, <code>generate_turnaround</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>enhance_motion</code>, <code>reprocess_asset</code>, <code>edit_sprite</code>, <code>pixelate_image</code>, <code>recolour</code>, <code>export_asset</code>, <code>save_palette</code>, <code>list_palettes</code>, <code>list_presets</code>, <code>list_models</code>, <code>get_settings</code>, <code>update_settings</code>, <code>recent_work</code>, <code>engine_status</code>, <code>list_styles</code>.</p>
+      </section>
+
+      <section class="doc-section" id="lora">
+        <h2>7. Custom Wan 2.2 Pixel-Art LoRA Training</h2>
+        <p>Curate your cleanest PolyPix64 animations into a <code>480×480</code> nearest-neighbor dataset for <code>musubi-tuner</code> or <code>ai-toolkit</code>, then load the resulting <code>.safetensors</code> into <strong>Settings → Models &amp; Defaults → Video LoRA</strong>:</p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>Dataset Prep Script</span><button type="button" class="copy-btn">📋 Copy</button></div>
+          <pre>uv run --with pillow python scripts/prepare_lora_dataset.py `
+  --assets E:\PolyPix64\data\assets `
+  --out E:\PolyPix64\lora_dataset `
+  --min-frames 6 --size 480 --trigger polypix64_anim</pre>
+        </div>
+        <p>Recommended settings: <code>480×480</code>, <code>21</code>-frame bucket, LoRA rank/alpha <code>16/16</code>, LR <code>1e-4</code>, <code>1,500–2,500</code> steps. See <a href="https://github.com/ilyassyaf/polypix64/blob/main/docs/LORA_TRAINING.md">docs/LORA_TRAINING.md</a> for full details.</p>
+      </section>
+    </main>
+  </div>
+
+  <footer>
+    <div class="footer-inner">
+      <span>PolyPix64 v1.5.2 · Local-First Open Source Pixel-Art Cartridge</span>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>
+        <a href="https://github.com/ilyassyaf/polypix64">GitHub</a>
+        <a href="https://sociabuzz.com/ilyassyaf/tribe">Buy Me a Coffee</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const themeSel = document.getElementById('themeSelect');
+    const savedTheme = localStorage.getItem('pp64_site_theme') || 'polypix64';
+    document.documentElement.setAttribute('data-theme', savedTheme);
+    themeSel.value = savedTheme;
+    themeSel.addEventListener('change', () => {
+      document.documentElement.setAttribute('data-theme', themeSel.value);
+      localStorage.setItem('pp64_site_theme', themeSel.value);
+    });
+
+    document.querySelectorAll('.copy-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const pre = btn.closest('.code-wrap')?.querySelector('pre');
+        if (!pre) return;
+        await navigator.clipboard?.writeText(pre.textContent).catch(() => {});
+        btn.textContent = '✓ Copied';
+        setTimeout(() => { btn.textContent = '📋 Copy'; }, 1500);
+      });
+    });
+  </script>
+</body>
+</html>

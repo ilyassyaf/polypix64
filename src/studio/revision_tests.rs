@@ -279,6 +279,21 @@ async fn store_cannot_overwrite_an_existing_asset_on_id_collision() {
 }
 
 #[test]
+fn abandoned_initial_claim_is_retryable_but_a_deleted_id_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let asset = dir.path().join("fixture");
+    // Simulate stopping after taking the cross-process claim but before publishing any files.
+    drop(revisions::claim_new_asset(&asset).unwrap());
+    let retry = revisions::claim_new_asset(&asset).expect("nothing was published; the same ID must remain available");
+    fixture(&asset);
+    drop(retry);
+    assert!(revisions::claim_new_asset(&asset).is_err(), "must not replace a live record");
+    revisions::remove_asset(&asset, 1).unwrap();
+    assert!(!asset.exists());
+    assert!(revisions::claim_new_asset(&asset).is_err(), "reusing a retired ID could revive a stale render");
+}
+
+#[test]
 fn render_finishing_after_whole_asset_delete_reports_conflict_without_resurrection() {
     let tmp = tempfile::tempdir().unwrap();
     let asset = tmp.path().join("fixture");

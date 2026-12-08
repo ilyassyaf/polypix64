@@ -68,13 +68,10 @@ pub(super) fn asset_lock(asset: &Path) -> Result<fs::File> {
 }
 
 pub(super) fn claim_new_asset(asset: &Path) -> Result<fs::File> {
-    // IDs are never reused, including after deletion (no ABA for old renders).
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(lock_path(asset)?)?;
-    file.lock()?;
+    // The stable OS lock serializes creation. Its mere existence does not mean
+    // a creation committed: a process may have stopped after claiming it.
+    let file = asset_lock(asset)?;
+    ensure!(file.metadata()?.len() == 0, "Asset id has been retired");
     ensure!(!asset.try_exists()?, "Asset id already exists");
     Ok(file)
 }
@@ -427,13 +424,20 @@ pub(super) fn update_history(asset: &Path, expected: u64, v: u32, delete: bool) 
 }
 
 pub(super) fn remove_asset(asset: &Path, expected: u64) -> Result<()> {
-    let _lock = asset_lock(asset)?;
+    use std::io::Write;
+    let mut lock = asset_lock(asset)?;
     read_at(asset, expected)?;
     let gallery = asset.parent().context("missing gallery")?;
     let trash = gallery.join(".revision-trash");
     reject_link(&trash)?;
     fs::create_dir_all(&trash)?;
     let deleted = trash.join(Uuid::new_v4().to_string());
+    // Mark the ID before unpublishing. A later create may retry an abandoned
+    // claim, but it must never resurrect an asset against an old render's base.
+    lock.write_all(b"retired\n")?;
+    lock.sync_all()?;
+    sync_dir(&gallery.join(".revision-locks"))?;
+    sync_dir(gallery)?;
     // Unpublish the entire asset before cleaning any of its files.
     durable_rename(asset, &deleted, false)?;
     sync_dir(&trash)?;

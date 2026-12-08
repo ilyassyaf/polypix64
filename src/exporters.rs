@@ -374,7 +374,7 @@ pub fn make_iso_godot_tileset_tres(
 
 pub fn atlas_json(
     name: &str,
-    sheet_size: (u32, u32),
+    sheet: (&str, (u32, u32)),
     rects: &[FrameRect],
     fps: u32,
     format_kind: &str,
@@ -382,7 +382,7 @@ pub fn atlas_json(
     tags: &[AnimTag],
 ) -> Value {
     let default_dur = (1000 / fps.max(1)).max(20);
-    let (sw, sh) = sheet_size;
+    let (filename, (sw, sh)) = sheet;
     if format_kind == "phaser" {
         let mut frames_obj = serde_json::Map::new();
         for r in rects {
@@ -404,7 +404,7 @@ pub fn atlas_json(
             "meta": {
                 "app": "PolyPix64",
                 "version": "1.0",
-                "image": "sheet.png",
+                "image": filename,
                 "format": "RGBA8888",
                 "size": {"w": sw, "h": sh},
                 "scale": "1",
@@ -420,7 +420,7 @@ pub fn atlas_json(
     if format_kind == "godot" {
         return json!({
             "name": name,
-            "texture": "sheet.png",
+            "texture": filename,
             "fps": fps,
             "regions": rects.iter().map(|r| json!({
                 "index": r.index,
@@ -433,7 +433,7 @@ pub fn atlas_json(
     if format_kind == "unity" {
         return json!({
             "name": name,
-            "image": "sheet.png",
+            "image": filename,
             "size": {"w": sw, "h": sh},
             "pixels_per_unit": 16,
             "sprites": rects.iter().map(|r| json!({
@@ -452,7 +452,7 @@ pub fn atlas_json(
     }
     json!({
         "name": name,
-        "image": "sheet.png",
+        "image": filename,
         "size": {"w": sw, "h": sh},
         "fps": fps,
         "duration_ms": default_dur,
@@ -537,51 +537,46 @@ pub fn make_godot_tres(
     out
 }
 
-fn scaled_frames(frames: &[RgbaImage], scale: u32, ping_pong: bool) -> Vec<RgbaImage> {
-    let mut seq: Vec<RgbaImage> = frames.to_vec();
-    if ping_pong && seq.len() > 2 {
-        let mut rev: Vec<RgbaImage> = seq[1..seq.len() - 1].iter().cloned().rev().collect();
-        seq.append(&mut rev);
-    }
+fn playback_size(seq: &[(&RgbaImage, u32)], scale: u32) -> Result<(u32, u32)> {
+    let (f, _) = seq.first().ok_or_else(|| anyhow::anyhow!("no frames"))?;
     let s = scale.max(1);
-    if s == 1 {
-        return seq;
+    Ok((f.width().checked_mul(s).ok_or_else(|| anyhow::anyhow!("scaled width too large"))?,
+        f.height().checked_mul(s).ok_or_else(|| anyhow::anyhow!("scaled height too large"))?))
+}
+
+fn playback_image(f: &RgbaImage, w: u32, h: u32) -> std::borrow::Cow<'_, RgbaImage> {
+    if f.dimensions() == (w, h) { std::borrow::Cow::Borrowed(f) }
+    else { std::borrow::Cow::Owned(imageops::resize(f, w, h, FilterType::Nearest)) }
+}
+
+fn apng_delay(ms: u32) -> (u16, u16) {
+    for denominator in [1000u16, 100, 10, 1] {
+        let numerator = (u64::from(ms) * u64::from(denominator) + 500) / 1000;
+        if let Ok(n) = u16::try_from(numerator) { return (n.max(1), denominator); }
     }
-    seq.into_iter()
-        .map(|f| imageops::resize(&f, f.width() * s, f.height() * s, FilterType::Nearest))
-        .collect()
+    (u16::MAX, 1)
 }
 
 pub fn make_apng(
-    frames: &[RgbaImage],
-    fps: u32,
+    frames: &[(&RgbaImage, u32)],
     scale: u32,
     loop_anim: bool,
-    ping_pong: bool,
 ) -> Result<Vec<u8>> {
-    let imgs = scaled_frames(frames, scale, ping_pong);
-    if imgs.is_empty() {
-        bail!("no frames");
-    }
-    let (w, h) = imgs[0].dimensions();
-    let dur_ms = (1000 / fps.max(1)).max(20) as u16;
+    let (w, h) = playback_size(frames, scale)?;
     let mut out = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut out, w, h);
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
-        enc.set_animated(imgs.len() as u32, if loop_anim { 0 } else { 1 })?;
-        enc.set_frame_delay(dur_ms, 1000)?;
+        enc.set_animated(u32::try_from(frames.len())?, if loop_anim { 0 } else { 1 })?;
         enc.set_dispose_op(png::DisposeOp::Background)?;
         let mut writer = enc.write_header()?;
-        for f in imgs {
-            let canvas = if f.dimensions() == (w, h) {
-                f
-            } else {
-                pipeline::fit_canvas(&f, w, h, "center")
-            };
-            writer.write_image_data(canvas.as_raw())?;
+        for &(f, ms) in frames {
+            let (num, den) = apng_delay(ms);
+            writer.set_frame_delay(num, den)?;
+            writer.write_image_data(playback_image(f, w, h).as_raw())?;
         }
+        writer.finish()?;
     }
     Ok(out)
 }
@@ -612,21 +607,14 @@ fn extract_vp8l_chunk(webp: &[u8]) -> Option<&[u8]> {
 }
 
 pub fn make_webp(
-    frames: &[RgbaImage],
-    fps: u32,
+    frames: &[(&RgbaImage, u32)],
     scale: u32,
     loop_anim: bool,
-    ping_pong: bool,
 ) -> Result<Vec<u8>> {
-    let imgs = scaled_frames(frames, scale, ping_pong);
-    if imgs.is_empty() {
-        bail!("no frames");
+    let (w, h) = playback_size(frames, scale)?;
+    if frames.len() == 1 {
+        return encode_static_webp_vp8l(&playback_image(frames[0].0, w, h));
     }
-    if imgs.len() == 1 {
-        return encode_static_webp_vp8l(&imgs[0]);
-    }
-    let (w, h) = imgs[0].dimensions();
-    let dur_ms = (1000 / fps.max(1)).max(20);
     let mut body = Vec::new();
 
     // VP8X chunk (flags: animation=0x02 | alpha=0x10 = 0x12)
@@ -644,15 +632,10 @@ pub fn make_webp(
     body.extend_from_slice(&0u32.to_le_bytes()); // bgra=0
     body.extend_from_slice(&(if loop_anim { 0u16 } else { 1u16 }).to_le_bytes());
 
-    for f in imgs {
-        let canvas = if f.dimensions() == (w, h) {
-            f
-        } else {
-            pipeline::fit_canvas(&f, w, h, "center")
-        };
-        let static_w = encode_static_webp_vp8l(&canvas)?;
+    for &(f, dur_ms) in frames {
+        let static_w = encode_static_webp_vp8l(&playback_image(f, w, h))?;
         let Some(chunk) = extract_vp8l_chunk(&static_w) else {
-            return encode_static_webp_vp8l(&canvas);
+            bail!("missing frame payload in WebP encoder output");
         };
         let anmf_payload_len = 16 + chunk.len() as u32;
         body.extend_from_slice(b"ANMF");
@@ -660,7 +643,7 @@ pub fn make_webp(
         body.extend_from_slice(&[0u8; 6]); // x=0, y=0
         body.extend_from_slice(&wm1[0..3]);
         body.extend_from_slice(&hm1[0..3]);
-        let dbytes = dur_ms.to_le_bytes();
+        let dbytes = dur_ms.min(0x00ff_ffff).to_le_bytes();
         body.extend_from_slice(&dbytes[0..3]);
         body.push(0x02); // dispose=1, blend=0
         body.extend_from_slice(chunk);
@@ -960,16 +943,17 @@ mod tests {
 
         let (sheet, rects) = pack_sheet(&frames, 2, 1, 2, true).unwrap();
         assert!(sheet.width().is_power_of_two());
-        let atlas = atlas_json("knight", sheet.dimensions(), &rects, 10, "phaser", None, &[]);
+        let atlas = atlas_json("knight", ("sheet.png", sheet.dimensions()), &rects, 10, "phaser", None, &[]);
         assert_eq!(atlas["meta"]["app"], "PolyPix64");
 
         let ase = make_aseprite(&frames, 10, Some(&["#ff0000".into(), "#00ff00".into()]), "Layer 1", None, &[]).unwrap();
         assert_eq!(&ase[4..6], &0xA5E0u16.to_le_bytes());
 
-        let apng = make_apng(&frames, 10, 1, true, false).unwrap();
+        let seq = pipeline::playback_frames(&frames, 10, None, false);
+        let apng = make_apng(&seq, 1, true).unwrap();
         assert!(apng.starts_with(b"\x89PNG"));
 
-        let webp = make_webp(&frames, 10, 1, true, false).unwrap();
+        let webp = make_webp(&seq, 1, true).unwrap();
         assert!(webp.starts_with(b"RIFF"));
         assert_eq!(&webp[8..12], b"WEBP");
 
@@ -990,11 +974,11 @@ mod tests {
         let durs = vec![120, 250, 80];
         let (sheet, rects) = pack_sheet(&frames, 0, 0, 0, false).unwrap();
 
-        let phaser = atlas_json("hero", sheet.dimensions(), &rects, 10, "phaser", Some(&durs), &tags);
+        let phaser = atlas_json("hero", ("sheet.png", sheet.dimensions()), &rects, 10, "phaser", Some(&durs), &tags);
         assert_eq!(phaser["meta"]["frameTags"].as_array().unwrap().len(), 2);
         assert_eq!(phaser["frames"]["hero_01.png"]["duration"], 250);
 
-        let unity = atlas_json("hero", sheet.dimensions(), &rects, 10, "unity", Some(&durs), &tags);
+        let unity = atlas_json("hero", ("sheet.png", sheet.dimensions()), &rects, 10, "unity", Some(&durs), &tags);
         assert_eq!(unity["sprites"].as_array().unwrap().len(), 3);
         assert_eq!(unity["sprites"][0]["rect"]["y"], 0);
         assert_eq!(unity["clips"].as_array().unwrap().len(), 2);

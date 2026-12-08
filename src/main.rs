@@ -1,3 +1,4 @@
+mod asset_paths;
 mod autotile;
 mod cloud;
 mod comfy;
@@ -793,7 +794,8 @@ async fn main() -> anyhow::Result<()> {
                 })
                 .await?;
             let target_file = match fmt.as_str() {
-                "ase" => format!("{name}.ase"),
+                "ase" => format!("{}.ase", asset_paths::export_slug(&name)),
+                "godot" => format!("{}.tres", asset_paths::export_slug(&name)),
                 "zip" => "bundle.zip".into(),
                 "webp" => "anim.webp".into(),
                 "apng" => "anim.apng".into(),
@@ -817,7 +819,8 @@ fn make_studio(mut cfg: AppConfig, mock: bool) -> (StudioService, PathBuf) {
 
 fn finish_file_op(rec: &Value, assets_dir: &Path, default_file: &str, out: Option<&Path>) -> anyhow::Result<()> {
     let aid = rec["id"].as_str().unwrap_or("");
-    let src = assets_dir.join(aid).join(default_file);
+    let dir = asset_paths::AssetId::parse(aid)?.directory(assets_dir)?;
+    let src = asset_paths::file_in(&dir, default_file)?;
     if let Some(dest) = out {
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {

@@ -667,7 +667,10 @@ fn decode_b64(s: &str) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
 }
 
 fn err500(e: anyhow::Error) -> (StatusCode, Json<Value>) {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "detail": e.to_string() })))
+    let status = if e.is::<crate::asset_paths::PathPolicyError>() {
+        StatusCode::BAD_REQUEST
+    } else { StatusCode::INTERNAL_SERVER_ERROR };
+    (status, Json(json!({ "detail": e.to_string() })))
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -2669,6 +2672,95 @@ mod tests {
         assert!((repro_hi["anti_boil"].as_f64().unwrap() - 0.4).abs() < 0.001);
         assert!(repro_hi["sheet_url"].as_str().unwrap().contains(&format!("/files/{aid}/sheet.png")));
         let _ = dir;
+    }
+
+    #[tokio::test]
+    async fn export_encoded_animation_retains_authored_durations() {
+        use image::AnimationDecoder;
+        use std::io::Cursor;
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+        let inputs: Vec<_> = colors.iter().map(|rgba| {
+            let im = RgbaImage::from_pixel(4, 4, Rgba(*rgba));
+            base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&im).unwrap())
+        }).collect();
+        for ping_pong in [false, true] {
+            let (status, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": inputs, "frame_durations": [60, 180, 360], "fps": 10,
+                "scale": 1, "format": "all", "ping_pong": ping_pong,
+            })).await;
+            assert_eq!(status, StatusCode::OK, "{rec}");
+            let base = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
+            let mut mismatches = Vec::new();
+            let expected = if ping_pong { vec![(60, 0), (180, 1), (360, 2), (180, 1)] }
+                           else { vec![(60, 0), (180, 1), (360, 2)] };
+            for name in ["anim.gif", "anim.apng", "anim.webp"] {
+                let file = Cursor::new(std::fs::read(base.join(name)).unwrap());
+                let decoded = match name {
+                    "anim.gif" => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames().collect_frames(),
+                    "anim.apng" => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames().collect_frames(),
+                    _ => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames().collect_frames(),
+                }.unwrap();
+                let actual: Vec<_> = decoded.iter().map(|frame| {
+                    let (n, d) = frame.delay().numer_denom_ms();
+                    assert_eq!(n % d, 0);
+                    let pix = frame.buffer().get_pixel(0, 0).0;
+                    (n / d, colors.iter().position(|col| *col == pix).unwrap())
+                }).collect();
+                if actual != expected { mismatches.push((name, actual)); }
+            }
+            assert!(mismatches.is_empty(), "frame times and colors differ: {mismatches:?}, expected {expected:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn export_unicode_title_keeps_portable_names_and_gallery_links() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let img = RgbaImage::from_pixel(4, 4, Rgba([22, 80, 255, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        let title = "月の Knight 💫";
+        let (sc, rec) = post_json(&app, "/api/export", json!({"frames_b64":[b64], "format":"all", "name":title})).await;
+        assert_eq!(sc, StatusCode::OK, "{rec}");
+        assert_eq!(rec["title"], title);
+        let root = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
+        for (key, ext) in [("ase_url", ".ase"), ("godot_url", ".tres")] {
+            let leaf = rec[key].as_str().unwrap().rsplit('/').next().unwrap();
+            assert!(leaf.ends_with(ext) && root.join(leaf).is_file());
+            assert!(leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)), "non-portable file: {leaf}");
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(root.join("bundle.zip")).unwrap()).unwrap();
+            assert!(zip.by_name(leaf).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn synced_atlas_references_actual_texture_without_changing_bundle() {
+        use std::io::Read;
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let img = RgbaImage::from_pixel(4, 4, Rgba([22, 80, 255, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        for (kind, ptr) in [("phaser", "/meta/image"), ("unity", "/image"), ("godot", "/texture"), ("generic", "/image")] {
+            let sync = dir.path().join(format!("game-{kind}"));
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "name":"hero", "frames_b64":[b64], "format":"all", "scale":1,
+                "sync_dir":sync, "atlas_format":kind,
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            let disk: Value = serde_json::from_slice(&std::fs::read(sync.join("hero_atlas.json")).unwrap()).unwrap();
+            let texture = disk.pointer(ptr).unwrap().as_str().unwrap();
+            assert_eq!(texture, "hero_sheet.png", "wrong synced texture for {kind}");
+            assert_eq!(pipeline::decode(&std::fs::read(sync.join(texture)).unwrap()).unwrap().get_pixel(0, 0), img.get_pixel(0, 0));
+            let bundle = dir.path().join("data/assets").join(rec["id"].as_str().unwrap()).join("bundle.zip");
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(bundle).unwrap()).unwrap();
+            let mut bytes = Vec::new(); zip.by_name("atlas.json").unwrap().read_to_end(&mut bytes).unwrap();
+            let packed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(packed.pointer(ptr).unwrap(), "sheet.png");
+            assert!(zip.by_name("sheet.png").is_ok());
+            let tres = std::fs::read_to_string(sync.join("hero.tres")).unwrap();
+            assert!(tres.contains("hero_sheet.png"));
+        }
     }
 
     #[tokio::test]

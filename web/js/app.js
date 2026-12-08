@@ -2054,6 +2054,7 @@ function syncReprocessButtons() {
     $('btnReprocessPost').disabled = !can;
     $('btnReprocessPost').title = can
       ? `Re-process saved raw ${kind} (instant, no GPU)`
+      : a?.directional_pack ? 'Legacy pack: raw motion was not saved. Existing frames and versions can still be opened and exported.'
       : 'Generate or load a raw-backed asset first';
   }
   const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';

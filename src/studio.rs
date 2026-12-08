@@ -583,7 +583,7 @@ pub struct RepackVideoReq {
     pub label: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct ReprocessReq {
     pub base_rev: Option<u64>,
@@ -3291,6 +3291,13 @@ impl StudioService {
             .unwrap_or("")
             .to_string();
 
+        if kind == "animation" && directions::is_pack(&pre_meta) {
+            let dir = assets_dir.join(aid);
+            return tokio::task::spawn_blocking(move || {
+                let meta = directions::reprocess_pack(&dir, pre_meta, req)?;
+                Ok(to_public(&assets_dir, meta))
+            }).await?;
+        }
         if (kind == "animation" || kind == "turnaround")
             && pre_meta
                 .get("raw_frame_files")
@@ -5935,6 +5942,7 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
     let kind = meta.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let can_reprocess = match kind.as_str() {
         "sprite" | "tile" | "autotile" | "edit" | "turnaround" | "pixelate" => has("source.png"),
+        "animation" if directions::is_pack(&meta) => !meta["pack_source"].is_null(),
         "animation" => has("source.png") || raw_frame_files_present,
         "biome" => has("raw_ground.png"),
         _ => false,

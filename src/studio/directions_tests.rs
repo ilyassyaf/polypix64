@@ -203,6 +203,54 @@ async fn partial_explicit_timeline_does_not_fall_back_to_prompt() {
 }
 
 #[tokio::test]
+async fn legacy_pack_refuses_raw_edits_without_touching_revision_or_masks() {
+    let (dir, studio, _inputs) = renderer_fixture(&CARDINAL).await;
+    let source = studio
+        .animate_directional_pack(pack_req(4, false))
+        .await
+        .unwrap();
+    let id = source["id"].as_str().unwrap();
+    let asset = dir.path().join("assets").join(id);
+    let path = asset.join("meta.json");
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("pack_source");
+    let before = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&path, &before).unwrap();
+    let mask = pipeline::encode(&arrow(CARDINAL[0])).unwrap();
+    std::fs::write(asset.join("matte_mask.png"), &mask).unwrap();
+    let result = studio
+        .reprocess_asset(
+            id,
+            ReprocessReq {
+                key_tolerance: Some(32),
+                clear_matte_mask: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(result.is_err(), "raw edit was accepted for a legacy pack");
+    assert!(result.unwrap_err().to_string().contains("temporal source"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read(asset.join("matte_mask.png")).unwrap(), mask);
+    assert!(!asset.join("versions").exists());
+    let resized = studio
+        .reprocess_asset(
+            id,
+            ReprocessReq {
+                size: Some(48),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resized["frames"], 16);
+    assert_eq!(resized["tags"], source["tags"]);
+    let v1 = studio.activate_asset_version(id, 1).await.unwrap();
+    assert_eq!(v1["frames"], source["frames"]);
+    assert_eq!(v1["size"], source["size"]);
+}
+
+#[tokio::test]
 async fn fresh_orbit_conditions_actual_grid_renderer_with_ordered_arrows() {
     for (expected, iso) in [
         (&CARDINAL[..], false),

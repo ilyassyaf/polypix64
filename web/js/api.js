@@ -2,6 +2,40 @@
 // failures are usually actionable (model missing, engine not booted).
 const BASE = '';
 
+// Small requests stay compatible with older servers/browsers. Only the two
+// project writers opt into gzip; never send an oversized ordinary JSON body.
+const MAX_PROJECT_WIRE = 32 * 1024 * 1024;
+const MAX_PROJECT_JSON = 64 * 1024 * 1024;
+
+async function projectPost(value) {
+  const headers = { 'Content-Type': 'application/json' };
+  const text = JSON.stringify(value);
+  // At most three UTF-8 bytes per UTF-16 code unit: ordinary saves do not
+  // need a second byte buffer just to measure their length.
+  if (text.length <= MAX_PROJECT_WIRE / 3) return { method: 'POST', headers, body: text };
+  const json = new Blob([text]);
+  if (json.size <= MAX_PROJECT_WIRE) return { method: 'POST', headers, body: text };
+  if (json.size > MAX_PROJECT_JSON) throw new Error('Project JSON exceeds 64 MiB; use a recovery JSON download');
+  if (typeof CompressionStream === 'undefined') throw new Error('Large project needs gzip support; use a recovery JSON download');
+  const reader = json.stream().pipeThrough(new CompressionStream('gzip')).getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_PROJECT_WIRE) {
+        await reader.cancel();
+        throw new Error('Compressed project exceeds 32 MiB; use a recovery JSON download');
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  headers['Content-Encoding'] = 'gzip';
+  return { method: 'POST', headers, body: new Blob(chunks) };
+}
+
 async function req(path, opts = {}) {
   const res = await fetch(BASE + path, {
     headers: opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
@@ -64,13 +98,9 @@ export const api = {
   assets: (limit = 60, kind = '') => req(`/api/assets?limit=${limit}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}`),
   asset: (id) => req(`/api/assets/${id}`),
   deleteAsset: (id) => req(`/api/assets/${id}`, { method: 'DELETE' }),
-  saveProject: (body) => req('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+  saveProject: async (body) => req('/api/projects', await projectPost(body)),
   exportPp64: async (project) => {
-    const res = await fetch('/api/projects/export-pp64', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(project),
-    });
+    const res = await fetch('/api/projects/export-pp64', await projectPost(project));
     if (!res.ok) {
       let msg = res.statusText;
       try { const j = await res.json(); msg = j.detail || msg; } catch {}

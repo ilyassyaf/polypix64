@@ -16,6 +16,7 @@ export const state = {
   onionNext: false,
   playing: false,
   dirty: 0,
+  editGeneration: 0,
   symmetry: 'none', // none | h | v | hv
   shapeFill: false,
   pingPong: false,
@@ -360,18 +361,25 @@ const LS_KEY = 'polypix64.project.v1';
 const IDB_NAME = 'polypix64_db';
 const IDB_STORE = 'kv';
 const IDB_KEY = 'current_project';
+// Keep the legacy localStorage format readable by older clients, but never
+// expand more than this much RGBA into JSON number arrays across all layers.
+const MAX_FALLBACK_RGBA = 1024 * 1024;
+let lastSnapshot = 0;
+let lastFallbackWrite = 0;
 
-export function markDirty() { state.dirty++; }
+export function markDirty() { state.dirty = ++state.editGeneration; }
 
 function openDB() {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') return reject(new Error('no indexedDB'));
     const req = indexedDB.open(IDB_NAME, 1);
+    let blocked = false;
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => { blocked = true; reject(new Error('IndexedDB open blocked')); };
+    req.onsuccess = () => { if (blocked) req.result.close(); else resolve(req.result); };
     req.onerror = () => reject(req.error || new Error('idb open failed'));
   });
 }
@@ -381,9 +389,9 @@ async function idbSave(key, val) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
     tx.objectStore(IDB_STORE).put(val, key);
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
-  });
+    tx.oncomplete = () => resolve();
+    tx.onabort = tx.onerror = () => reject(tx.error || new Error('IndexedDB write aborted'));
+  }).finally(() => db.close());
 }
 
 async function idbLoad(key) {
@@ -391,71 +399,82 @@ async function idbLoad(key) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readonly');
     const req = tx.objectStore(IDB_STORE).get(key);
-    req.onsuccess = () => { db.close(); resolve(req.result || null); };
-    req.onerror = () => { db.close(); reject(req.error); };
-  });
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
+  }).finally(() => db.close());
 }
 
-function deserializeProject(d) {
+function copyLocalProject(d) {
   if (!d || !Array.isArray(d.frames)) return null;
   return {
-    name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: d.palette || [...DEFAULT_PALETTE],
-    tags: Array.isArray(d.tags) ? d.tags : [],
+    name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: [...(d.palette || DEFAULT_PALETTE)],
+    tags: Array.isArray(d.tags) ? d.tags.map(t => ({ ...t })) : [],
     frames: d.frames.map((f) => ({
       duration_ms: f.duration_ms ?? null,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
-        data: l.data instanceof Uint8ClampedArray ? new Uint8ClampedArray(l.data) : new Uint8ClampedArray(l.data),
+        data: new Uint8ClampedArray(l.data),
       })),
     })),
     current: 0, layer: 0,
   };
 }
 
-export function saveLocal() {
-  const p = state.project;
-  if (!p) return;
-  const payload = {
-    name: p.name, w: p.w, h: p.h, fps: p.fps, palette: [...p.palette],
-    tags: (p.tags || []).map((t) => ({ ...t })),
-    frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
-      layers: f.layers.map((l) => ({
-        name: l.name, visible: l.visible, opacity: l.opacity,
-        data: new Uint8ClampedArray(l.data),
-      })),
-    })),
-  };
-  idbSave(IDB_KEY, payload).catch(() => {
-    if (p.w * p.h > 65536) return;
+export async function saveLocal() {
+  let payload;
+  try { payload = copyLocalProject(state.project); }
+  catch (e) { return { ok: false, error: e.message }; }
+  if (!payload) return { ok: false, error: 'No project' };
+  lastSnapshot = Math.max(Date.now(), lastSnapshot + 1);
+  payload.savedAt = lastSnapshot;
+  try {
+    await idbSave(IDB_KEY, payload);
+    return { ok: true, store: 'IndexedDB' };
+  } catch (idbError) {
     try {
-      const legacy = {
-        ...payload,
-        frames: payload.frames.map((f) => ({
-          ...f,
-          layers: f.layers.map((l) => ({ ...l, data: Array.from(l.data) })),
-        })),
-      };
-      localStorage.setItem(LS_KEY, JSON.stringify(legacy));
-    } catch { /* quota */ }
-  });
+      if (payload.savedAt < lastFallbackWrite) throw new Error('Superseded by a newer local copy');
+      let bytes = 0;
+      for (const f of payload.frames) for (const l of f.layers) bytes += l.data.byteLength;
+      if (bytes > MAX_FALLBACK_RGBA) throw new Error('Project too large for localStorage fallback');
+      for (const f of payload.frames) for (const l of f.layers) l.data = Array.from(l.data);
+      localStorage.setItem(LS_KEY, JSON.stringify(payload));
+      lastFallbackWrite = payload.savedAt;
+      return { ok: true, store: 'localStorage' };
+    } catch (fallbackError) {
+      return { ok: false, error: `IndexedDB: ${idbError?.message || idbError}; localStorage: ${fallbackError.message}` };
+    }
+  }
 }
 
-export function loadLocal() {
+function fallbackRecord() {
   try {
     const raw = localStorage.getItem(LS_KEY) || localStorage.getItem('pixart.project.v1');
     if (!raw) return null;
-    return deserializeProject(JSON.parse(raw));
+    return JSON.parse(raw);
   } catch { return null; }
 }
 
+export function loadLocal() {
+  return restoreNewest([fallbackRecord()]);
+}
+
 export async function loadLocalAsync() {
-  try {
-    const idbData = await idbLoad(IDB_KEY);
-    const parsed = deserializeProject(idbData);
-    if (parsed) return parsed;
-  } catch { /* fallback */ }
-  return loadLocal();
+  let idbData;
+  try { idbData = await idbLoad(IDB_KEY); } catch { /* fallback may still be readable */ }
+  return restoreNewest([idbData, fallbackRecord()]);
+}
+
+function restoreNewest(records) {
+  // Untimestamped legacy copies retain their original IndexedDB-first priority.
+  const stamp = r => Number.isSafeInteger(r?.savedAt) ? r.savedAt : 0;
+  for (const record of records.sort((a, b) => stamp(b) - stamp(a))) {
+    try {
+      const project = copyLocalProject(record);
+      if (project) { lastSnapshot = Math.max(lastSnapshot, stamp(record)); return project; }
+    } catch { /* try the other durable copy */ }
+  }
+  return null;
 }
 
 function u8ToB64(u8) {

@@ -185,13 +185,14 @@ function setSelectOrCustom(selId, customRowId, customInputId, val, originalFlag 
 
 // ---------------------------------------------------------------- boot
 async function boot() {
-  const savedTheme = localStorage.getItem(THEME_KEY) || 'polypix64';
+  let savedTheme = 'polypix64';
+  try { savedTheme = localStorage.getItem(THEME_KEY) || savedTheme; } catch { /* storage may be disabled */ }
   document.documentElement.dataset.theme = savedTheme;
   if ($('themeSelect')) {
     $('themeSelect').value = savedTheme;
     $('themeSelect').onchange = (e) => {
       document.documentElement.dataset.theme = e.target.value;
-      localStorage.setItem(THEME_KEY, e.target.value);
+      try { localStorage.setItem(THEME_KEY, e.target.value); } catch { /* session-only theme */ }
     };
   }
   initEditor();
@@ -418,6 +419,7 @@ async function refreshHealth() {
 }
 
 function scheduleSave() {
+  markDirty(); // Includes metadata-only edits (name, palette, fps and frame delays).
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { saveLocal(); }, 500);
 }
@@ -499,7 +501,7 @@ function renderLayers() {
     };
     row.ondblclick = () => {
       const n = prompt('Layer name', l.name);
-      if (n) { l.name = n; renderLayers(); }
+      if (n) { l.name = n; renderLayers(); scheduleSave(); }
     };
     row.oncontextmenu = (e) => {
       e.preventDefault();
@@ -2956,11 +2958,30 @@ function wireTopbar() {
   $('gallerySearch').oninput = (e) => { galleryQuery = e.target.value; openGallery(); };
 
   $('btnSave').onclick = async () => {
-    saveLocal();
-    try {
-      const r = await api.saveProject({ name: state.project.name, data: JSON.parse(JSON.stringify(exportProjectJSON())) });
-      toast(`Saved · ${r.id}`);
-    } catch (e) { toast('Saved locally, server save failed: ' + e.message, true); }
+    const project = state.project, generation = state.editGeneration;
+    // Both writers capture this click's document before either yields. A failed
+    // write (including a synchronous serialization error) cannot skip its peer.
+    const localWrite = saveLocal().catch(e => ({ ok: false, error: e.message }));
+    const serverWrite = (async () => {
+      try {
+        const r = await api.saveProject({ name: project.name, data: exportProjectJSON() });
+        if (r?.ok !== true || typeof r.id !== 'string' || !r.id) throw new Error('No project receipt');
+        return { ok: true, id: r.id };
+      } catch (e) { return { ok: false, error: e.message }; }
+    })();
+    const [local, server] = await Promise.all([localWrite, serverWrite]);
+    const current = state.project === project && state.editGeneration === generation;
+    if (current && (local.ok || server.ok)) state.dirty = 0;
+    const localText = local.ok ? `Local: saved (${local.store})` : `Local: failed (${local.error})`;
+    const serverText = server.ok ? `Server: saved (${server.id})` : `Server: failed (${server.error})`;
+    const offerRecovery = !local.ok && !server.ok && state.project === project;
+    if (offerRecovery) {
+      $('exportModal').classList.add('open');
+      $('expJson').focus();
+    }
+    toast(`${current ? '' : 'Earlier snapshot · '}${localText} · ${serverText}` +
+      (offerRecovery ? ' · Download a recovery JSON, then reopen it with Open → Import.' : ''), !local.ok || !server.ok);
+    return { local, server, current };
   };
   $('btnExport').onclick = () => { $('exportModal').classList.add('open'); };
   $('btnImport').onclick = () => {
@@ -4037,18 +4058,24 @@ function wireExport() {
   }
   if ($('expPp64')) $('expPp64').onclick = downloadPp64;
   $('expZip').onclick = () => exportFormat('zip');
+  $('expJson').textContent = 'Download recovery JSON (offline)';
   $('expJson').onclick = () => {
-    const blob = new Blob([JSON.stringify(exportProjectJSON(), null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    download(url, `${state.project.name.replace(/\s+/g, '-')}.json`);
+    try {
+      const blob = new Blob([JSON.stringify(exportProjectJSON())], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      try { download(url, `${(state.project.name || 'project').replace(/\s+/g, '-')}.json`); }
+      finally { setTimeout(() => URL.revokeObjectURL(url), 5000); }
+      toast('Download requested. Reopen the JSON with Open → Import, even offline.');
+    } catch (e) { toast('Recovery download failed: ' + e.message, true); }
   };
 }
 
 async function downloadPp64() {
   try {
-    const blob = await api.exportPp64(exportProjectJSON());
+    const project = exportProjectJSON();
+    const slug = (project.name || 'project').replace(/\s+/g, '-');
+    const blob = await api.exportPp64(project);
     const url = URL.createObjectURL(blob);
-    const slug = (state.project.name || 'project').replace(/\s+/g, '-');
     download(url, `${slug}.pp64`);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast(`Exported ${slug}.pp64`);

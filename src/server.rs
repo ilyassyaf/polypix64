@@ -21,6 +21,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+mod project_json;
+use project_json::ProjectJson;
+
 #[derive(RustEmbed)]
 #[folder = "web/"]
 struct WebAssets;
@@ -1948,7 +1951,7 @@ async fn api_delete_asset_version(
 
 async fn api_save_project(
     State(st): State<AppState>,
-    Json(body): Json<ProjectIn>,
+    ProjectJson(body): ProjectJson<ProjectIn>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let dir = st.config.read().await.projects_dir_path();
     std::fs::create_dir_all(&dir).map_err(|e| err500(e.into()))?;
@@ -1992,7 +1995,7 @@ fn safe_pp64_slug(raw: &str) -> String {
     }
 }
 
-async fn api_export_pp64(Json(body): Json<Value>) -> Result<Response, (StatusCode, Json<Value>)> {
+async fn api_export_pp64(ProjectJson(body): ProjectJson<Value>) -> Result<Response, (StatusCode, Json<Value>)> {
     let bytes = crate::pp64::encode_pp64(&body).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -2256,6 +2259,13 @@ mod tests {
         let archive = axum::body::to_bytes(exp_resp.into_body(), usize::MAX).await.unwrap();
         assert!(!archive.is_empty());
 
+        let imp_val = import_archive(app, &archive).await;
+        assert_eq!(imp_val["data"]["name"], "dungeon_hero");
+        assert_eq!(imp_val["data"]["frames"][0]["duration_ms"], 150);
+        assert_eq!(imp_val["data"]["tags"][0]["name"], "run");
+    }
+
+    async fn import_archive(app: Router, archive: &[u8]) -> Value {
         let boundary = "----pp64boundary";
         let mut mp_body = Vec::new();
         mp_body.extend_from_slice(
@@ -2264,7 +2274,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        mp_body.extend_from_slice(&archive);
+        mp_body.extend_from_slice(archive);
         mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
         let imp_resp = app
@@ -2283,11 +2293,10 @@ mod tests {
             .unwrap();
         assert_eq!(imp_resp.status(), StatusCode::OK);
         let imp_bytes = axum::body::to_bytes(imp_resp.into_body(), usize::MAX).await.unwrap();
-        let imp_val: Value = serde_json::from_slice(&imp_bytes).unwrap();
-        assert_eq!(imp_val["data"]["name"], "dungeon_hero");
-        assert_eq!(imp_val["data"]["frames"][0]["duration_ms"], 150);
-        assert_eq!(imp_val["data"]["tags"][0]["name"], "run");
+        serde_json::from_slice(&imp_bytes).unwrap()
     }
+
+    mod project_upload;
 
     #[tokio::test]
     async fn settings_wizard_managed_patch_persists_and_probes_dir() {

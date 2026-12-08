@@ -128,12 +128,14 @@ fn checked_child(dir: &Path, filename: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
-pub(crate) fn export_slug(title: &str) -> String {
+pub(crate) fn export_slug(title: &str, longest_suffix: &str) -> String {
     let title = title.trim();
     if title.is_empty() {
         return "sprite".into();
     }
-    if title.len() <= 80 && AssetId::parse(title).is_ok() {
+    // Names are file stems, not gallery IDs. Keep portable historical names (including
+    // internal dots) provided the final leaf still fits the destination's filename policy.
+    if validate_filename(title).is_ok() && validate_filename(&format!("{title}{longest_suffix}")).is_ok() {
         return title.to_owned();
     }
     // Keep similarly sanitized names (and all-non-ASCII names) distinct during live sync.

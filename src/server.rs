@@ -2708,8 +2708,6 @@ mod tests {
 
     #[tokio::test]
     async fn export_encoded_animation_retains_authored_durations() {
-        use image::AnimationDecoder;
-        use std::io::Cursor;
         let (st, dir) = test_state(ConnectionMode::Mock);
         let app = build_router(st);
         let colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
@@ -2724,25 +2722,68 @@ mod tests {
             })).await;
             assert_eq!(status, StatusCode::OK, "{rec}");
             let base = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
-            let mut mismatches = Vec::new();
             let expected = if ping_pong { vec![(60, 0), (180, 1), (360, 2), (180, 1)] }
                            else { vec![(60, 0), (180, 1), (360, 2)] };
             for name in ["anim.gif", "anim.apng", "anim.webp"] {
-                let file = Cursor::new(std::fs::read(base.join(name)).unwrap());
-                let decoded = match name {
-                    "anim.gif" => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames().collect_frames(),
-                    "anim.apng" => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames().collect_frames(),
-                    _ => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames().collect_frames(),
-                }.unwrap();
-                let actual: Vec<_> = decoded.iter().map(|frame| {
-                    let (n, d) = frame.delay().numer_denom_ms();
-                    assert_eq!(n % d, 0);
-                    let pix = frame.buffer().get_pixel(0, 0).0;
-                    (n / d, colors.iter().position(|col| *col == pix).unwrap())
+                let actual: Vec<_> = decoded_animation(&base, name).into_iter().map(|(ms, pix)| {
+                    (ms, colors.iter().position(|col| *col == pix).unwrap())
                 }).collect();
-                if actual != expected { mismatches.push((name, actual)); }
+                assert_eq!(actual, expected, "{name}, ping_pong={ping_pong}");
             }
-            assert!(mismatches.is_empty(), "frame times and colors differ: {mismatches:?}, expected {expected:?}");
+        }
+    }
+
+    fn decoded_animation(base: &std::path::Path, name: &str) -> Vec<(u32, [u8; 4])> {
+        use image::AnimationDecoder;
+        use std::io::Cursor;
+        let file = Cursor::new(std::fs::read(base.join(name)).unwrap());
+        let frames = match name {
+            "anim.gif" => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames(),
+            "anim.apng" => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames(),
+            "anim.webp" => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames(),
+            _ => panic!("unknown test format {name}"),
+        };
+        frames.map(|f| {
+            let f = f.unwrap();
+            let (n, d) = f.delay().numer_denom_ms();
+            assert_eq!(n % d, 0, "expected whole milliseconds in {name}");
+            (n / d, f.buffer().get_pixel(0, 0).0)
+        }).collect()
+    }
+
+    #[tokio::test]
+    async fn export_mixed_delays_obey_floor_and_legacy_gif_fps() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let img = RgbaImage::from_pixel(2, 2, Rgba([22, 80, 255, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        // Zero and omitted entries inherit FPS. An authored 66 ms and the 15 fps
+        // fallback are equal in milliseconds but historically distinct in GIF.
+        for (fps, authored, ms, gif_ms) in [
+            (100, [0, 7], [20, 20, 20], [20, 20, 20]),
+            (15, [0, 66], [66, 66, 66], [60, 70, 60]),
+        ] {
+            let (status, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64, b64, b64], "frame_durations": authored, "fps": fps,
+                "scale": 1, "format": "all", "ping_pong": true,
+            })).await;
+            assert_eq!(status, StatusCode::OK, "{rec}");
+            let base = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
+            let atlas: Value = serde_json::from_slice(&std::fs::read(base.join("atlas.json")).unwrap()).unwrap();
+            let atlas_ms: Vec<_> = atlas["frames"].as_array().unwrap().iter().map(|f| f["duration"].as_u64().unwrap() as u32).collect();
+            assert_eq!(atlas_ms, ms, "atlas at {fps} fps");
+            let ase = std::fs::read(base.join("sprite.ase")).unwrap();
+            let mut p = 128; // frame size and duration fields in each Aseprite frame header
+            let mut ase_ms = Vec::new();
+            while p < ase.len() {
+                ase_ms.push(u32::from(u16::from_le_bytes(ase[p + 8..p + 10].try_into().unwrap())));
+                p += u32::from_le_bytes(ase[p..p + 4].try_into().unwrap()) as usize;
+            }
+            assert_eq!(ase_ms, ms, "Aseprite at {fps} fps");
+            for (file, [a, b, c]) in [("anim.gif", gif_ms), ("anim.webp", ms), ("anim.apng", ms)] {
+                let actual: Vec<_> = decoded_animation(&base, file).into_iter().map(|(ms, _)| ms).collect();
+                assert_eq!(actual, [a, b, c, b], "{file} at {fps} fps");
+            }
         }
     }
 
@@ -2753,16 +2794,46 @@ mod tests {
         let img = RgbaImage::from_pixel(4, 4, Rgba([22, 80, 255, 255]));
         let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
         let title = "月の Knight 💫";
-        let (sc, rec) = post_json(&app, "/api/export", json!({"frames_b64":[b64], "format":"all", "name":title})).await;
-        assert_eq!(sc, StatusCode::OK, "{rec}");
-        assert_eq!(rec["title"], title);
-        let root = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
-        for (key, ext) in [("ase_url", ".ase"), ("godot_url", ".tres")] {
-            let leaf = rec[key].as_str().unwrap().rsplit('/').next().unwrap();
-            assert!(leaf.ends_with(ext) && root.join(leaf).is_file());
-            assert!(leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)), "non-portable file: {leaf}");
+        for kind in ["phaser", "unity"] {
+            let sync = dir.path().join(format!("game-{kind}"));
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64], "format": "all", "name": title, "atlas_format": kind,
+                "sync_dir": sync, "palette": ["#1650ff"],
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            assert_eq!(rec["title"], title);
+            let root = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
             let mut zip = zip::ZipArchive::new(std::fs::File::open(root.join("bundle.zip")).unwrap()).unwrap();
-            assert!(zip.by_name(leaf).is_ok());
+            for (key, ext) in [("ase_url", ".ase"), ("godot_url", ".tres")] {
+                let url = rec[key].as_str().unwrap();
+                let leaf = url.rsplit('/').next().unwrap();
+                assert!(leaf.ends_with(ext));
+                assert!(leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)), "non-portable file: {leaf}");
+                let reply = app.clone().oneshot(Request::get(url).body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(reply.status(), StatusCode::OK, "{url}");
+                let served = axum::body::to_bytes(reply.into_body(), 64 * 1024).await.unwrap();
+                let mut packed = Vec::new();
+                std::io::Read::read_to_end(&mut zip.by_name(leaf).unwrap(), &mut packed).unwrap();
+                assert_eq!(served.as_ref(), packed);
+                assert_eq!(served.as_ref(), std::fs::read(root.join(leaf)).unwrap());
+                if ext == ".tres" {
+                    assert!(std::str::from_utf8(&served).unwrap().contains(&format!("\"name\": &\"{title}\"")));
+                }
+            }
+            let sync_atlas = rec["synced_files"].as_array().unwrap().iter()
+                .filter_map(Value::as_str).find(|f| f.ends_with("_atlas.json")).unwrap();
+            let synced: Value = serde_json::from_slice(&std::fs::read(sync_atlas).unwrap()).unwrap();
+            for atlas in [&rec["atlas"], &synced] {
+                if kind == "phaser" {
+                    assert!(atlas["frames"].get(format!("{title}_00.png")).is_some());
+                } else {
+                    assert_eq!(atlas["name"], title);
+                    assert_eq!(atlas["sprites"][0]["name"], format!("{title}_00"));
+                }
+            }
+            let mut palette = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name("palette.gpl").unwrap(), &mut palette).unwrap();
+            assert!(palette.lines().any(|line| line == format!("Name: {title}")));
         }
     }
 
@@ -2793,6 +2864,49 @@ mod tests {
             let tres = std::fs::read_to_string(sync.join("hero.tres")).unwrap();
             assert!(tres.contains("hero_sheet.png"));
         }
+    }
+
+    #[tokio::test]
+    async fn live_sync_reuses_a_unicode_titles_own_legacy_atlas() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let game = dir.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        // v1.7.1 mapped either of these titles to `_`; only the first owns these paths.
+        let legacy = game.join("__atlas.json");
+        std::fs::write(&legacy, json!({"frames": {"月_00.png": {}}, "meta": {"image": "sheet.png"}}).to_string()).unwrap();
+        let img = RgbaImage::from_pixel(2, 2, Rgba([20, 80, 160, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        for title in ["月", "雨"] {
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64], "format": "godot", "name": title,
+                "atlas_format": "generic", "sync_dir": game,
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            let atlas: Value = serde_json::from_slice(&std::fs::read(&legacy).unwrap()).unwrap();
+            assert_eq!(atlas["name"], "月");
+            assert_eq!(atlas["image"], "__sheet.png");
+            let written = rec["synced_files"].as_array().unwrap();
+            assert_eq!(written.iter().filter_map(Value::as_str).any(|f| std::path::Path::new(f) == legacy), title == "月");
+        }
+        assert!(std::fs::read_to_string(game.join("_.tres")).unwrap().contains("res://__sheet.png"));
+    }
+
+    #[tokio::test]
+    async fn live_sync_never_replaces_a_different_titles_dotted_alias() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let game = dir.path().join("game");
+        let img = RgbaImage::from_pixel(2, 2, Rgba([20, 80, 160, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        let request = |title| json!({"frames_b64": [b64], "name": title, "format": "godot", "sync_dir": game});
+        let (status, _) = post_json(&app, "/api/export", request("walk.v2")).await;
+        assert_eq!(status, StatusCode::OK);
+        let old_atlas = game.join("walk_v2_atlas.json");
+        let before = std::fs::read(&old_atlas).unwrap();
+        let (status, error) = post_json(&app, "/api/export", request("walk_v2")).await;
+        assert!(!status.is_success(), "{error}");
+        assert_eq!(std::fs::read(old_atlas).unwrap(), before);
     }
 
     #[tokio::test]

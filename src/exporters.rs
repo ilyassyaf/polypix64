@@ -1,5 +1,5 @@
 use crate::palettes::export_gpl;
-use crate::pipeline;
+use crate::pipeline::{self, FrameDelay};
 use anyhow::{bail, Result};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
@@ -32,14 +32,6 @@ pub struct AnimTag {
     pub to: usize,
     #[serde(default = "default_tag_direction")]
     pub direction: String,
-}
-
-fn frame_dur(idx: usize, default_dur: u32, durations_ms: Option<&[u32]>) -> u32 {
-    durations_ms
-        .and_then(|d| d.get(idx).copied())
-        .filter(|&v| v > 0)
-        .unwrap_or(default_dur)
-        .max(20)
 }
 
 fn next_pot(n: u32) -> u32 {
@@ -381,12 +373,12 @@ pub fn atlas_json(
     durations_ms: Option<&[u32]>,
     tags: &[AnimTag],
 ) -> Value {
-    let default_dur = (1000 / fps.max(1)).max(20);
+    let duration = |i| FrameDelay::for_frame(fps, durations_ms, i).ms();
     let (filename, (sw, sh)) = sheet;
     if format_kind == "phaser" {
         let mut frames_obj = serde_json::Map::new();
         for r in rects {
-            let dur = frame_dur(r.index, default_dur, durations_ms);
+            let dur = duration(r.index);
             frames_obj.insert(
                 format!("{name}_{:02}.png", r.index),
                 json!({
@@ -425,7 +417,7 @@ pub fn atlas_json(
             "regions": rects.iter().map(|r| json!({
                 "index": r.index,
                 "region": [r.x, r.y, r.w, r.h],
-                "duration": frame_dur(r.index, default_dur, durations_ms),
+                "duration": duration(r.index),
             })).collect::<Vec<_>>(),
             "tags": tags,
         });
@@ -445,7 +437,7 @@ pub fn atlas_json(
                     "height": r.h
                 },
                 "pivot": {"x": 0.5, "y": 0.0},
-                "duration_ms": frame_dur(r.index, default_dur, durations_ms),
+                "duration_ms": duration(r.index),
             })).collect::<Vec<_>>(),
             "clips": tags,
         });
@@ -455,11 +447,11 @@ pub fn atlas_json(
         "image": filename,
         "size": {"w": sw, "h": sh},
         "fps": fps,
-        "duration_ms": default_dur,
+        "duration_ms": FrameDelay::nominal(fps).ms(),
         "frames": rects.iter().map(|r| json!({
             "index": r.index,
             "x": r.x, "y": r.y, "w": r.w, "h": r.h,
-            "duration": frame_dur(r.index, default_dur, durations_ms),
+            "duration": duration(r.index),
         })).collect::<Vec<_>>(),
         "tags": tags,
     })
@@ -473,7 +465,7 @@ pub fn make_godot_tres(
     durations_ms: Option<&[u32]>,
     tags: &[AnimTag],
 ) -> String {
-    let default_dur = (1000 / fps.max(1)).max(20) as f32;
+    let speed = f64::from(fps.max(1));
     let load_steps = rects.len() + 2;
     let mut out = format!(
         "[gd_resource type=\"SpriteFrames\" load_steps={load_steps} format=3]\n\n[ext_resource type=\"Texture2D\" path=\"res://{sheet_filename}\" id=\"1_sheet\"]\n\n"
@@ -519,17 +511,18 @@ pub fn make_godot_tres(
         let frame_entries: Vec<String> = seq
             .into_iter()
             .map(|idx| {
-                let dur = frame_dur(idx, default_dur as u32, durations_ms) as f32 / default_dur;
+                // Godot's duration is a weight at the resource's playback speed, not milliseconds.
+                let dur = f64::from(FrameDelay::for_frame(fps, durations_ms, idx).ms()) * speed / 1000.0;
                 format!(
                     "{{\n\"duration\": {dur:.3},\n\"texture\": SubResource(\"AtlasTexture_{idx}\")\n}}"
                 )
             })
             .collect();
         anim_blocks.push(format!(
-            "{{\n\"frames\": [{}],\n\"loop\": true,\n\"name\": &\"{}\",\n\"speed\": {:.1}\n}}",
+            "{{\n\"frames\": [{}],\n\"loop\": true,\n\"name\": &{},\n\"speed\": {:.1}\n}}",
             frame_entries.join(", "),
-            t.name.replace('"', "\\\""),
-            fps.max(1) as f32
+            json!(t.name),
+            speed
         ));
     }
     out.push_str(&anim_blocks.join(", "));
@@ -537,7 +530,7 @@ pub fn make_godot_tres(
     out
 }
 
-fn playback_size(seq: &[(&RgbaImage, u32)], scale: u32) -> Result<(u32, u32)> {
+fn playback_size(seq: &[(&RgbaImage, FrameDelay)], scale: u32) -> Result<(u32, u32)> {
     let (f, _) = seq.first().ok_or_else(|| anyhow::anyhow!("no frames"))?;
     let s = scale.max(1);
     Ok((f.width().checked_mul(s).ok_or_else(|| anyhow::anyhow!("scaled width too large"))?,
@@ -550,7 +543,15 @@ fn playback_image(f: &RgbaImage, w: u32, h: u32) -> std::borrow::Cow<'_, RgbaIma
 }
 
 fn apng_delay(ms: u32) -> (u16, u16) {
-    for denominator in [1000u16, 100, 10, 1] {
+    // fcTL stores seconds as a pair of u16s. Reduce before discarding any precision.
+    let (mut gcd, mut rem) = (ms, 1000);
+    while rem != 0 {
+        (gcd, rem) = (rem, gcd % rem);
+    }
+    if let Ok(n) = u16::try_from(ms / gcd) {
+        return (n, (1000 / gcd) as u16);
+    }
+    for denominator in [100u16, 10, 1] {
         let numerator = (u64::from(ms) * u64::from(denominator) + 500) / 1000;
         if let Ok(n) = u16::try_from(numerator) { return (n.max(1), denominator); }
     }
@@ -558,7 +559,7 @@ fn apng_delay(ms: u32) -> (u16, u16) {
 }
 
 pub fn make_apng(
-    frames: &[(&RgbaImage, u32)],
+    frames: &[(&RgbaImage, FrameDelay)],
     scale: u32,
     loop_anim: bool,
 ) -> Result<Vec<u8>> {
@@ -571,8 +572,8 @@ pub fn make_apng(
         enc.set_animated(u32::try_from(frames.len())?, if loop_anim { 0 } else { 1 })?;
         enc.set_dispose_op(png::DisposeOp::Background)?;
         let mut writer = enc.write_header()?;
-        for &(f, ms) in frames {
-            let (num, den) = apng_delay(ms);
+        for &(f, delay) in frames {
+            let (num, den) = apng_delay(delay.ms());
             writer.set_frame_delay(num, den)?;
             writer.write_image_data(playback_image(f, w, h).as_raw())?;
         }
@@ -607,7 +608,7 @@ fn extract_vp8l_chunk(webp: &[u8]) -> Option<&[u8]> {
 }
 
 pub fn make_webp(
-    frames: &[(&RgbaImage, u32)],
+    frames: &[(&RgbaImage, FrameDelay)],
     scale: u32,
     loop_anim: bool,
 ) -> Result<Vec<u8>> {
@@ -632,7 +633,7 @@ pub fn make_webp(
     body.extend_from_slice(&0u32.to_le_bytes()); // bgra=0
     body.extend_from_slice(&(if loop_anim { 0u16 } else { 1u16 }).to_le_bytes());
 
-    for &(f, dur_ms) in frames {
+    for &(f, delay) in frames {
         let static_w = encode_static_webp_vp8l(&playback_image(f, w, h))?;
         let Some(chunk) = extract_vp8l_chunk(&static_w) else {
             bail!("missing frame payload in WebP encoder output");
@@ -643,7 +644,7 @@ pub fn make_webp(
         body.extend_from_slice(&[0u8; 6]); // x=0, y=0
         body.extend_from_slice(&wm1[0..3]);
         body.extend_from_slice(&hm1[0..3]);
-        let dbytes = dur_ms.min(0x00ff_ffff).to_le_bytes();
+        let dbytes = delay.ms().min(0x00ff_ffff).to_le_bytes();
         body.extend_from_slice(&dbytes[0..3]);
         body.push(0x02); // dispose=1, blend=0
         body.extend_from_slice(chunk);
@@ -680,8 +681,7 @@ pub fn make_aseprite(
         bail!("no frames");
     }
     let (w, h) = frames[0].dimensions();
-    let default_dur = (1000 / fps.max(1)).max(20);
-    let dur = default_dur.min(u16::MAX as u32) as u16;
+    let dur = FrameDelay::nominal(fps).ms() as u16;
     let pal = palette.unwrap_or(&[]);
 
     let mut all_frames = Vec::new();
@@ -767,7 +767,7 @@ pub fn make_aseprite(
         cel.extend_from_slice(&comp);
         chunks.push(ase_chunk(0x2005, &cel));
 
-        let fdur = frame_dur(idx, default_dur, durations_ms).min(u16::MAX as u32) as u16;
+        let fdur = FrameDelay::for_frame(fps, durations_ms, idx).ms().min(u32::from(u16::MAX)) as u16;
         let n_chunks = chunks.len();
         let body: Vec<u8> = chunks.into_iter().flatten().collect();
         all_frames.extend_from_slice(&(16 + body.len() as u32).to_le_bytes());
@@ -804,7 +804,7 @@ pub fn make_aseprite(
 }
 
 pub fn make_zip_bundle(
-    name: &str,
+    title: &str,
     frames: &[RgbaImage],
     sheet: &RgbaImage,
     atlas: &Value,
@@ -813,6 +813,7 @@ pub fn make_zip_bundle(
     ase_bytes: Option<&[u8]>,
     godot_tres: Option<&str>,
 ) -> Result<Vec<u8>> {
+    let file_stem = crate::asset_paths::export_slug(title, ".tres");
     let mut buf = Cursor::new(Vec::new());
     {
         let mut zw = zip::ZipWriter::new(&mut buf);
@@ -827,18 +828,18 @@ pub fn make_zip_bundle(
         zw.write_all(serde_json::to_string_pretty(atlas)?.as_bytes())?;
         if let Some(pal) = palette.filter(|p| !p.is_empty()) {
             zw.start_file("palette.gpl", opts)?;
-            zw.write_all(export_gpl(name, pal).as_bytes())?;
+            zw.write_all(export_gpl(&title.replace(['\r', '\n'], " "), pal).as_bytes())?;
         }
         if let Some(g) = gif_bytes {
             zw.start_file("anim.gif", opts)?;
             zw.write_all(g)?;
         }
         if let Some(a) = ase_bytes {
-            zw.start_file(format!("{name}.ase"), opts)?;
+            zw.start_file(format!("{file_stem}.ase"), opts)?;
             zw.write_all(a)?;
         }
         if let Some(tres) = godot_tres {
-            zw.start_file(format!("{name}.tres"), opts)?;
+            zw.start_file(format!("{file_stem}.tres"), opts)?;
             zw.write_all(tres.as_bytes())?;
         }
         zw.finish()?;
@@ -959,6 +960,38 @@ mod tests {
 
         let zip_bytes = make_zip_bundle("knight", &frames, &sheet, &atlas, None, None, Some(&ase), None).unwrap();
         assert!(zip_bytes.starts_with(b"PK"));
+    }
+
+    #[test]
+    fn apng_reduces_long_holds_before_losing_precision() {
+        let img = RgbaImage::from_pixel(2, 2, Rgba([80, 20, 40, 255]));
+        let frames = [img.clone(), img];
+        let seq = pipeline::playback_frames(&frames, 10, Some(&[65_536, u32::MAX]), false);
+        let encoded = make_apng(&seq, 1, true).unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(encoded)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        for expected in [(8192, 125), (u16::MAX, 1)] {
+            reader.next_frame(&mut pixels).unwrap();
+            let control = reader.info().frame_control.unwrap();
+            assert_eq!((control.delay_num, control.delay_den), expected);
+        }
+    }
+
+    #[test]
+    fn godot_duration_weights_include_the_fps_floor() {
+        let rects = [FrameRect { index: 0, x: 0, y: 0, w: 1, h: 1 }];
+        // At speed 100 a frame weight of 2, not 1, plays the minimum 20 ms.
+        let tres = make_godot_tres("hero", "sheet.png", &rects, 100, None, &[]);
+        assert!(tres.contains("\"speed\": 100.0"));
+        assert!(tres.contains("\"duration\": 2.000"), "{tres}");
+    }
+
+    #[test]
+    fn godot_animation_names_are_quoted_as_data() {
+        let rects = [FrameRect { index: 0, x: 0, y: 0, w: 1, h: 1 }];
+        let title = "月の\\walk\"v2\"\nnext";
+        let tres = make_godot_tres(title, "sheet.png", &rects, 10, None, &[]);
+        assert!(tres.contains(r#""name": &"月の\\walk\"v2\"\nnext""#), "{tres}");
     }
 
     #[test]

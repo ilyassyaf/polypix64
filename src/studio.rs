@@ -2,7 +2,7 @@ mod directions;
 mod revision_io;
 pub(crate) mod revisions;
 pub(crate) mod revision_view;
-use revisions::{commit_new_version, Draft};
+use revisions::{commit_new_version, Draft, DraftInputs};
 use revision_view::View;
 use crate::asset_paths::{file_in, AssetId};
 
@@ -2875,7 +2875,7 @@ impl StudioService {
     pub async fn repack_video_asset(&self, aid: &str, req: RepackVideoReq) -> Result<Value> {
         validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
-        let (meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&cfg.assets_dir_path())?, req.base_rev).await?;
+        let (meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&cfg.assets_dir_path())?, req.base_rev, DraftInputs::Sources).await?;
         self.repack_from_draft(aid, cfg, meta, draft, req).await
     }
 
@@ -2886,24 +2886,24 @@ impl StudioService {
             let data_dir = cfg.data_dir_path();
             let assets_dir = cfg.assets_dir_path();
             let dir = draft.path();
-        let raw_files: Vec<String> = meta
-            .get("raw_frame_files")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-            .unwrap_or_default();
+        if directions::is_pack(&meta) {
+            bail!("A directional pack is not a single video clip. Use pack reprocessing; legacy packs without temporal sources support only saved-frame resize/FPS.");
+        }
+        let raw_files = directions::raw_files(&meta)?;
         if raw_files.is_empty() {
             anyhow::bail!("Asset {aid} has no raw clip frames to repack");
         }
         let mut raw_frames = Vec::with_capacity(raw_files.len());
         for f in &raw_files {
-            let bytes = std::fs::read(revision_view::data_file(dir, f)?)?;
+            let bytes = std::fs::read(crate::asset_paths::stored_file_in(dir, f)?)?;
             raw_frames.push(pipeline::decode(&bytes)?);
         }
 
+        let orbit = meta["kind"] == "turnaround" && meta["turntable_mode"] == "video_360";
         let motion = meta
             .get("motion_prompt")
             .and_then(|v| v.as_str())
-            .unwrap_or("walk")
+            .unwrap_or(if orbit { "turntable rotation" } else { "walk" })
             .to_string();
         let m_low = motion.to_ascii_lowercase();
         let style = meta.get("style").and_then(|v| v.as_str()).unwrap_or("character");
@@ -3021,6 +3021,7 @@ impl StudioService {
             .clamp(0.0, 1.0);
 
         let selected_indices: Vec<usize> = match &req.selected_indices {
+            _ if orbit => directions::orbit_selection(&meta, &req, raw_frames.len())?,
             Some(v) if !v.is_empty() => v
                 .iter()
                 .copied()
@@ -3053,6 +3054,10 @@ impl StudioService {
 
         let mut fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
         let mut palette_locked = false;
+        if orbit && fixed_pal.is_none() && keep_palette {
+            fixed_pal = serde_json::from_value(meta["locked_palette"].clone()).ok();
+            palette_locked = fixed_pal.is_some();
+        }
         if fixed_pal.is_none() && keep_palette && !is_destroy {
             let sp_path = dir.join("start_plate.png");
             if let Ok(sp_bytes) = std::fs::read(&sp_path) {
@@ -3111,6 +3116,7 @@ impl StudioService {
             ("sheet.png".into(), pipeline::encode(&sheet_img)?),
             ("anim.gif".into(), gif),
         ];
+
         let mut owned_names = Vec::with_capacity(out_frames.len());
         for (i, f) in out_frames.iter().enumerate() {
             let fnm = format!("frame_{i:02}.png");
@@ -3158,26 +3164,29 @@ impl StudioService {
         .await?
     }
 
-    /// Continue a 360-degree turntable spin from the last raw frame of an existing turnaround
-    /// asset, appending the newly generated frames onto `raw_frame_files` and repacking.
+    /// Append poses to a captured orbit without rerendering or replacing its selected frames.
     pub async fn continue_turntable_spin(&self, aid: &str, seed_override: Option<u64>) -> Result<Value> {
+        self.continue_turntable_spin_at(aid, seed_override, None).await
+    }
+
+    pub async fn continue_turntable_spin_at(&self, aid: &str, seed_override: Option<u64>, base_rev: Option<u64>) -> Result<Value> {
         validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
         let s = &cfg.pipeline;
         let assets_dir = cfg.assets_dir_path();
-        let (mut meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&assets_dir)?, None).await?;
+        let (mut meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&assets_dir)?, base_rev, DraftInputs::ExtendSpin).await?;
         let dir = draft.path();
 
-        let mut raw_files: Vec<String> = meta
-            .get("raw_frame_files")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-            .unwrap_or_default();
+        anyhow::ensure!(meta["kind"] == "turnaround" && meta["turntable_mode"] == "video_360", "Continue Spin requires a video orbit turnaround");
+        let raw_files = directions::raw_files(&meta)?;
+        // Fail before contacting the renderer if this saved selection is unusable.
+        directions::orbit_selection(&meta, &RepackVideoReq::default(), raw_files.len())?;
+        directions::require_spin_inputs(dir, &meta, &raw_files)?;
         let last_name = raw_files
             .last()
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Asset {aid} has no raw orbit frames to continue"))?;
-        let last_bytes = std::fs::read(revision_view::data_file(dir, &last_name)?)?;
+        let last_bytes = std::fs::read(crate::asset_paths::stored_file_in(dir, &last_name)?)?;
         let last_raw = pipeline::decode(&last_bytes)?;
 
         let vp = meta
@@ -3193,8 +3202,6 @@ impl StudioService {
                 prompt::build_turntable_video_prompt(title, st, "32bit", iso, nh, "")
             });
         let style = meta.get("style").and_then(|v| v.as_str()).unwrap_or("character").to_string();
-        let dirs = meta.get("directions").and_then(|v| v.as_u64()).unwrap_or(4).max(2) as usize;
-        let fps = meta.get("fps").and_then(|v| v.as_u64()).unwrap_or(4) as u32;
         let nh = meta.get("non_humanoid").and_then(|v| v.as_bool()).unwrap_or(false);
 
         let vid_sz = (last_raw.width().clamp(384, 768) / 16) * 16;
@@ -3250,41 +3257,17 @@ impl StudioService {
             v
         };
 
-        for rf in new_frames.into_iter().skip(1) {
-            let idx = raw_files.len();
-            let rnm = format!("raw_{idx:02}.png");
-            std::fs::write(dir.join(&rnm), pipeline::encode(&rf)?)?;
-            raw_files.push(rnm);
-        }
-
-        let total_raw = raw_files.len().max(1);
-        let new_indices: Vec<usize> = (0..dirs)
-            .map(|i| (((i as f32) * ((total_raw.saturating_sub(1)) as f32) / (dirs as f32)).round() as usize).min(total_raw - 1))
-            .collect();
-
-        if let Some(obj) = meta.as_object_mut() {
-            obj.insert("raw_frame_files".into(), json!(raw_files));
-            obj.insert("selected_indices".into(), json!(new_indices));
-        }
-        self.repack_from_draft(
-            aid, cfg, meta, draft,
-            RepackVideoReq {
-                selected_indices: Some(new_indices),
-                fps: Some(fps),
-                loop_anim: Some(false),
-                impact: Some(false),
-                label: Some(format!("spin {total_raw}f")),
-                ..Default::default()
-            },
-        )
-        .await
+        tokio::task::spawn_blocking(move || {
+            directions::append_spin(draft, &mut meta, new_frames)?;
+            Ok(to_public(&assets_dir, meta))
+        }).await?
     }
 
     pub async fn reprocess_asset(&self, aid: &str, req: ReprocessReq) -> Result<Value> {
         validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
         let assets_dir = cfg.assets_dir_path();
-        let (pre_meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&assets_dir)?, req.base_rev).await?;
+        let (pre_meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&assets_dir)?, req.base_rev, DraftInputs::Sources).await?;
         let kind = pre_meta
             .get("kind")
             .and_then(|v| v.as_str())
@@ -3292,9 +3275,8 @@ impl StudioService {
             .to_string();
 
         if kind == "animation" && directions::is_pack(&pre_meta) {
-            let dir = assets_dir.join(aid);
             return tokio::task::spawn_blocking(move || {
-                let meta = directions::reprocess_pack(&dir, pre_meta, req)?;
+                let meta = directions::reprocess_pack(draft, pre_meta, req, &cfg)?;
                 Ok(to_public(&assets_dir, meta))
             }).await?;
         }
@@ -3748,7 +3730,7 @@ impl StudioService {
                     .unwrap_or_default();
                 let mut variant_raws = Vec::with_capacity(var_names.len());
                 for vf in &var_names {
-                    if let Ok(vb) = std::fs::read(revision_view::data_file(dir, vf)?) {
+                    if let Ok(vb) = std::fs::read(crate::asset_paths::stored_file_in(dir, vf)?) {
                         variant_raws.push(pipeline::decode(&vb)?);
                     }
                 }
@@ -4626,10 +4608,7 @@ impl StudioService {
                 v
             };
 
-            let n_raw = raw_frames.len().max(1);
-            let selected_indices: Vec<usize> = (0..dirs as usize)
-                .map(|i| (((i as f32) * ((n_raw.saturating_sub(1)) as f32) / (dirs as f32)).round() as usize).min(n_raw - 1))
-                .collect();
+            let selected_indices = pipeline::orbit_direction_indices(raw_frames.len(), dirs as usize)?;
 
             let (out_frames, sheet_img, gif, _beat_durs, fixed) = pack_video_selection(
                 &raw_frames,
@@ -4691,6 +4670,7 @@ impl StudioService {
                 json!({
                     "prompt": vp,
                     "turntable_mode": "video_360",
+                    "orbit_revolution_frames": raw_frames.len(),
                     "directions": dirs,
                     "direction_labels": labels,
                     "iso_diagonals": req.iso_diagonals,
@@ -5275,25 +5255,8 @@ impl StudioService {
             ((req.video_size.clamp(256, 768) / 32) * 32).max(256)
         };
 
-        let m_low = req.motion.to_ascii_lowercase();
-        let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
-        let is_destroy = m_low
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| {
-                matches!(
-                    w,
-                    "explode" | "explosion" | "blast" | "shatter" | "crumble" | "destroy" | "death" | "die" | "defeat" | "collapse"
-                )
-            });
+        let (is_jump, is_destroy, is_cyclic) = directions::motion_flags(&req.motion);
         let eff_loop = req.loop_anim && !is_destroy;
-        let is_cyclic = m_low
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| {
-                matches!(
-                    w,
-                    "walk" | "walking" | "stride" | "run" | "running" | "sprint" | "idle" | "breathing" | "fly" | "flying" | "hover" | "float" | "swim"
-                )
-            });
         let length = if is_moe && is_cyclic && eff_loop {
             if frames_per_dir <= 8 { 21u32 } else { 29u32 }
         } else if frames_per_dir >= 10 {
@@ -5323,37 +5286,37 @@ impl StudioService {
             let turnaround = match source {
                 Some(rec) if rec["kind"] == "turnaround" => rec,
                 _ => self.turnaround(TurnaroundReq {
-                prompt: req.prompt.clone(),
-                directions: dirs,
-                size,
-                colors,
-                palette: req.palette.clone(),
-                seed: Some(base_seed),
-                style: req.style.clone(),
-                era: req.era.clone(),
-                shading: "auto".into(),
-                color_space: req.color_space.clone(),
-                dither_method: req.dither_method.clone(),
-                outline: false,
-                outline_mode: Some("none".into()),
-                outline_color: None,
-                image_bytes: req.init_bytes.clone(),
-                strength: 0.65,
-                keep_palette: true,
-                raw_prompt: req.raw_prompt,
-                custom_prompt: String::new(),
-                negative_prompt: req.negative_prompt.clone(),
-                original_resolution: req.original_resolution,
-                anchor: eff_anchor.to_string(),
-                stabilize: req.stabilize,
-                key_tolerance: req.key_tolerance,
-                erode_px: req.erode_px,
-                non_humanoid: req.non_humanoid,
-                source_asset_id: req.source_asset_id.clone(),
-                iso_diagonals: req.iso_diagonals,
-                mode: "auto".into(),
-                video_size,
-            }).await?,
+                    prompt: req.prompt.clone(),
+                    directions: dirs,
+                    size,
+                    colors,
+                    palette: req.palette.clone(),
+                    seed: Some(base_seed),
+                    style: req.style.clone(),
+                    era: req.era.clone(),
+                    shading: "auto".into(),
+                    color_space: req.color_space.clone(),
+                    dither_method: req.dither_method.clone(),
+                    outline: false,
+                    outline_mode: Some("none".into()),
+                    outline_color: None,
+                    image_bytes: req.init_bytes.clone(),
+                    strength: 0.65,
+                    keep_palette: true,
+                    raw_prompt: req.raw_prompt,
+                    custom_prompt: String::new(),
+                    negative_prompt: req.negative_prompt.clone(),
+                    original_resolution: req.original_resolution,
+                    anchor: eff_anchor.to_string(),
+                    stabilize: req.stabilize,
+                    key_tolerance: req.key_tolerance,
+                    erode_px: req.erode_px,
+                    non_humanoid: req.non_humanoid,
+                    source_asset_id: req.source_asset_id.clone(),
+                    iso_diagonals: req.iso_diagonals,
+                    mode: "auto".into(),
+                    video_size,
+                }).await?,
             };
             let id = turnaround["id"].as_str().ok_or_else(|| anyhow::anyhow!("Missing turnaround ID"))?;
             directions::turnaround_plates(&AssetId::parse(id)?.directory(&assets_dir)?, &turnaround, labels, use_tol, use_erode)?
@@ -5384,6 +5347,8 @@ impl StudioService {
         let mut all_frames: Vec<RgbaImage> = Vec::new();
         let mut tags: Vec<exporters::AnimTag> = Vec::with_capacity(dirs as usize);
         let mut first_raw_source: Option<RgbaImage> = None;
+        let mut source_files = Vec::new();
+        let mut source_clips = Vec::new();
 
         if req.grid_mode && req.use_video {
             let (vid_w, vid_h): (u32, u32) = if dirs == 8 {
@@ -5463,19 +5428,14 @@ impl StudioService {
             };
             first_raw_source = Some(start_grid);
             let selected_indices = pipeline::pick_video_keyframe_indices(&raw_grid_frames, frames_per_dir as usize, eff_loop, is_cyclic);
-            let sliced_per_frame: Vec<Vec<RgbaImage>> = raw_grid_frames
-                .iter()
-                .map(|f| pipeline::slice_grid_cells(f, grid_cols, grid_rows))
-                .collect();
-            for (di, label) in labels.iter().enumerate() {
-                let cell_frames: Vec<RgbaImage> = sliced_per_frame
-                    .iter()
-                    .enumerate()
-                    .map(|(fi, cells)| cells.get(di).cloned().unwrap_or_else(|| raw_grid_frames[fi].clone()))
-                    .collect();
+            source_clips.push(directions::save_clip(&raw_grid_frames, &selected_indices, None, &mut source_files)?);
+            let mut tracks = vec![Vec::new(); labels.len()];
+            for &time in &selected_indices { directions::push_grid_time(&mut tracks, &raw_grid_frames[time])?; }
+            let local_picks: Vec<_> = (0..selected_indices.len()).collect();
+            for (label, cell_frames) in labels.iter().zip(&tracks) {
                 let (dir_frames, _, _, _, _) = pack_video_selection(
-                    &cell_frames,
-                    &selected_indices,
+                    cell_frames,
+                    &local_picks,
                     &req.motion,
                     fps,
                     size,
@@ -5595,6 +5555,7 @@ impl StudioService {
                     first_raw_source = Some(raw_frames[0].clone());
                 }
                 let selected_indices = pipeline::pick_video_keyframe_indices(&raw_frames, frames_per_dir as usize, eff_loop, is_cyclic);
+                source_clips.push(directions::save_clip(&raw_frames, &selected_indices, Some(di), &mut source_files)?);
                 let (out_frames, _, _, _, _) = pack_video_selection(
                     &raw_frames,
                     &selected_indices,
@@ -5687,10 +5648,8 @@ impl StudioService {
                 if first_raw_source.is_none() {
                     first_raw_source = Some(raw.clone());
                 }
-                let bg_key = pipeline::dominant_border_color(&raw);
-                let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
-                let work = pipeline::defringe_matte(&pipeline::strip_floor_line(&keyed), bg_key, 0.85);
-                let pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames_per_dir as usize);
+                let (bg_key, pieces_pos) = directions::sheet_poses(&raw, frames_per_dir as usize, use_tol, use_erode, None, None);
+                source_clips.push(directions::save_sheet(&raw, di, frames_per_dir as usize, pieces_pos.len(), &mut source_files)?);
                 let norm_h = req.stabilize && !is_jump && !is_destroy;
                 let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, is_jump, 2);
                 let (out_frames, _) = finalize_anim_frames(
@@ -5730,7 +5689,7 @@ impl StudioService {
             .set_progress(crate::comfy::JobProgress::default())
             .await;
 
-        if all_frames.is_empty() {
+        if all_frames.is_empty() || tags.len() != dirs as usize {
             bail!("Directional pack cancelled");
         }
         let sheet_img = pipeline::strip(&all_frames, 0);
@@ -5750,6 +5709,7 @@ impl StudioService {
             ("anim.gif".to_string(), gif),
         ];
         let mut plate_urls = Vec::with_capacity(dir_plates.len());
+        files.append(&mut source_files);
         for (label, plate) in labels.iter().zip(dir_plates.iter()) {
             let pnm = format!("plate_{label}.png");
             plate_urls.push(format!("/files/{aid}/{pnm}"));
@@ -5760,7 +5720,7 @@ impl StudioService {
             owned_names.push(fnm.clone());
             files.push((fnm, pipeline::encode(f)?));
         }
-        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let file_refs = files.iter_mut().map(|(k, v)| (k.as_str(), std::mem::take(v))).collect();
         self.store(
             &cfg,
             &aid,
@@ -5771,6 +5731,13 @@ impl StudioService {
                 "prompt": req.prompt,
                 "motion": req.motion,
                 "directional_pack": true,
+                "pack_source": directions::PackSource {
+                    media: if !req.use_video { directions::PackMedia::DirectionSheets }
+                        else if req.grid_mode { directions::PackMedia::GridVideo } else { directions::PackMedia::DirectionVideos },
+                    clips: source_clips,
+                },
+                "key_tolerance": use_tol,
+                "erode_px": use_erode,
                 "grid_mode": req.grid_mode && req.use_video,
                 "grid_cols": grid_cols,
                 "grid_rows": grid_rows,
@@ -5906,6 +5873,14 @@ impl StudioService {
 }
 
 pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
+    if meta["turntable_mode"] == "video_360" {
+        let turn = directions::revolution_frames(&meta);
+        if let Ok(names) = directions::raw_files(&meta) {
+            meta["raw_frame_count"] = json!(names.len());
+            meta["raw_frame_files"] = json!(names);
+        }
+        meta["orbit_revolution_frames"] = json!(turn);
+    }
     let aid = meta.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let files: Vec<String> = meta.get("files").and_then(Value::as_array)
         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
@@ -5934,7 +5909,7 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
     } else if has("sheet.png") {
         format!("/files/{aid}/sheet.png{q}")
     } else if let Some(first) = frame_files.first() {
-        format!("/files/{aid}/{first}{q}")
+        revision_view::media_url(&aid, first, &q)
     } else {
         String::new()
     };
@@ -5991,7 +5966,7 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
             obj.insert("godot_tres_url".into(), json!(format!("/files/{aid}/iso_tileset.tres{q}")));
             obj.insert("godot_tileset_url".into(), json!(format!("/files/{aid}/iso_tileset.tres{q}")));
         }
-        let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}{q}")).collect();
+        let frame_urls: Vec<String> = frame_files.iter().map(|f| revision_view::media_url(&aid, f, &q)).collect();
         obj.insert("frame_urls".into(), json!(frame_urls));
         if let Some(plates) = obj.get_mut("plate_urls").and_then(Value::as_array_mut) {
             for url in plates {
@@ -6002,7 +5977,7 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
             let raw_urls: Vec<String> = raw_files
                 .iter()
                 .filter_map(|v| v.as_str())
-                .map(|f| format!("/files/{aid}/{f}{q}"))
+                .map(|f| revision_view::media_url(&aid, f, &q))
                 .collect();
             obj.insert("raw_frame_urls".into(), json!(raw_urls));
         }
@@ -6586,6 +6561,7 @@ fn apply_version_params(meta: &mut Value, params: &Value) {
     };
     let to_remove: Vec<String> = obj
         .keys()
+        // prepare_history already preserved formerly shared fields for old archives.
         .filter(|k| !IMMUTABLE_META_KEYS.contains(&k.as_str()))
         .cloned()
         .collect();

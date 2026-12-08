@@ -2175,7 +2175,8 @@ function syncControlsFromAsset(rec) {
 
   if (k === 'animation' || k === 'turnaround') {
     if (rec.fps != null && $('animFps') && [...$('animFps').options].some((o) => +o.value === rec.fps)) $('animFps').value = String(rec.fps);
-    if (rec.frames != null && $('animFrames') && [...$('animFrames').options].some((o) => +o.value === rec.frames)) $('animFrames').value = String(rec.frames);
+    const n = rec.directional_pack ? rec.frames_per_dir : rec.frames;
+    if (n != null && $('animFrames') && [...$('animFrames').options].some((o) => +o.value === n)) $('animFrames').value = String(n);
     if (rec.stabilize != null && $('postStabilize')) $('postStabilize').checked = !!rec.stabilize;
     if (rec.impact != null && $('postImpact')) $('postImpact').checked = !!rec.impact;
     if (rec.anti_boil != null && $('postAntiBoil')) {
@@ -2646,9 +2647,9 @@ function openClipPicker() {
   clipDraftIndices = [...(rec.selected_indices || [])];
   if (dirMode) {
     const dirs = rec.direction_labels.length;
-    const nRaw = rec.raw_frame_urls.length;
     if (clipDraftIndices.length !== dirs) {
-      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+      // Missing legacy choices are not evidence of a full revolution.
+      clipDraftIndices = [];
     }
     clipActiveDirSlot = 0;
   }
@@ -2658,7 +2659,7 @@ function openClipPicker() {
       : 'Pick Clip Frames & Timing';
   }
   document.querySelectorAll('[data-auto-frames]').forEach((b) => { b.hidden = dirMode; });
-  if ($('clipDirAutoEven')) $('clipDirAutoEven').hidden = !dirMode;
+  if ($('clipDirAutoEven')) $('clipDirAutoEven').hidden = !dirMode || !rec.orbit_revolution_frames;
   if ($('clipContinueSpin')) $('clipContinueSpin').hidden = !dirMode;
   if ($('clipClear')) $('clipClear').hidden = dirMode;
   if ($('clipLoop')?.closest('label')) $('clipLoop').closest('label').hidden = dirMode;
@@ -3889,8 +3890,9 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!isDirPickerMode(rec)) return;
       const dirs = rec.direction_labels.length;
-      const nRaw = rec.raw_frame_urls.length;
-      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+      const nRaw = rec.orbit_revolution_frames;
+      if (!nRaw || nRaw > rec.raw_frame_urls.length) return toast('Original revolution length unknown; pick directions manually', true);
+      clipDraftIndices = Array.from({ length: dirs }, (_, i) => nRaw === dirs ? i : Math.round((i * (nRaw - 1)) / dirs));
       renderClipGrid();
     };
   }
@@ -3900,7 +3902,7 @@ function wireTimeline() {
       if (!rec || !isDirPickerMode(rec)) return;
       await withBusy($('clipContinueSpin'), 'Spinning…', async () => {
         const updated = await api.continueSpin(rec.id, {});
-        clipDraftIndices = [...(updated.selected_indices || [])];
+        // Appending never applies or discards the artist's pending slot edits.
         await useAnimation(updated);
         renderClipGrid();
         loadHistory();
@@ -3929,6 +3931,7 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!rec) return;
       if (!clipDraftIndices.length) return toast('Select at least 2 frames (or click an Auto count)');
+      if (isDirPickerMode(rec) && !rec.direction_labels.every((_, i) => Number.isInteger(clipDraftIndices[i]))) return toast('Pick a frame for every direction', true);
       const fps = parseInt($('clipFps')?.value, 10) || 10;
       const loop = $('clipLoop')?.checked ?? true;
       const impact = $('clipImpact')?.checked ?? true;

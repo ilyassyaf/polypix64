@@ -5,8 +5,8 @@ use super::{
     apply_version_params, extract_version_params, make_version_label,
     revision_view::{carry_input, data_file, View},
 };
-use anyhow::{anyhow, ensure, Context, Result};
 use crate::asset_paths::{file_in, reject_link};
+use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     fmt, fs, io,
@@ -42,7 +42,13 @@ fn lock_path(asset: &Path) -> Result<PathBuf> {
         .join(".revision-locks");
     reject_link(&locks)?;
     fs::create_dir_all(&locks)?;
-    file_in(&locks, asset.file_name().and_then(|s| s.to_str()).context("missing asset id")?)
+    file_in(
+        &locks,
+        asset
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("missing asset id")?,
+    )
 }
 
 pub(super) fn open_lock(asset: &Path) -> Result<fs::File> {
@@ -77,7 +83,10 @@ pub(super) fn read_manifest(asset: &Path) -> Result<Value> {
     let bytes = fs::read(file_in(asset, "meta.json")?).context("reading asset manifest")?;
     let meta: Value = serde_json::from_slice(&bytes)?;
     ensure!(meta.is_object(), "invalid asset manifest");
-    ensure!(meta["id"].as_str() == asset.file_name().and_then(|n| n.to_str()), "asset manifest identity mismatch");
+    ensure!(
+        meta["id"].as_str() == asset.file_name().and_then(|n| n.to_str()),
+        "asset manifest identity mismatch"
+    );
     ensure!(
         meta.get("rev")
             .is_none_or(|rev| rev.as_u64().is_some_and(|n| n > 0)),
@@ -183,8 +192,21 @@ pub(super) struct Draft {
     asset: PathBuf,
     base_rev: u64,
     stage: tempfile::TempDir,
+    // Legacy pack resize reads the prior outputs, but must not publish them
+    // alongside the replacements. Pin them before releasing the shared lock.
+    prior_frames: Option<tempfile::TempDir>,
 }
-pub(super) async fn begin(asset: PathBuf, expected: Option<u64>) -> Result<(Value, Draft)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DraftInputs {
+    Sources,
+    ExtendSpin,
+}
+
+pub(super) async fn begin(
+    asset: PathBuf,
+    expected: Option<u64>,
+    inputs: DraftInputs,
+) -> Result<(Value, Draft)> {
     tokio::task::spawn_blocking(move || {
         let expected = capture_revision(&asset, expected)?;
         // Pin the input set while copying it; a delete may reclaim those files.
@@ -192,13 +214,17 @@ pub(super) async fn begin(asset: PathBuf, expected: Option<u64>) -> Result<(Valu
         let lock = open_lock(&asset)?;
         lock.lock_shared()?;
         let base = read_at(&asset, expected)?;
-        let draft = Draft::new(&asset, &base)?;
+        let draft = Draft::capture(&asset, &base, inputs)?;
         Ok((base, draft))
     })
     .await?
 }
 impl Draft {
+    #[cfg(test)]
     pub(super) fn new(asset: &Path, base: &Value) -> Result<Self> {
+        Self::capture(asset, base, DraftInputs::Sources)
+    }
+    fn capture(asset: &Path, base: &Value, inputs: DraftInputs) -> Result<Self> {
         let view = View::select(asset, base, active(base))?;
         // Sibling in the same gallery: deletion must not remove a renderer's
         // private inputs. The final rename forbids cross-volume moves.
@@ -210,18 +236,58 @@ impl Draft {
         fs::create_dir_all(&work)?;
         let stage = tempfile::Builder::new()
             .prefix(".stage-")
-            .tempdir_in(work)?;
-        for name in view.names()?.into_iter().filter(|n| carry_input(n)) {
-            fs::copy(view.file(&name)?, data_file(stage.path(), &name)?)?;
+            .tempdir_in(&work)?;
+        // Follow declared raw inputs as well as conventional names. An old
+        // asset need not have used today's raw_ prefix or ASCII-only slugs.
+        let declared: std::collections::BTreeSet<&str> =
+            ["raw_frame_files", "spin_frame_files", "raw_variant_files"]
+                .iter()
+                .filter_map(|key| base[*key].as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+        for name in view.names()?.into_iter().filter(|n| {
+            inputs == DraftInputs::ExtendSpin || carry_input(n) || declared.contains(n.as_str())
+        }) {
+            fs::copy(
+                view.file(&name)?,
+                crate::asset_paths::stored_file_in(stage.path(), &name)?,
+            )?;
         }
+        let prior_frames = if inputs == DraftInputs::Sources
+            && super::directions::is_pack(base)
+            && base["pack_source"].is_null()
+        {
+            let prior = tempfile::Builder::new()
+                .prefix(".frames-")
+                .tempdir_in(&work)?;
+            let names: Vec<String> = serde_json::from_value(base["frame_files"].clone())
+                .context("missing legacy pack frames")?;
+            for name in names {
+                fs::copy(
+                    view.file(&name)?,
+                    crate::asset_paths::stored_file_in(prior.path(), &name)?,
+                )?;
+            }
+            Some(prior)
+        } else {
+            None
+        };
         Ok(Self {
             asset: asset.to_owned(),
             base_rev: revision(base),
             stage,
+            prior_frames,
         })
     }
     pub(super) fn path(&self) -> &Path {
         self.stage.path()
+    }
+    pub(super) fn prior_frames(&self) -> Result<&Path> {
+        self.prior_frames
+            .as_ref()
+            .map(|t| t.path())
+            .context("missing captured legacy pack frames")
     }
 }
 
@@ -287,13 +353,27 @@ pub(super) fn publish(
     live["next_version"] = json!(next);
     live["rev"] = json!(rev);
     let parent = file_in(&draft.asset, "versions")?;
+    let had_versions_dir = parent.try_exists()?;
     fs::create_dir_all(&parent)?;
-    durable_rename(draft.path(), &file_in(&parent, &id)?, false)?;
-    sync_dir(&parent)?;
-    // A crash here leaves an unreachable UUID, never a partially active or
-    // colliding vN. Never rewrite a published directory, even on retry.
-    super::revision_view::record_files(&draft.asset, &mut live)?;
-    switch(&draft.asset, &live)?;
+    let candidate = file_in(&parent, &id)?;
+    durable_rename(draft.path(), &candidate, false)?;
+    let result = (|| {
+        sync_dir(&parent)?;
+        super::revision_view::record_files(&draft.asset, &mut live)?;
+        switch(&draft.asset, &live)
+    })();
+    if let Err(error) = result {
+        // Still exclusively locked. Don't unlink the candidate on an ambiguous
+        // I/O error after replacement; the current manifest might name it.
+        if read_manifest(&draft.asset).is_ok_and(|m| revision(&m) == draft.base_rev) {
+            if let Err(cleanup) = fs::remove_dir_all(&candidate) {
+                tracing::warn!(?candidate, %cleanup, "unpublished candidate retained");
+            } else if !had_versions_dir {
+                let _ = fs::remove_dir(&parent); // empty on a failed first edit
+            }
+        }
+        return Err(error);
+    }
     *proposed = live;
     Ok(new_v)
 }

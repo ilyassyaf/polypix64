@@ -1912,6 +1912,7 @@ async fn api_repack_asset(
 #[serde(default)]
 pub struct ContinueSpinIn {
     pub seed: Option<u64>,
+    pub base_rev: Option<u64>,
 }
 
 async fn api_continue_spin(
@@ -1919,12 +1920,11 @@ async fn api_continue_spin(
     AxumPath(aid): AxumPath<String>,
     body: Option<Json<ContinueSpinIn>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let seed = body.and_then(|b| b.0.seed);
-    st.studio
-        .continue_turntable_spin(&aid, seed)
-        .await
-        .map(Json)
-        .map_err(err500)
+    let body = body.map(|b| b.0).unwrap_or_default();
+    match body.base_rev {
+        Some(rev) => st.studio.continue_turntable_spin_at(&aid, body.seed, Some(rev)).await,
+        None => st.studio.continue_turntable_spin(&aid, body.seed).await,
+    }.map(Json).map_err(err500)
 }
 
 async fn api_reprocess_asset(
@@ -2122,6 +2122,7 @@ mod tests {
     use tower::ServiceExt;
 
     mod revision_http;
+    mod directional_revisions;
 
     fn test_state(mode: ConnectionMode) -> (AppState, tempfile::TempDir) {
         let dir = tempdir().unwrap();

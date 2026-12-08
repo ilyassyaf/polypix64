@@ -2491,6 +2491,14 @@ pub fn pick_video_keyframes_ex(
         .collect()
 }
 
+/// Evenly sample one revolution, excluding the repeated endpoint. The caller supplies
+/// one turn's frame count, not the length of an extended orbit.
+pub fn orbit_direction_indices(turn_frames: usize, directions: usize) -> anyhow::Result<Vec<usize>> {
+    anyhow::ensure!(directions > 0 && turn_frames >= directions, "Not enough orbit samples for one revolution");
+    if turn_frames == directions { return Ok((0..directions).collect()); }
+    Ok((0..directions).map(|slot| (slot * (turn_frames - 1) + directions / 2) / directions).collect())
+}
+
 pub fn pick_video_keyframe_indices(
     raw_frames: &[RgbaImage],
     target_n: usize,

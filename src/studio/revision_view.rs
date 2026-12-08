@@ -12,10 +12,13 @@ use std::{
 use uuid::Uuid;
 
 pub(super) fn data_name(n: &str) -> bool {
-    crate::asset_paths::validate_filename(n).is_ok() && !n.eq_ignore_ascii_case("meta.json")
+    crate::asset_paths::validate_stored_filename(n).is_ok() && !n.eq_ignore_ascii_case("meta.json")
 }
 pub(super) fn data_file(dir: &Path, name: &str) -> Result<PathBuf> {
-    ensure!(!name.eq_ignore_ascii_case("meta.json"), "Manifest is not an asset data file");
+    ensure!(
+        !name.eq_ignore_ascii_case("meta.json"),
+        "Manifest is not an asset data file"
+    );
     file_in(dir, name)
 }
 fn legacy_input(n: &str) -> bool {
@@ -30,7 +33,7 @@ fn legacy_input(n: &str) -> bool {
     ) || ((n.starts_with("raw_") || n.starts_with("ai_mask_")) && n.ends_with(".png"))
 }
 pub(super) fn carry_input(n: &str) -> bool {
-    legacy_input(n) || (n.starts_with("plate_") && n.ends_with(".png"))
+    legacy_input(n) || ((n.starts_with("plate_") || n.starts_with("spin_")) && n.ends_with(".png"))
 }
 
 pub(crate) struct View {
@@ -52,7 +55,10 @@ impl View {
         let (files, legacy_inputs) = match entry.and_then(|e| e["storage"].as_str()) {
             Some("root") => (asset.to_owned(), None),
             Some(id) => (
-                file_in(&file_in(asset, "versions")?, &Uuid::parse_str(id)?.to_string())?,
+                file_in(
+                    &file_in(asset, "versions")?,
+                    &Uuid::parse_str(id)?.to_string(),
+                )?,
                 None,
             ),
             None if versions.is_none()
@@ -77,7 +83,11 @@ impl View {
             .as_ref()
             .filter(|_| legacy_input(name))
             .unwrap_or(&self.files);
-        data_file(dir, name)
+        ensure!(
+            !name.eq_ignore_ascii_case("meta.json"),
+            "Manifest is not an asset data file"
+        );
+        crate::asset_paths::stored_file_in(dir, name)
     }
     pub(super) fn names(&self) -> Result<Vec<String>> {
         let mut names = BTreeSet::new();
@@ -124,6 +134,20 @@ pub(crate) fn resolve_file(
     View::select(&asset, &meta, version.unwrap_or_else(|| active(&meta)))?.file(name)
 }
 
+pub(super) fn media_url(aid: &str, name: &str, query: &str) -> String {
+    // Preserve unreserved ASCII. Encode historical display-name leaves as a
+    // single URL segment; neither fragments nor literal '%' are filenames here.
+    const ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~');
+    format!(
+        "/files/{aid}/{}{query}",
+        percent_encoding::utf8_percent_encode(name, ESCAPE)
+    )
+}
+
 pub(crate) fn resolve_url(assets: &Path, url: &str) -> Result<PathBuf> {
     let relative = url.strip_prefix("/files/").context("not an asset URL")?;
     let (path, query) = relative.split_once('?').unwrap_or((relative, ""));
@@ -133,5 +157,10 @@ pub(crate) fn resolve_url(assets: &Path, url: &str) -> Result<PathBuf> {
         .find_map(|arg| arg.strip_prefix("version="))
         .map(str::parse)
         .transpose()?;
-    resolve_file(assets, aid, name, version)
+    resolve_file(
+        assets,
+        aid,
+        &percent_encoding::percent_decode_str(name).decode_utf8()?,
+        version,
+    )
 }

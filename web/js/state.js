@@ -51,7 +51,7 @@ export function newProject(w = 64, h = 64, fps = 10) {
 export function resizeProject(p, w, h, mode = 'crop') {
   const ow = p.w, oh = p.h;
   p.frames = p.frames.map((f) => ({
-    duration_ms: f.duration_ms ?? null,
+    duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
     layers: f.layers.map((old) => {
       const nl = newLayer(w, h, old.name);
       nl.visible = old.visible;
@@ -92,7 +92,7 @@ function snap(p) {
     palette: [...p.palette], current: p.current, layer: p.layer,
     tags: (p.tags || []).map((t) => ({ ...t })),
     frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         data: new Uint8ClampedArray(l.data),
@@ -115,7 +115,7 @@ function restore(s) {
   p.palette = [...s.palette]; p.current = s.current; p.layer = s.layer;
   p.tags = (s.tags || []).map((t) => ({ ...t }));
   p.frames = s.frames.map((f) => ({
-    duration_ms: f.duration_ms ?? null,
+    duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
     layers: f.layers.map((l) => ({
       name: l.name, visible: l.visible, opacity: l.opacity,
       data: new Uint8ClampedArray(l.data),
@@ -361,7 +361,7 @@ function deserializeProject(d) {
     name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: d.palette || [...DEFAULT_PALETTE],
     tags: Array.isArray(d.tags) ? d.tags : [],
     frames: d.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
         data: l.data instanceof Uint8ClampedArray ? new Uint8ClampedArray(l.data) : new Uint8ClampedArray(l.data),
@@ -378,7 +378,7 @@ export function saveLocal() {
     name: p.name, w: p.w, h: p.h, fps: p.fps, palette: [...p.palette],
     tags: (p.tags || []).map((t) => ({ ...t })),
     frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         data: new Uint8ClampedArray(l.data),
@@ -434,7 +434,7 @@ export function exportProjectJSON() {
     tags: p.tags || [],
     history: undoStack.map((s, idx) => ({ step: idx + 1, name: s.name, frames: s.frames.length })),
     frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         pixels: u8ToB64(l.data),
@@ -449,7 +449,7 @@ export function importProjectJSON(d) {
     palette: d.palette || [...DEFAULT_PALETTE],
     tags: Array.isArray(d.tags) ? d.tags : [],
     frames: d.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
         data: new Uint8ClampedArray(atob(l.pixels).split('').map((c) => c.charCodeAt(0))),

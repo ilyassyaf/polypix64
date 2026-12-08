@@ -56,6 +56,9 @@ async fn blocked_manifest_switch_preserves_served_png_mask_settings_and_history(
     let (sc, old) = post_json(&app, &uri, json!({"size":16,"label":"accepted"})).await;
     assert_eq!(sc, StatusCode::OK);
     let old_manifest = std::fs::read(asset.join("meta.json")).unwrap();
+    let version_dirs = || std::fs::read_dir(asset.join("versions")).unwrap()
+        .map(|e| e.unwrap().file_name()).collect::<std::collections::BTreeSet<_>>();
+    let old_dirs = version_dirs();
     let (_, old_pixels) = get(&app, old["url"].as_str().unwrap()).await;
     assert_eq!(pipeline::decode(&old_pixels).unwrap().width(), 16);
     // Real Windows sharing violation: read permitted, both in-place writes and
@@ -92,6 +95,7 @@ async fn blocked_manifest_switch_preserves_served_png_mask_settings_and_history(
         .unwrap();
     assert_ne!(del.status(), StatusCode::OK);
     drop(guard);
+    assert_eq!(version_dirs(), old_dirs, "a rejected switch left a staged version behind");
     assert_eq!(
         std::fs::read(asset.join("meta.json")).unwrap(),
         old_manifest

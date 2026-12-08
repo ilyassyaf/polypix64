@@ -505,6 +505,52 @@ pub fn apply_matte_overrides(raw: &RgbaImage, keyed: &mut RgbaImage, matte_mask:
     }
 }
 
+/// Maps UI tolerance (`10..120`, default `52`) to an 8-bit AI alpha matte threshold (`30..220`).
+pub fn tol_to_ai_alpha_threshold(tol: u32) -> u8 {
+    ((tol.clamp(10, 120) as f32 / 120.0) * 190.0 + 30.0).round() as u8
+}
+
+/// Applies an AI alpha matte (e.g. BEN3 `[0..1]` matte) cleanly onto `raw` with optional erosion & defringe.
+pub fn apply_ai_alpha_matte(
+    raw: &RgbaImage,
+    alpha_mask: &RgbaImage,
+    threshold: u8,
+    erode_px: u32,
+) -> RgbaImage {
+    let (w, h) = raw.dimensions();
+    if w == 0 || h == 0 {
+        return raw.clone();
+    }
+    let resized_mask;
+    let mask_ref = if alpha_mask.dimensions() == (w, h) {
+        alpha_mask
+    } else {
+        resized_mask = imageops::resize(alpha_mask, w, h, FilterType::Triangle);
+        &resized_mask
+    };
+    let mut out = RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let rp = raw.get_pixel(x, y);
+            let mp = mask_ref.get_pixel(x, y);
+            let val = if mp[0] == 0 && mp[1] == 0 && mp[2] == 0 && mp[3] < 255 {
+                mp[3]
+            } else {
+                ((299 * mp[0] as u32 + 587 * mp[1] as u32 + 114 * mp[2] as u32) / 1000) as u8
+            };
+            if val >= threshold {
+                out.put_pixel(x, y, Rgba([rp[0], rp[1], rp[2], 255]));
+            } else {
+                out.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+    if erode_px > 0 {
+        out = erode_alpha(&out, erode_px);
+    }
+    defringe_matte(&out, dominant_border_color(raw), 0.75)
+}
+
 pub fn erode_alpha(img: &RgbaImage, px: u32) -> RgbaImage {
     let mut cur = img.clone();
     let (w, h) = cur.dimensions();
@@ -3441,5 +3487,23 @@ mod tests {
         apply_matte_overrides(&raw, &mut keyed, &mask);
         assert_eq!(keyed.get_pixel(0, 0).0, [50, 220, 80, 255]);
         assert_eq!(keyed.get_pixel(2, 2).0, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn apply_ai_alpha_matte_thresholds_and_erodes_cleanly() {
+        let raw = RgbaImage::from_pixel(6, 6, Rgba([120, 180, 240, 255]));
+        let mut mask = RgbaImage::from_pixel(6, 6, Rgba([0, 0, 0, 255]));
+        for y in 1..5 {
+            for x in 1..5 {
+                mask.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        let out = apply_ai_alpha_matte(&raw, &mask, tol_to_ai_alpha_threshold(52), 0);
+        assert_eq!(out.get_pixel(0, 0)[3], 0);
+        assert_eq!(out.get_pixel(2, 2)[3], 255);
+
+        let eroded = apply_ai_alpha_matte(&raw, &mask, 128, 1);
+        assert_eq!(eroded.get_pixel(1, 1)[3], 0);
+        assert_eq!(eroded.get_pixel(2, 2)[3], 255);
     }
 }

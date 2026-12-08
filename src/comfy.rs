@@ -370,6 +370,50 @@ impl ComfyManager {
         offline_models(&cfg, &url)
     }
 
+    pub async fn probe_ben3_node(&self) -> Option<Ben3NodeInfo> {
+        let cfg = self.config.read().await.clone();
+        if matches!(cfg.comfy.mode, ConnectionMode::Mock | ConnectionMode::Cloud) {
+            return None;
+        }
+        let base = cfg.comfy.url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return None;
+        }
+        let resp = self
+            .http
+            .get(format!("{base}/object_info"))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let info: Value = resp.json().await.ok()?;
+        detect_ben3_node_from_info(&info)
+    }
+
+    pub async fn run_comfy_ben3_alpha(&self, img: &image::RgbaImage) -> Result<Option<image::RgbaImage>> {
+        let Some(node) = self.probe_ben3_node().await else {
+            return Ok(None);
+        };
+        let png = crate::pipeline::encode(img)?;
+        let uploaded = self.upload_image(png, None).await?;
+        let (wf, save_id) = build_comfy_ben3_workflow(&node, &uploaded);
+        let bytes = self.run_workflow_ws(wf, &save_id, 120).await?;
+        let Some(first) = bytes.into_iter().next() else {
+            return Ok(None);
+        };
+        let out = crate::pipeline::decode(&first)?;
+        let (w, h) = out.dimensions();
+        let mut alpha_img = image::RgbaImage::new(w, h);
+        for (x, y, p) in out.enumerate_pixels() {
+            let a = p[3];
+            alpha_img.put_pixel(x, y, image::Rgba([a, a, a, 255]));
+        }
+        Ok(Some(alpha_img))
+    }
+
     pub async fn ensure_running(&self) -> Result<()> {
         let cfg = self.config.read().await.clone();
         match cfg.comfy.mode {
@@ -1832,5 +1876,79 @@ mod tests {
         let wf_no_init = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, None, None, None, None, None, true);
         assert_eq!(wf_no_init["7"]["class_type"], "WanImageToVideo");
         assert!(wf_no_init["7"]["inputs"].get("end_image").is_none());
+    }
+
+    #[test]
+    fn detect_and_build_comfy_ben3_workflows() {
+        let info_rmbg = json!({
+            "RMBG": {
+                "input": { "required": { "model": [["RMBG-2.0", "BEN3"]] } }
+            }
+        });
+        let n1 = detect_ben3_node_from_info(&info_rmbg).expect("should detect RMBG BEN3");
+        assert_eq!(n1.backend, "rmbg");
+        assert_eq!(n1.model_name, "BEN3");
+        let (wf1, save1) = build_comfy_ben3_workflow(&n1, "input.png");
+        assert_eq!(wf1["2"]["class_type"], "RMBG");
+        assert_eq!(wf1[&save1]["class_type"], "SaveImage");
+
+        let info_native = json!({
+            "BEN3ModelLoader": {
+                "input": { "required": { "model_name": [["ben3_fp16.safetensors"]] } }
+            },
+            "BEN3RemoveBackground": {}
+        });
+        let n2 = detect_ben3_node_from_info(&info_native).expect("should detect native BEN3");
+        assert_eq!(n2.backend, "ben3_native");
+        let (wf2, save2) = build_comfy_ben3_workflow(&n2, "input.png");
+        assert_eq!(wf2["2"]["class_type"], "BEN3ModelLoader");
+        assert_eq!(wf2["3"]["class_type"], "BEN3RemoveBackground");
+        assert_eq!(wf2[&save2]["class_type"], "SaveImage");
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Ben3NodeInfo {
+    pub backend: String,
+    pub model_name: String,
+}
+
+pub fn detect_ben3_node_from_info(info: &Value) -> Option<Ben3NodeInfo> {
+    let rmbg_models = extract_node_choices(info, "RMBG", "model");
+    if let Some(m) = rmbg_models.into_iter().find(|s| s.to_ascii_lowercase().contains("ben3")) {
+        return Some(Ben3NodeInfo {
+            backend: "rmbg".into(),
+            model_name: m,
+        });
+    }
+    if info.get("BEN3ModelLoader").is_some() && info.get("BEN3RemoveBackground").is_some() {
+        let model_name = extract_node_choices(info, "BEN3ModelLoader", "model_name")
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "ben3_fp16.safetensors".into());
+        return Some(Ben3NodeInfo {
+            backend: "ben3_native".into(),
+            model_name,
+        });
+    }
+    None
+}
+
+pub fn build_comfy_ben3_workflow(node: &Ben3NodeInfo, input_image_name: &str) -> (Value, String) {
+    if node.backend == "rmbg" {
+        let wf = json!({
+            "1": { "class_type": "LoadImage", "inputs": { "image": input_image_name } },
+            "2": { "class_type": "RMBG", "inputs": { "image": ["1", 0], "model": node.model_name } },
+            "3": { "class_type": "SaveImage", "inputs": { "images": ["2", 0], "filename_prefix": "polypix_ben3" } }
+        });
+        (wf, "3".into())
+    } else {
+        let wf = json!({
+            "1": { "class_type": "LoadImage", "inputs": { "image": input_image_name } },
+            "2": { "class_type": "BEN3ModelLoader", "inputs": { "model_name": node.model_name, "precision": "auto", "image_size": 1024 } },
+            "3": { "class_type": "BEN3RemoveBackground", "inputs": { "ben3_model": ["2", 0], "images": ["1", 0], "background": "transparent" } },
+            "4": { "class_type": "SaveImage", "inputs": { "images": ["3", 0], "filename_prefix": "polypix_ben3" } }
+        });
+        (wf, "4".into())
     }
 }

@@ -131,6 +131,16 @@ pub const MODEL_CATALOG: &[ModelCatalogItem] = &[
         url: "https://huggingface.co/styly-agents/Wan2-2-pixel-animate/resolve/main/wan2.2_animate_adapter_model.safetensors",
         description: "Pixel-art sprite animation LoRA for Wan 2.2 I2V-14B",
     },
+    ModelCatalogItem {
+        id: "ben3_onnx",
+        name: "BEN3 AI Background Eraser (FP16 ONNX, Browser WebGPU)",
+        filename: "ben3_model_fp16.onnx",
+        folder: "ben3",
+        size_hint: "~217 MB",
+        required: false,
+        url: "https://huggingface.co/geek-at/BEN3-ONNX/resolve/main/onnx/model_fp16.onnx",
+        description: "DINOv3-based foreground matting model for complex backgrounds (runs locally in browser WebGPU/WASM)",
+    },
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -170,6 +180,10 @@ impl DownloadManager {
             states: Arc::new(RwLock::new(HashMap::new())),
             cancels: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    pub async fn get_state(&self, id: &str) -> Option<DownloadState> {
+        self.states.read().await.get(id).cloned()
     }
 
     pub async fn list_catalog(&self, comfy_dir: &str) -> Vec<Value> {

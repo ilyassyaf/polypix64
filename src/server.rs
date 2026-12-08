@@ -278,6 +278,7 @@ pub struct PixelateIn {
     pub snap_mode: String,
     pub despeckle_strength: u32,
     pub symmetry: String,
+    pub ai_mask_b64: Option<String>,
 }
 
 impl Default for PixelateIn {
@@ -304,6 +305,7 @@ impl Default for PixelateIn {
             snap_mode: "box".into(),
             despeckle_strength: 1,
             symmetry: "none".into(),
+            ai_mask_b64: None,
         }
     }
 }
@@ -702,6 +704,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/assets/{aid}/reprocess", post(api_reprocess_asset))
         .route("/api/assets/{aid}/versions/{v}/activate", post(api_activate_asset_version))
         .route("/api/assets/{aid}/versions/{v}", delete(api_delete_asset_version))
+        .route("/api/ben3/status", get(api_ben3_status))
+        .route("/api/ben3/download", post(api_ben3_download))
+        .route("/api/ben3/model", get(api_ben3_model))
         .route("/api/projects", get(api_list_projects).post(api_save_project))
         .route("/api/projects/export-pp64", post(api_export_pp64))
         .route("/api/projects/import-pp64", post(api_import_pp64))
@@ -1527,6 +1532,7 @@ async fn api_pixelate(
             snap_mode: body.snap_mode,
             despeckle_strength: body.despeckle_strength,
             symmetry: body.symmetry,
+            ai_mask_b64: body.ai_mask_b64,
         })
         .await
         .map(Json)
@@ -1598,6 +1604,7 @@ async fn api_pixelate_upload(
             snap_mode: "box".into(),
             despeckle_strength: 1,
             symmetry: "none".into(),
+            ai_mask_b64: None,
         })
         .await
         .map(Json)
@@ -1625,6 +1632,56 @@ async fn api_repalette(
         "image_b64": base64::engine::general_purpose::STANDARD.encode(png),
         "palette": pal
     })))
+}
+
+async fn api_ben3_status(State(st): State<AppState>) -> Json<Value> {
+    let cfg = st.config.read().await.clone();
+    let data_dir = cfg.data_dir_path();
+    let model_path = data_dir.join("models").join("ben3").join("ben3_model_fp16.onnx");
+    let onnx_bytes = model_path.metadata().map(|m| m.len()).unwrap_or(0);
+    let onnx_ready = model_path.is_file() && onnx_bytes > 10_000_000;
+    let dl_state = st.downloads.get_state("ben3_onnx").await;
+    let comfy_node = st.comfy.probe_ben3_node().await;
+    Json(json!({
+        "onnx_ready": onnx_ready,
+        "onnx_bytes": onnx_bytes,
+        "onnx_path": model_path.to_string_lossy(),
+        "model_url": "/api/ben3/model",
+        "download": dl_state,
+        "comfy_node": comfy_node,
+    }))
+}
+
+async fn api_ben3_download(State(st): State<AppState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let data_dir = st.config.read().await.data_dir_path();
+    st.downloads
+        .start_download("ben3_onnx", &data_dir.to_string_lossy(), None)
+        .await
+        .map(|s| Json(json!(s)))
+        .map_err(err500)
+}
+
+async fn api_ben3_model(
+    State(st): State<AppState>,
+    req: axum::http::Request<axum::body::Body>,
+) -> Response {
+    let data_dir = st.config.read().await.data_dir_path();
+    let model_path = data_dir.join("models").join("ben3").join("ben3_model_fp16.onnx");
+    if !model_path.is_file() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "detail": "BEN3 ONNX model not downloaded yet" })),
+        )
+            .into_response();
+    }
+    match tower_http::services::ServeFile::new(model_path).try_call(req).await {
+        Ok(resp) => resp.into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "detail": format!("Failed to serve BEN3 model: {e}") })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_export(
@@ -2487,5 +2544,68 @@ mod tests {
         let tres = std::fs::read_to_string(sync_tmp.path().join("slime_hero.tres")).unwrap();
         assert!(tres.contains("slime_hero_sheet.png"));
         assert_eq!(res["synced_files"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn ben3_status_and_ai_mask_reprocess_work() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ben3/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let sc = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let st_res: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(st_res["onnx_ready"], false);
+        assert_eq!(st_res["model_url"], "/api/ben3/model");
+
+        let (sc, gen) = post_json(
+            &app,
+            "/api/generate",
+            json!({"prompt": "knight", "style": "character", "size": 32}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        let sid = gen["id"].as_str().unwrap();
+
+        let mut mask = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 255]));
+        for y in 8..24 {
+            for x in 8..24 {
+                mask.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mask_b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&mask).unwrap());
+        let (sc, rep) = post_json(
+            &app,
+            &format!("/api/assets/{sid}/reprocess"),
+            json!({"key_mode": "ai_ben3", "key_tolerance": 52, "ai_mask_b64": mask_b64}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(rep["key_mode"], "ai_ben3");
+        assert_eq!(rep["has_ai_mask"], true);
+        assert!(dir.path().join("data").join("assets").join(sid).join("ai_mask.png").exists()
+            || dir.path().join("assets").join(sid).join("ai_mask.png").exists());
+
+        // Subsequent reprocess without resending ai_mask_b64 reuses cached ai_mask.png
+        let (sc, rep2) = post_json(
+            &app,
+            &format!("/api/assets/{sid}/reprocess"),
+            json!({"key_mode": "ai_ben3", "key_tolerance": 70}),
+        )
+        .await;
+        assert_eq!(sc, StatusCode::OK);
+        assert_eq!(rep2["has_ai_mask"], true);
     }
 }

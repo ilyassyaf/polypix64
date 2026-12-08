@@ -247,3 +247,13 @@ Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
 
 - [ ] **Long-Term Optional Track — Custom Wan 2.2 Pixel-Art LoRA Training**
   - Curated pixel-animation dataset + cloud GPU LoRA training (loaded via existing `video_lora` slot).
+
+## v1.5.1 — BEN3 AI Background Eraser (Option A WebGPU/WASM + Option C ComfyUI) (Shipped)
+- [x] **Option A — Browser ONNX (`geek-at/BEN3-ONNX`, WebGPU / WASM)**
+  - Added `ben3_onnx` (`onnx/model_fp16.onnx`, ~217 MB) to `MODEL_CATALOG` and `DownloadManager::get_state` in [downloader.rs](file:///e:/PolyPix64/src/downloader.rs), plus `GET /api/ben3/status`, `POST /api/ben3/download`, and `GET /api/ben3/model` in [server.rs](file:///e:/PolyPix64/src/server.rs).
+  - Created [ben3.js](file:///e:/PolyPix64/web/js/ben3.js) (ONNX Runtime Web `WebGPU`/`WASM` `1024×1024` ImageNet-normalized inference → alpha matte) and wired `AI (BEN3)` (`#postKeyMode = "ai_ben3"`, `#ben3Box`, `#btnDownloadBen3`) in `⚡ Pixel Lab` and `AI BG Erase (BEN3)` (`#pixelUseBen3`) in `#importModal` ([index.html](file:///e:/PolyPix64/web/index.html), [app.css](file:///e:/PolyPix64/web/css/app.css), [api.js](file:///e:/PolyPix64/web/js/api.js), [app.js](file:///e:/PolyPix64/web/js/app.js)).
+- [x] **Pipeline Matte Masking & Persistence**
+  - Added `tol_to_ai_alpha_threshold()` and `apply_ai_alpha_matte()` in [pipeline.rs](file:///e:/PolyPix64/src/pipeline.rs), `ai_mask_b64` / `ai_masks_b64` caching (`ai_mask.png` / `ai_mask_{i:02}.png` preserved in `is_raw_or_meta_file`) across `pixelate`, `reprocess_asset`, and `repack_video_asset` in [studio.rs](file:///e:/PolyPix64/src/studio.rs).
+- [x] **Option C — ComfyUI BEN3 Fallback**
+  - Added `detect_ben3_node_from_info()`, `build_comfy_ben3_workflow()`, `probe_ben3_node()`, and `run_comfy_ben3_alpha()` in [comfy.rs](file:///e:/PolyPix64/src/comfy.rs) (auto-detecting `RMBG` with `BEN3` or `BEN3ModelLoader` + `BEN3RemoveBackground`), wired as fallback in `reprocess_asset` when no browser ONNX or cached mask is present.
+- **Verification**: `node --check` on all 6 JS modules (`OK`), `cargo test` (**82/82 passed**), `cargo build --release` (**0 errors**), and live Browser UI + real-asset WebGPU BEN3 E2E (`http://127.0.0.1:8102/`, `ben3_model_fp16.onnx` `216,904,922` bytes via `/api/ben3/download`, `onnxruntime-web@1.31.1` WebGPU inference: `11.71s` cold sprite + `0.92s` cached re-threshold + `~34s` 6-frame Wan 2.2 animation, **0** page/HTTP errors).

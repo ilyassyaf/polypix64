@@ -85,7 +85,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.5.0"
+                    "version": "1.5.1"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -562,6 +562,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     snap_mode: s_opt(&args, "snap_mode").unwrap_or_else(|| "box".into()),
                     despeckle_strength: 1,
                     symmetry: "none".into(),
+                    ai_mask_b64: None,
                 })
                 .await?;
             let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;

@@ -31,7 +31,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.5.0",
+    version = "1.5.1",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -635,6 +635,7 @@ async fn main() -> anyhow::Result<()> {
                         snap_mode: "box".into(),
                         despeckle_strength: 1,
                         symmetry: "none".into(),
+                        ai_mask_b64: None,
                     })
                     .await?;
                 return finish_file_op(&rec, &assets_dir, "sprite.png", args.out.as_deref());
@@ -668,6 +669,7 @@ async fn main() -> anyhow::Result<()> {
                         snap_mode: "box".into(),
                         despeckle_strength: 1,
                         symmetry: "none".into(),
+                        ai_mask_b64: None,
                     })
                     .await?;
                 let aid = rec["id"].as_str().unwrap_or("");

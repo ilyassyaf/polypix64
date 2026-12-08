@@ -17,6 +17,7 @@ import {
   copySelection, cutSelection, pasteSelection, nudgeSelection, selectionToEditMask,
 } from './editor.js';
 import { initPlaytest, openPlaytest, closePlaytest, isPlaytestOpen } from './playtest.js';
+import { runBen3OnImage } from './ben3.js';
 
 const $ = (id) => document.getElementById(id);
 const THEME_KEY = 'polypix64.theme.v1';
@@ -946,6 +947,27 @@ function wireLeft() {
     syncLoopLock();
   }
   if ($('btnReprocessPost')) $('btnReprocessPost').onclick = () => runReprocess($('btnReprocessPost'), buildUnifiedReprocessPayload);
+  if ($('postKeyMode')) {
+    $('postKeyMode').onchange = () => syncBen3Box();
+  }
+  if ($('btnDownloadBen3')) {
+    $('btnDownloadBen3').onclick = async () => {
+      try {
+        $('btnDownloadBen3').disabled = true;
+        await api.ben3Download();
+        await refreshBen3Status();
+      } catch (e) {
+        toast('BEN3 download failed: ' + (e.message || e), true);
+        $('btnDownloadBen3').disabled = false;
+      }
+    };
+  }
+  if ($('btnRerunBen3')) {
+    $('btnRerunBen3').onclick = () => {
+      forceRerunBen3 = true;
+      runReprocess($('btnRetryBg') || $('btnReprocessPost'), buildUnifiedReprocessPayload);
+    };
+  }
   if ($('btnPostPeekRaw')) $('btnPostPeekRaw').onclick = () => $('btnPeekRaw')?.click();
   if ($('postKeyColor')) {
     $('postKeyColor').oninput = () => setPostKeyColor($('postKeyColor').value);
@@ -1751,7 +1773,25 @@ async function pixelate() {
   const file = $('pixelFile')?.files[0];
   if (!file && !droppedImageDataUrl) { toast('Choose or drop an image first', true); return; }
   const dataUrl = file ? await fileToDataURL(file) : droppedImageDataUrl;
-  await withBusy($('btnPixelate'), 'Pixelating', async () => {
+  const useBen3 = $('pixelUseBen3')?.checked || false;
+  await withBusy($('btnPixelate'), useBen3 ? 'BEN3 Matting' : 'Pixelating', async () => {
+    let ai_mask_b64 = null;
+    let removeBg = $('pixelBg').checked;
+    let keyMode = 'smart';
+    if (useBen3) {
+      const st = await refreshBen3Status();
+      if (!st?.onnx_ready) {
+        toast('Download BEN3 ONNX (~217 MB) in Pixel Lab → Key: AI (BEN3) first', true);
+        return;
+      }
+      const res = await runBen3OnImage(dataUrl, (msg) => {
+        const lbl = $('btnPixelate')?.querySelector('.lbl');
+        if (lbl) lbl.textContent = msg;
+      });
+      ai_mask_b64 = res.maskDataUrl;
+      removeBg = true;
+      keyMode = 'ai_ben3';
+    }
     const rec = await api.pixelate({
       image_b64: dataUrl,
       width: readPixelWidth(),
@@ -1760,7 +1800,9 @@ async function pixelate() {
       snap_mode: $('pixelSnap').value,
       dither_method: $('pixelDitherMethod').value,
       outline_mode: $('pixelOutlineMode').value,
-      remove_bg: $('pixelBg').checked,
+      remove_bg: removeBg,
+      key_mode: keyMode,
+      ai_mask_b64,
       symmetry: $('pixelSymmetry').value,
     });
     await useSprite(rec);
@@ -1893,6 +1935,7 @@ function syncReprocessButtons() {
   if ($('btnMatteKeep')) $('btnMatteKeep').disabled = !rawUrl;
   if ($('btnMatteErase')) $('btnMatteErase').disabled = !rawUrl;
   if ($('btnMatteClear')) $('btnMatteClear').disabled = !(hasMatteBrush() || !!a?.has_matte_mask);
+  syncBen3Box();
   if ($('postReadyDot')) $('postReadyDot').hidden = !can;
   if ($('postTargetHint')) {
     $('postTargetHint').textContent = can
@@ -1907,6 +1950,60 @@ function syncReprocessButtons() {
   const isTile = ['tile', 'autotile', 'biome'].includes(kind);
   if ($('postAnimSec')) $('postAnimSec').hidden = can && !isAnim;
   if ($('postTileSec')) $('postTileSec').hidden = can && !isTile;
+}
+
+let ben3StatusCache = null;
+let ben3PollTimer = 0;
+let forceRerunBen3 = false;
+
+function syncBen3Box() {
+  const box = $('ben3Box');
+  if (!box) return;
+  const isBen3 = $('postKeyMode')?.value === 'ai_ben3';
+  box.hidden = !isBen3;
+  if (isBen3) refreshBen3Status();
+}
+
+async function refreshBen3Status() {
+  try {
+    const st = await api.ben3Status();
+    ben3StatusCache = st;
+    const txt = $('ben3StatusTxt');
+    const dlBtn = $('btnDownloadBen3');
+    const rerunBtn = $('btnRerunBen3');
+    const prog = $('ben3Prog');
+    const bar = $('ben3ProgBar');
+    const dl = st.download;
+    if (dl && dl.status === 'downloading') {
+      if (txt) txt.textContent = `Downloading BEN3… ${dl.percent || 0}%`;
+      if (dlBtn) { dlBtn.hidden = true; dlBtn.disabled = true; }
+      if (rerunBtn) rerunBtn.hidden = true;
+      if (prog) prog.hidden = false;
+      if (bar) bar.style.width = `${dl.percent || 0}%`;
+      if (!ben3PollTimer) {
+        ben3PollTimer = setTimeout(() => { ben3PollTimer = 0; refreshBen3Status(); }, 1500);
+      }
+      return st;
+    }
+    if (prog) prog.hidden = true;
+    if (st.onnx_ready) {
+      const mb = Math.round((st.onnx_bytes || 0) / (1024 * 1024));
+      if (txt) txt.textContent = `BEN3 Ready (${mb} MB · WebGPU/WASM)`;
+      if (dlBtn) dlBtn.hidden = true;
+      if (rerunBtn) rerunBtn.hidden = !(state.activeAsset?.can_reprocess);
+    } else if (st.comfy_node) {
+      if (txt) txt.textContent = `BEN3 Ready (ComfyUI: ${st.comfy_node.model_name})`;
+      if (dlBtn) { dlBtn.hidden = false; dlBtn.disabled = false; }
+      if (rerunBtn) rerunBtn.hidden = !(state.activeAsset?.can_reprocess);
+    } else {
+      if (txt) txt.textContent = dl?.error ? `Download error: ${dl.error}` : 'BEN3 ONNX not downloaded';
+      if (dlBtn) { dlBtn.hidden = false; dlBtn.disabled = false; }
+      if (rerunBtn) rerunBtn.hidden = true;
+    }
+    return st;
+  } catch {
+    return null;
+  }
 }
 
 function syncControlsFromAsset(rec) {
@@ -2235,7 +2332,34 @@ async function runReprocess(btn, buildPayload) {
   const origTxt = btn.textContent;
   btn.textContent = '⚡ Re-processing…';
   try {
-    const updated = await api.reprocessAsset(a.id, buildPayload());
+    const payload = buildPayload();
+    if (payload.key_mode === 'ai_ben3' && (!a.has_ai_mask || forceRerunBen3)) {
+      const st = ben3StatusCache || await refreshBen3Status();
+      if (st?.onnx_ready) {
+        const rawList = (Array.isArray(a.raw_frame_urls) && a.raw_frame_urls.length) ? a.raw_frame_urls : null;
+        if (rawList && Array.isArray(payload.selected_indices) && payload.selected_indices.length) {
+          const masks = [];
+          for (let i = 0; i < payload.selected_indices.length; i++) {
+            const ridx = payload.selected_indices[i];
+            const url = rawList[ridx] || rawList[0];
+            btn.textContent = `🧠 BEN3 ${i + 1}/${payload.selected_indices.length}…`;
+            const res = await runBen3OnImage(url);
+            masks.push(res.maskDataUrl);
+          }
+          payload.ai_masks_b64 = masks;
+        } else if (a.source_url) {
+          const res = await runBen3OnImage(a.source_url, (m) => { btn.textContent = `🧠 ${m}`; });
+          payload.ai_mask_b64 = res.maskDataUrl;
+        }
+      } else if (st?.comfy_node) {
+        btn.textContent = '🧠 BEN3 (ComfyUI)…';
+      } else {
+        toast('Download BEN3 ONNX (~217 MB) first', true);
+        return;
+      }
+    }
+    forceRerunBen3 = false;
+    const updated = await api.reprocessAsset(a.id, payload);
     pendingClearMatte = false;
     exitMatteBrush();
     clearMatteBrush();

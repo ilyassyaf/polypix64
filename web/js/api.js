@@ -91,6 +91,8 @@ export const api = {
   reprocessAsset: (id, body) => req(`/api/assets/${id}/reprocess`, { method: 'POST', body: JSON.stringify(body) }),
   activateAssetVersion: (id, v) => req(`/api/assets/${id}/versions/${v}/activate`, { method: 'POST' }),
   deleteAssetVersion: (id, v) => req(`/api/assets/${id}/versions/${v}`, { method: 'DELETE' }),
+  ben3Status: () => req('/api/ben3/status'),
+  ben3Download: () => req('/api/ben3/download', { method: 'POST', body: '{}' }),
   exportAnim: (body) => req('/api/export', { method: 'POST', body: JSON.stringify(body) }),
 };
 

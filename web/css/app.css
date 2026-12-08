@@ -1877,3 +1877,21 @@ input[type=checkbox]:checked::before {
 #mainCanvas.matte-erase {
   cursor: crosshair !important;
 }
+.ben3-box {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: var(--bg2);
+  border: 2px solid var(--line2);
+}
+.ben3-prog {
+  height: 5px;
+  background: var(--bg0);
+  margin-top: 5px;
+  overflow: hidden;
+}
+.ben3-prog-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}

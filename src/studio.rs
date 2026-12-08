@@ -420,6 +420,7 @@ pub struct PixelateReq {
     pub snap_mode: String,
     pub despeckle_strength: u32,
     pub symmetry: String,
+    pub ai_mask_b64: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -534,6 +535,8 @@ pub struct RepackVideoReq {
     pub outline_color: Option<String>,
     pub matte_mask_b64: Option<String>,
     pub clear_matte_mask: Option<bool>,
+    pub ai_mask_b64: Option<String>,
+    pub ai_masks_b64: Option<Vec<String>>,
     pub label: Option<String>,
 }
 
@@ -562,6 +565,8 @@ pub struct ReprocessReq {
     pub erode_px: Option<u32>,
     pub matte_mask_b64: Option<String>,
     pub clear_matte_mask: Option<bool>,
+    pub ai_mask_b64: Option<String>,
+    pub ai_masks_b64: Option<Vec<String>>,
     pub majority_passes: Option<u32>,
     pub despeckle_strength: Option<u32>,
     pub symmetry: Option<String>,
@@ -1055,6 +1060,7 @@ impl StudioService {
                 &req.symmetry,
                 &req.anchor,
                 req.original_resolution,
+                None,
                 None,
                 None,
             );
@@ -2426,6 +2432,7 @@ impl StudioService {
                 None,
                 None,
                 None,
+                None,
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2668,6 +2675,11 @@ impl StudioService {
         if selected_indices.is_empty() {
             anyhow::bail!("No valid frame indices selected");
         }
+        let ai_masks = resolve_ai_video_masks(
+            &dir,
+            req.ai_masks_b64.as_deref(),
+            selected_indices.len(),
+        )?;
 
         let mut fixed_pal = get_palette(&data_dir, Some(pal_name.as_str()));
         let mut palette_locked = false;
@@ -2718,6 +2730,7 @@ impl StudioService {
             explicit_key,
             key_mode_str.as_deref(),
             matte_mask.as_ref(),
+            Some(&ai_masks),
         )?;
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2758,6 +2771,7 @@ impl StudioService {
                 obj.insert("key_mode".into(), json!(km));
             }
             obj.insert("has_matte_mask".into(), json!(matte_mask.is_some()));
+            obj.insert("has_ai_mask".into(), json!(ai_masks.iter().any(|x| x.is_some())));
             obj.insert("color_space".into(), json!(use_cs));
             obj.insert("dither_method".into(), json!(use_dm));
             obj.insert("outline_mode".into(), json!(omode));
@@ -2815,6 +2829,8 @@ impl StudioService {
                         key_color: req.key_color.clone(),
                         matte_mask_b64: req.matte_mask_b64.clone(),
                         clear_matte_mask: req.clear_matte_mask,
+                        ai_mask_b64: req.ai_mask_b64.clone(),
+                        ai_masks_b64: req.ai_masks_b64.clone(),
                         palette: req.palette,
                         color_space: req.color_space,
                         dither_method: req.dither_method,
@@ -2826,6 +2842,27 @@ impl StudioService {
                     },
                 )
                 .await;
+        }
+
+        // Option C: if AI (BEN3) is requested without a browser ONNX mask or cached mask, try ComfyUI BEN3 node
+        let mut req = req;
+        let pre_dir = assets_dir.join(aid);
+        if req.key_mode.as_deref() == Some("ai_ben3")
+            && req.ai_mask_b64.is_none()
+            && !pre_dir.join("ai_mask.png").exists()
+        {
+            if let Ok(raw_bytes) = std::fs::read(pre_dir.join("source.png")) {
+                if let Ok(raw_img) = pipeline::decode(&raw_bytes) {
+                    if let Ok(Some(alpha_img)) = self.comfy.run_comfy_ben3_alpha(&raw_img).await {
+                        if let Ok(png) = pipeline::encode(&alpha_img) {
+                            req.ai_mask_b64 = Some(base64::Engine::encode(
+                                &base64::engine::general_purpose::STANDARD,
+                                &png,
+                            ));
+                        }
+                    }
+                }
+            }
         }
 
         let aid_owned = aid.to_string();
@@ -2899,6 +2936,7 @@ impl StudioService {
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
+                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
                 let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
                 let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
                 let maj = req.majority_passes.unwrap_or_else(|| m_u32("majority_passes", 1));
@@ -2934,6 +2972,7 @@ impl StudioService {
                     original_resolution,
                     explicit_key,
                     matte_mask.as_ref(),
+                    ai_mask.as_ref(),
                 );
                 let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
                 derived.push(("sprite.png".into(), pipeline::encode(&art)?));
@@ -2961,6 +3000,7 @@ impl StudioService {
                     obj.insert("key_mode".into(), json!(key_mode));
                     obj.insert("key_color".into(), json!(key_color_saved));
                     obj.insert("has_matte_mask".into(), json!(matte_mask.is_some()));
+                    obj.insert("has_ai_mask".into(), json!(ai_mask.is_some()));
                     obj.insert("key_tolerance".into(), json!(use_tol));
                     obj.insert("erode_px".into(), json!(use_erode));
                     obj.insert("majority_passes".into(), json!(maj));
@@ -3269,7 +3309,14 @@ impl StudioService {
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
-                let mut keyed_work = if let Some(ek) = explicit_key {
+                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
+                let mut keyed_work = if key_mode == "ai_ben3" {
+                    if let Some(ref am) = ai_mask {
+                        pipeline::apply_ai_alpha_matte(&raw, am, pipeline::tol_to_ai_alpha_threshold(use_tol), use_erode)
+                    } else {
+                        pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart")
+                    }
+                } else if let Some(ek) = explicit_key {
                     let k = pipeline::chroma_key(&raw, Some(ek), use_tol, use_erode, &key_mode);
                     pipeline::defringe_matte(&k, ek, 0.90)
                 } else {
@@ -3388,8 +3435,17 @@ impl StudioService {
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
+                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
                 let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
-                let mut keyed = pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode);
+                let mut keyed = if key_mode == "ai_ben3" {
+                    if let Some(ref am) = ai_mask {
+                        pipeline::apply_ai_alpha_matte(&raw, am, pipeline::tol_to_ai_alpha_threshold(use_tol), use_erode)
+                    } else {
+                        pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, "smart")
+                    }
+                } else {
+                    pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode)
+                };
                 if let Some(ref mm) = matte_mask {
                     pipeline::apply_matte_overrides(&raw, &mut keyed, mm);
                 }
@@ -3479,6 +3535,7 @@ impl StudioService {
                     obj.insert("key_mode".into(), json!(key_mode));
                     obj.insert("key_color".into(), json!(key_color_saved));
                     obj.insert("has_matte_mask".into(), json!(matte_mask.is_some()));
+                    obj.insert("has_ai_mask".into(), json!(ai_mask.is_some()));
                     obj.insert("color_space".into(), json!(use_cs));
                     obj.insert("dither_method".into(), json!(use_dm));
                     obj.insert("outline".into(), json!(omode != "none"));
@@ -3535,8 +3592,17 @@ impl StudioService {
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
+                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
                 let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
-                let mut keyed = pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode);
+                let mut keyed = if key_mode == "ai_ben3" {
+                    if let Some(ref am) = ai_mask {
+                        pipeline::apply_ai_alpha_matte(&raw, am, pipeline::tol_to_ai_alpha_threshold(use_tol), use_erode)
+                    } else {
+                        pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, "smart")
+                    }
+                } else {
+                    pipeline::chroma_key(&raw, explicit_key, use_tol, use_erode, &key_mode)
+                };
                 if let Some(ref mm) = matte_mask {
                     pipeline::apply_matte_overrides(&raw, &mut keyed, mm);
                 }
@@ -3631,10 +3697,19 @@ impl StudioService {
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
+                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
                 if remove_bg {
                     let key = parse_opt_key_color(Some(&key_color_str));
                     let raw_copy = img.clone();
-                    img = pipeline::chroma_key(&img, key, use_tol, use_erode, &key_mode);
+                    img = if key_mode == "ai_ben3" {
+                        if let Some(ref am) = ai_mask {
+                            pipeline::apply_ai_alpha_matte(&img, am, pipeline::tol_to_ai_alpha_threshold(use_tol), use_erode)
+                        } else {
+                            pipeline::chroma_key(&img, key, use_tol, use_erode, "smart")
+                        }
+                    } else {
+                        pipeline::chroma_key(&img, key, use_tol, use_erode, &key_mode)
+                    };
                     if let Some(ref mm) = matte_mask {
                         pipeline::apply_matte_overrides(&raw_copy, &mut img, mm);
                     }
@@ -4088,15 +4163,26 @@ impl StudioService {
             let s = &cfg.pipeline;
 
             let mut img = pipeline::decode(&req.image_bytes)?;
+            let mut ai_mask_bytes: Option<Vec<u8>> = None;
             if req.remove_bg {
-                let key = req.background.as_deref().map(pipeline::hex_to_rgb);
-                img = pipeline::chroma_key(
-                    &img,
-                    key,
-                    req.key_tolerance.unwrap_or(s.key_tolerance),
-                    req.erode_px.unwrap_or(s.erode_px),
-                    &req.key_mode,
-                );
+                let tol = req.key_tolerance.unwrap_or(s.key_tolerance);
+                let erode = req.erode_px.unwrap_or(s.erode_px);
+                if req.key_mode == "ai_ben3" {
+                    if let Some(ref raw_b64) = req.ai_mask_b64 {
+                        let b64 = raw_b64.trim().split_once(',').map(|(_, r)| r).unwrap_or(raw_b64.trim());
+                        if let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64) {
+                            if let Ok(am) = pipeline::decode(&bytes) {
+                                img = pipeline::apply_ai_alpha_matte(&img, &am, pipeline::tol_to_ai_alpha_threshold(tol), erode);
+                                ai_mask_bytes = Some(bytes);
+                            }
+                        }
+                    }
+                }
+                if ai_mask_bytes.is_none() {
+                    let key = req.background.as_deref().map(pipeline::hex_to_rgb);
+                    let km = if req.key_mode == "ai_ben3" { "smart" } else { req.key_mode.as_str() };
+                    img = pipeline::chroma_key(&img, key, tol, erode, km);
+                }
                 img = pipeline::trim(&img, 0);
             }
             let fixed = get_palette(&data_dir, req.palette.as_deref());
@@ -4121,11 +4207,15 @@ impl StudioService {
 
             let aid = new_id();
             let preview_scale = (512 / art.width().max(art.height()).max(1)).clamp(1, 8);
-            let files = vec![
+            let has_ai_mask = ai_mask_bytes.is_some();
+            let mut files = vec![
                 ("sprite.png", pipeline::encode(&art)?),
                 ("preview.png", pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?),
                 ("source.png", req.image_bytes),
             ];
+            if let Some(am_bytes) = ai_mask_bytes {
+                files.push(("ai_mask.png", am_bytes));
+            }
             svc.store(
                 &cfg,
                 &aid,
@@ -4149,6 +4239,7 @@ impl StudioService {
                     "key_tolerance": req.key_tolerance.unwrap_or(s.key_tolerance),
                     "erode_px": req.erode_px.unwrap_or(s.erode_px),
                     "key_mode": req.key_mode,
+                    "has_ai_mask": has_ai_mask,
                     "snap_mode": req.snap_mode,
                     "despeckle_strength": req.despeckle_strength,
                     "symmetry": req.symmetry,
@@ -4662,6 +4753,7 @@ impl StudioService {
                     None,
                     None,
                     None,
+                    None,
                 )?;
                 out_frames
             } else {
@@ -5069,6 +5161,56 @@ fn resolve_matte_mask(dir: &Path, mask_b64: Option<&str>, clear: bool) -> Result
     Ok(None)
 }
 
+fn resolve_ai_mask(dir: &Path, mask_b64: Option<&str>) -> Result<Option<RgbaImage>> {
+    let path = dir.join("ai_mask.png");
+    if let Some(raw_b64) = mask_b64 {
+        let trimmed = raw_b64.trim();
+        if !trimmed.is_empty() {
+            let b64 = trimmed.split_once(',').map(|(_, rest)| rest).unwrap_or(trimmed);
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)?;
+            let img = pipeline::decode(&bytes)?;
+            std::fs::write(&path, &bytes)?;
+            return Ok(Some(img));
+        }
+    }
+    if path.exists() {
+        let bytes = std::fs::read(&path)?;
+        return Ok(Some(pipeline::decode(&bytes)?));
+    }
+    Ok(None)
+}
+
+fn resolve_ai_video_masks(
+    dir: &Path,
+    masks_b64: Option<&[String]>,
+    count: usize,
+) -> Result<Vec<Option<RgbaImage>>> {
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let path = dir.join(format!("ai_mask_{i:02}.png"));
+        if let Some(list) = masks_b64 {
+            if let Some(raw_b64) = list.get(i) {
+                let trimmed = raw_b64.trim();
+                if !trimmed.is_empty() {
+                    let b64 = trimmed.split_once(',').map(|(_, rest)| rest).unwrap_or(trimmed);
+                    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)?;
+                    let img = pipeline::decode(&bytes)?;
+                    std::fs::write(&path, &bytes)?;
+                    out.push(Some(img));
+                    continue;
+                }
+            }
+        }
+        if path.exists() {
+            let bytes = std::fs::read(&path)?;
+            out.push(Some(pipeline::decode(&bytes)?));
+        } else {
+            out.push(None);
+        }
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn postprocess_sprite_raw(
     raw: &RgbaImage,
@@ -5096,6 +5238,7 @@ fn postprocess_sprite_raw(
     original_resolution: bool,
     explicit_key: Option<pipeline::Rgb>,
     matte_mask: Option<&RgbaImage>,
+    ai_mask: Option<&RgbaImage>,
 ) -> (RgbaImage, Vec<String>, Value) {
     let outline_flag = omode != "none";
     let is_keyed_bg = matches!(
@@ -5105,7 +5248,16 @@ fn postprocess_sprite_raw(
         && style != "tile";
     let is_chroma_bd = backdrop.starts_with("chroma_");
     let key_sprite = |src_img: &RgbaImage| -> RgbaImage {
-        let mut keyed = if let Some(rgb) = explicit_key {
+        let mut keyed = if key_mode == "ai_ben3" {
+            if let Some(am) = ai_mask {
+                pipeline::apply_ai_alpha_matte(src_img, am, pipeline::tol_to_ai_alpha_threshold(use_tol), use_erode)
+            } else if let Some(rgb) = explicit_key {
+                let g = pipeline::chroma_key(src_img, Some(rgb), use_tol, use_erode, "smart");
+                pipeline::defringe_matte(&g, rgb, 0.90)
+            } else {
+                pipeline::chroma_key(src_img, None, use_tol, use_erode, "smart")
+            }
+        } else if let Some(rgb) = explicit_key {
             let g = pipeline::chroma_key(src_img, Some(rgb), use_tol, use_erode, key_mode);
             pipeline::defringe_matte(&g, rgb, 0.90)
         } else {
@@ -5469,8 +5621,15 @@ fn compose_biome_from_raw(
 fn is_raw_or_meta_file(name: &str) -> bool {
     matches!(
         name,
-        "meta.json" | "source.png" | "before.png" | "mask.png" | "start_plate.png"
+        "meta.json"
+            | "source.png"
+            | "before.png"
+            | "mask.png"
+            | "start_plate.png"
+            | "ai_mask.png"
+            | "matte_mask.png"
     ) || (name.starts_with("raw_") && name.ends_with(".png"))
+        || (name.starts_with("ai_mask_") && name.ends_with(".png"))
 }
 
 const IMMUTABLE_META_KEYS: &[&str] = &[
@@ -5744,6 +5903,7 @@ fn pack_video_selection(
     explicit_key: Option<pipeline::Rgb>,
     key_mode_override: Option<&str>,
     matte_mask: Option<&RgbaImage>,
+    ai_masks: Option<&[Option<RgbaImage>]>,
 ) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
     let picked: Vec<RgbaImage> = selected_indices
         .iter()
@@ -5758,10 +5918,18 @@ fn pack_video_selection(
     let (keep_frac, island_frac) = if is_destroy { (0.02, 0.0015) } else { (0.12, 0.004) };
     let keyed_frames: Vec<RgbaImage> = picked
         .iter()
-        .map(|f| {
+        .enumerate()
+        .map(|(i, f)| {
             let fk = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(f));
             let fk_sat = fk[0].max(fk[1]).max(fk[2]).saturating_sub(fk[0].min(fk[1]).min(fk[2]));
-            let mut keyed = if explicit_key.is_some() || key_mode_override.is_some() {
+            let ai_frame_mask = ai_masks.and_then(|v| v.get(i)).and_then(|o| o.as_ref());
+            let mut keyed = if key_mode_override == Some("ai_ben3") {
+                if let Some(am) = ai_frame_mask {
+                    pipeline::apply_ai_alpha_matte(f, am, pipeline::tol_to_ai_alpha_threshold(use_tol), use_erode)
+                } else {
+                    pipeline::chroma_key(f, Some(fk), use_tol, use_erode, "smart")
+                }
+            } else if explicit_key.is_some() || key_mode_override.is_some() {
                 pipeline::chroma_key(f, Some(fk), use_tol, use_erode, key_mode_override.unwrap_or("smart"))
             } else if fk_sat >= 120 {
                 pipeline::chroma_key(f, Some(fk), use_tol.max(68), use_erode, "global")

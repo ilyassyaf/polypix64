@@ -624,7 +624,7 @@
       <div class="sec-head">Chroma Keying</div>
       <div class="row3">
         <label class="field"><span class="label">Key</span>
-          <select id="postKeyMode"><option value="smart" selected>Smart</option><option value="flood">Flood</option><option value="global">Global</option></select>
+          <select id="postKeyMode"><option value="smart" selected>Smart</option><option value="flood">Flood</option><option value="global">Global</option><option value="ai_ben3">AI (BEN3)</option></select>
         </label>
         <label class="field"><span class="label">Tol <b id="postKeyTolVal">52</b></span>
           <input type="range" id="postKeyTol" min="10" max="120" value="52" />
@@ -649,6 +649,16 @@
           <button class="btn ghost tiny" id="btnMatteErase" type="button" disabled title="Paint red strokes on raw image to force-erase pixels">🔴 Erase</button>
           <button class="btn ghost tiny" id="btnMatteClear" type="button" disabled title="Clear painted raw matte strokes">Clear</button>
         </div>
+      </div>
+      <div class="ben3-box" id="ben3Box" hidden>
+        <div class="row-inline" style="justify-content:space-between;gap:6px">
+          <span class="hint" id="ben3StatusTxt" style="margin:0">BEN3: checking…</span>
+          <div style="display:flex;gap:4px">
+            <button class="btn primary tiny" id="btnDownloadBen3" type="button" hidden>⬇ Download (~217 MB)</button>
+            <button class="btn ghost tiny" id="btnRerunBen3" type="button" hidden title="Force re-run BEN3 inference on raw image">↻ Re-run AI</button>
+          </div>
+        </div>
+        <div class="ben3-prog" id="ben3Prog" hidden><div class="ben3-prog-bar" id="ben3ProgBar"></div></div>
       </div>
 
       <div id="postAnimSec">
@@ -1223,10 +1233,11 @@
     </div>
     <div class="row2">
       <label class="check"><input type="checkbox" id="pixelBg" /> remove bg</label>
-      <label class="field"><span class="label">Symmetry</span>
+      <label class="check" title="Use BEN3 neural background eraser in browser (WebGPU/WASM)"><input type="checkbox" id="pixelUseBen3" /> AI BG Erase (BEN3)</label>
+    </div>
+    <label class="field"><span class="label">Symmetry</span>
         <select id="pixelSymmetry"><option value="none">None</option><option value="horizontal">H</option><option value="vertical">V</option></select>
       </label>
-    </div>
     <button class="btn primary big" id="btnPixelate"><span class="spinner"></span><span class="lbl">Downgrade to 64-Bit</span></button>
     <button class="btn ghost big" id="btnPixelateCanvas" type="button">Pixelate Current Canvas</button>
     <button class="btn ghost big reprocess-btn" id="btnReprocessPixel" type="button" hidden title="Re-pixelate original source image with current settings (instant)">⚡ Re-process Raw</button>

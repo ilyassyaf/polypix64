@@ -49,7 +49,7 @@ impl<'a> AssetId<'a> {
 }
 
 // Do not follow existing links (including Windows junctions) underneath the chosen root.
-fn reject_link(path: &Path) -> Result<()> {
+pub(crate) fn reject_link(path: &Path) -> Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -87,6 +87,41 @@ pub(crate) fn validate_filename(filename: &str) -> Result<()> {
 
 pub(crate) fn file_in(dir: &Path, filename: &str) -> Result<PathBuf> {
     validate_filename(filename)?;
+    checked_child(dir, filename)
+}
+
+// Before titles were separated from generated slugs, existing exports could
+// have spaces, Unicode and punctuation in their filenames. Only use this policy
+// to read/copy a stored leaf; new files still go through validate_filename.
+pub(crate) fn validate_stored_filename(n: &str) -> Result<()> {
+    let stem = n.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let device = stem.to_ascii_uppercase();
+    if n.is_empty()
+        || n.encode_utf16().count() > 255
+        || n.starts_with('.')
+        || n.ends_with([' ', '.'])
+        || n.chars().any(|c| {
+            c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        || reserved_stem(stem)
+        || matches!(device.as_str(), "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            device
+                .strip_prefix(prefix)
+                .is_some_and(|s| matches!(s, "¹" | "²" | "³"))
+        })
+    {
+        return Err(PathPolicyError("Invalid stored gallery filename").into());
+    }
+    Ok(())
+}
+
+pub(crate) fn stored_file_in(dir: &Path, filename: &str) -> Result<PathBuf> {
+    validate_stored_filename(filename)?;
+    checked_child(dir, filename)
+}
+
+fn checked_child(dir: &Path, filename: &str) -> Result<PathBuf> {
     let out = dir.join(filename);
     reject_link(dir)?;
     reject_link(&out)?;

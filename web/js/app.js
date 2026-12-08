@@ -1806,10 +1806,18 @@ async function animate() {
       const packRaw = $('animPackDirs')?.value || '4';
       const isIsoPack = packRaw === '4_iso';
       const dirs = isIsoPack ? 4 : (parseInt(packRaw, 10) || 4);
-      let turnaround_frames_b64 = [];
-      if ($('animPackUseTurn')?.checked && state.project?.frames?.length === dirs) {
-        turnaround_frames_b64 = state.project.frames.map((_, i) => frameDataURL(i, 1));
+      const timeline = $('animPackUseTurn')?.checked;
+      const turnaround_labels = timeline ? state.project.frames.map(f => f.direction_label) : [];
+      if (timeline) {
+        const expected = dirs === 8 ? ['south','south_east','east','north_east','north','north_west','west','south_west']
+          : isIsoPack ? ['south_east','south_west','north_west','north_east'] : ['south','east','north','west'];
+        const aliases = { front: 'south', right: 'east', back: 'north', left: 'west' };
+        if (state.activeAsset?.kind !== 'turnaround' || turnaround_labels.length !== dirs ||
+            !turnaround_labels.every((v, i) => (aliases[v] || v) === expected[i])) {
+          throw new Error(`Timeline must be a turnaround ordered ${expected.join(', ')}. Load a matching turnaround or uncheck timeline.`);
+        }
       }
+      const fromCanvas = !timeline && $('animPackFromCanvas')?.checked;
       const rec = await api.animatePack({
         ...body,
         directions: dirs,
@@ -1817,14 +1825,15 @@ async function animate() {
         grid_mode: ($('animPackMode')?.value || 'grid') !== 'per_dir',
         frames_per_dir: parseInt($('animFrames').value, 10) || 6,
         use_video: packUseVid,
-        image_b64: $('animPackFromCanvas')?.checked ? frameDataURL() : null,
-        turnaround_frames_b64,
+        image_b64: fromCanvas ? frameDataURL() : null,
+        turnaround_frames_b64: timeline ? state.project.frames.map((_, i) => frameDataURL(i, 1)) : [],
+        turnaround_labels,
         loop: loopOn,
         loop_lock: loopOn && ($('animLoopLock')?.checked ?? true),
         motion_gain: parseFloat($('animGain').value),
         video_size: parseInt($('animVideoSize').value, 10),
         steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
-        source_asset_id: (($('animPackFromCanvas')?.checked || $('animPackUseTurn')?.checked) && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
+        source_asset_id: (fromCanvas && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
       });
       await useAnimation(rec);
       toast(`${rec.directions}-dir pack ready (${rec.frames} frames · ${(rec.tags || []).length} tags)`);
@@ -2001,6 +2010,7 @@ async function useAnimation(rec, revise = false) {
     x.imageSmoothingEnabled = false;
     x.drawImage(img, 0, 0, w, h);
     p.frames.push({
+      direction_label: rec.kind === 'turnaround' ? rec.direction_labels?.[idx] : undefined,
       duration_ms: hasBeat ? durs[idx] : null,
       layers: [{ name: 'Layer 1', visible: true, opacity: 1, data: x.getImageData(0, 0, w, h).data }],
     });
@@ -2079,6 +2089,7 @@ function syncReprocessButtons() {
     $('btnReprocessPost').disabled = !can;
     $('btnReprocessPost').title = can
       ? `Re-process saved raw ${kind} (instant, no GPU)`
+      : a?.directional_pack ? 'Legacy pack: raw motion was not saved. Existing frames and versions can still be opened and exported.'
       : 'Generate or load a raw-backed asset first';
   }
   const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
@@ -2199,7 +2210,8 @@ function syncControlsFromAsset(rec) {
 
   if (k === 'animation' || k === 'turnaround') {
     if (rec.fps != null && $('animFps') && [...$('animFps').options].some((o) => +o.value === rec.fps)) $('animFps').value = String(rec.fps);
-    if (rec.frames != null && $('animFrames') && [...$('animFrames').options].some((o) => +o.value === rec.frames)) $('animFrames').value = String(rec.frames);
+    const n = rec.directional_pack ? rec.frames_per_dir : rec.frames;
+    if (n != null && $('animFrames') && [...$('animFrames').options].some((o) => +o.value === n)) $('animFrames').value = String(n);
     if (rec.stabilize != null && $('postStabilize')) $('postStabilize').checked = !!rec.stabilize;
     if (rec.impact != null && $('postImpact')) $('postImpact').checked = !!rec.impact;
     if (rec.anti_boil != null && $('postAntiBoil')) {
@@ -2669,9 +2681,9 @@ function openClipPicker() {
   clipDraftIndices = [...(rec.selected_indices || [])];
   if (dirMode) {
     const dirs = rec.direction_labels.length;
-    const nRaw = rec.raw_frame_urls.length;
     if (clipDraftIndices.length !== dirs) {
-      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+      // Missing legacy choices are not evidence of a full revolution.
+      clipDraftIndices = [];
     }
     clipActiveDirSlot = 0;
   }
@@ -2681,7 +2693,7 @@ function openClipPicker() {
       : 'Pick Clip Frames & Timing';
   }
   document.querySelectorAll('[data-auto-frames]').forEach((b) => { b.hidden = dirMode; });
-  if ($('clipDirAutoEven')) $('clipDirAutoEven').hidden = !dirMode;
+  if ($('clipDirAutoEven')) $('clipDirAutoEven').hidden = !dirMode || !rec.orbit_revolution_frames;
   if ($('clipContinueSpin')) $('clipContinueSpin').hidden = !dirMode;
   if ($('clipClear')) $('clipClear').hidden = dirMode;
   if ($('clipLoop')?.closest('label')) $('clipLoop').closest('label').hidden = dirMode;
@@ -3920,8 +3932,9 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!isDirPickerMode(rec)) return;
       const dirs = rec.direction_labels.length;
-      const nRaw = rec.raw_frame_urls.length;
-      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+      const nRaw = rec.orbit_revolution_frames;
+      if (!nRaw || nRaw > rec.raw_frame_urls.length) return toast('Original revolution length unknown; pick directions manually', true);
+      clipDraftIndices = Array.from({ length: dirs }, (_, i) => nRaw === dirs ? i : Math.round((i * (nRaw - 1)) / dirs));
       renderClipGrid();
     };
   }
@@ -3932,7 +3945,7 @@ function wireTimeline() {
       await withBusy($('clipContinueSpin'), 'Spinning…', async () => {
         const updated = await api.continueSpin(rec.id, { base_rev: rec.rev ?? 1 });
         if (state.activeAnimAsset !== rec) { loadHistory(); return; }
-        clipDraftIndices = [...(updated.selected_indices || [])];
+        // Appending never applies or discards the artist's pending slot edits.
         await useAnimation(updated);
         renderClipGrid();
         loadHistory();
@@ -3962,6 +3975,7 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!rec) return;
       if (!clipDraftIndices.length) return toast('Select at least 2 frames (or click an Auto count)');
+      if (isDirPickerMode(rec) && !rec.direction_labels.every((_, i) => Number.isInteger(clipDraftIndices[i]))) return toast('Pick a frame for every direction', true);
       const fps = parseInt($('clipFps')?.value, 10) || 10;
       const loop = $('clipLoop')?.checked ?? true;
       const impact = $('clipImpact')?.checked ?? true;

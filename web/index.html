@@ -246,7 +246,7 @@
           </select>
         </label>
         <label class="check"><input type="checkbox" id="animPackFromCanvas" /> start from active canvas sprite</label>
-        <label class="check"><input type="checkbox" id="animPackUseTurn" /> animate current timeline turnaround frames</label>
+        <label class="check"><input type="checkbox" id="animPackUseTurn" /> animate current turnaround timeline (uses edited frames instead of raw source)</label>
         <button class="btn ghost tiny" id="btnPackPreviewTurn" type="button" title="Generate 4/8-dir turnaround plates first so you can inspect or edit them before animating">1. Preview Turnaround Plates</button>
       </div>
       <label class="check"><input type="checkbox" id="animVideo" /> Wan 2.2 Video (real continuous 12-principles motion)</label>
@@ -1209,7 +1209,7 @@
       <label class="check"><input type="checkbox" id="clipLoop" checked /> loop</label>
       <label class="check"><input type="checkbox" id="clipImpact" checked /> impact</label>
       <span class="spacer"></span>
-      <button class="btn ghost tiny" id="clipDirAutoEven" type="button" hidden>Auto Even</button>
+      <button class="btn ghost tiny" id="clipDirAutoEven" type="button" hidden>Auto Even (first turn)</button>
       <button class="btn ghost tiny" id="clipContinueSpin" type="button" hidden title="Continue the 360° turntable from the last raw frame to reveal remaining angles">+ Continue Spin</button>
       <span class="hint" id="clipSelCount">0 selected</span>
       <button class="btn ghost tiny" id="clipClear" type="button">Clear</button>

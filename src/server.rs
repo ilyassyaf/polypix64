@@ -17,7 +17,7 @@ use base64::Engine;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -578,6 +578,7 @@ pub struct DirectionalPackIn {
     pub use_video: bool,
     pub image_b64: Option<String>,
     pub turnaround_frames_b64: Vec<String>,
+    pub turnaround_labels: Vec<String>,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
     pub grid_mode: bool,
@@ -624,6 +625,7 @@ impl Default for DirectionalPackIn {
             use_video: true,
             image_b64: None,
             turnaround_frames_b64: vec![],
+            turnaround_labels: vec![],
             source_asset_id: None,
             iso_diagonals: false,
             grid_mode: true,
@@ -670,6 +672,9 @@ fn decode_b64(s: &str) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
 }
 
 fn err500(e: anyhow::Error) -> (StatusCode, Json<Value>) {
+    if let Some(c) = e.downcast_ref::<crate::studio::revisions::RevisionConflict>() {
+        return (StatusCode::CONFLICT, Json(json!({"code":"revision_conflict","detail":c.to_string(),"expected_rev":c.expected,"actual_rev":c.actual})));
+    }
     let status = if e.is::<crate::asset_paths::PathPolicyError>() {
         StatusCode::BAD_REQUEST
     } else { StatusCode::INTERNAL_SERVER_ERROR };
@@ -772,16 +777,25 @@ fn load_web_bytes(web_dir: &Option<PathBuf>, rel: &str) -> Option<Vec<u8>> {
     WebAssets::get(rel).map(|f| f.data.into_owned())
 }
 
-async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>) -> Response {
-    let rel = Path::new(&path);
-    if rel
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
-        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
-    }
-    let cfg = st.config.read().await;
-    let target = cfg.assets_dir_path().join(rel);
+#[derive(Deserialize)]
+struct FileQuery { version: Option<u64> }
+
+async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>, Query(q): Query<FileQuery>) -> Response {
+    let parts: Vec<_> = path.split('/').collect();
+    let (aid, name, version) = match parts.as_slice() {
+        [aid, name] => (*aid, *name, q.version),
+        [aid, "versions", v, name] if q.version.is_none() => {
+            let Some(n) = v.strip_prefix('v').and_then(|n| n.parse().ok()) else { return StatusCode::NOT_FOUND.into_response(); };
+            (*aid, *name, Some(n))
+        }
+        _ => return (StatusCode::BAD_REQUEST, "invalid file path").into_response(),
+    };
+    let assets = st.config.read().await.assets_dir_path();
+    let target = match crate::studio::revision_view::resolve_file(&assets, aid, name, version) {
+        Ok(path) => path,
+        Err(e) if e.is::<crate::asset_paths::PathPolicyError>() => return err500(e).into_response(),
+        Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+    };
     match tokio::fs::read(&target).await {
         Ok(bytes) => {
             let mime = mime_guess::from_path(&target).first_or_octet_stream().to_string();
@@ -1231,6 +1245,7 @@ async fn api_animate_pack(
         && body.custom_prompt.trim().is_empty()
         && body.image_b64.as_deref().unwrap_or("").trim().is_empty()
         && body.turnaround_frames_b64.is_empty()
+        && body.source_asset_id.is_none()
     {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1243,9 +1258,7 @@ async fn api_animate_pack(
     };
     let mut turnaround_frames = Vec::with_capacity(body.turnaround_frames_b64.len());
     for f in &body.turnaround_frames_b64 {
-        if !f.trim().is_empty() {
-            turnaround_frames.push(decode_b64(f)?);
-        }
+        turnaround_frames.push(decode_b64(f)?);
     }
     st.studio
         .animate_directional_pack(crate::studio::DirectionalPackReq {
@@ -1287,6 +1300,7 @@ async fn api_animate_pack(
             use_video: body.use_video,
             init_bytes,
             turnaround_frames,
+            turnaround_labels: body.turnaround_labels,
             source_asset_id: body.source_asset_id,
             iso_diagonals: body.iso_diagonals,
             grid_mode: body.grid_mode,
@@ -1877,8 +1891,9 @@ async fn api_get_asset(
 async fn api_delete_asset(
     State(st): State<AppState>,
     AxumPath(aid): AxumPath<String>,
+    Query(q): Query<VersionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !st.studio.delete_asset(&aid).await {
+    if !st.studio.delete_asset(&aid, q.base_rev).await.map_err(err500)? {
         return Err((StatusCode::NOT_FOUND, Json(json!({ "detail": "no such asset" }))));
     }
     Ok(Json(json!({ "ok": true })))
@@ -1900,6 +1915,7 @@ async fn api_repack_asset(
 #[serde(default)]
 pub struct ContinueSpinIn {
     pub seed: Option<u64>,
+    pub base_rev: Option<u64>,
 }
 
 async fn api_continue_spin(
@@ -1907,12 +1923,11 @@ async fn api_continue_spin(
     AxumPath(aid): AxumPath<String>,
     body: Option<Json<ContinueSpinIn>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let seed = body.and_then(|b| b.0.seed);
-    st.studio
-        .continue_turntable_spin(&aid, seed)
-        .await
-        .map(Json)
-        .map_err(err500)
+    let body = body.map(|b| b.0).unwrap_or_default();
+    match body.base_rev {
+        Some(rev) => st.studio.continue_turntable_spin_at(&aid, body.seed, Some(rev)).await,
+        None => st.studio.continue_turntable_spin(&aid, body.seed).await,
+    }.map(Json).map_err(err500)
 }
 
 async fn api_reprocess_asset(
@@ -1927,12 +1942,16 @@ async fn api_reprocess_asset(
         .map_err(err500)
 }
 
+#[derive(Deserialize)]
+struct VersionQuery { base_rev: Option<u64> }
+
 async fn api_activate_asset_version(
     State(st): State<AppState>,
     AxumPath((aid, v)): AxumPath<(String, u32)>,
+    Query(q): Query<VersionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     st.studio
-        .activate_asset_version(&aid, v)
+        .activate_asset_version(&aid, v, q.base_rev)
         .await
         .map(Json)
         .map_err(err500)
@@ -1941,9 +1960,10 @@ async fn api_activate_asset_version(
 async fn api_delete_asset_version(
     State(st): State<AppState>,
     AxumPath((aid, v)): AxumPath<(String, u32)>,
+    Query(q): Query<VersionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     st.studio
-        .delete_asset_version(&aid, v)
+        .delete_asset_version(&aid, v, q.base_rev)
         .await
         .map(Json)
         .map_err(err500)
@@ -2103,6 +2123,9 @@ mod tests {
     use image::{Rgba, RgbaImage};
     use tempfile::tempdir;
     use tower::ServiceExt;
+
+    mod revision_http;
+    mod directional_revisions;
 
     fn test_state(mode: ConnectionMode) -> (AppState, tempfile::TempDir) {
         let dir = tempdir().unwrap();
@@ -2850,8 +2873,8 @@ mod tests {
         assert_eq!(sc, StatusCode::OK);
         assert_eq!(rep["key_mode"], "ai_ben3");
         assert_eq!(rep["has_ai_mask"], true);
-        assert!(dir.path().join("data").join("assets").join(sid).join("ai_mask.png").exists()
-            || dir.path().join("assets").join(sid).join("ai_mask.png").exists());
+        let mask_file = crate::studio::revision_view::resolve_file(&dir.path().join("data/assets"), sid, "ai_mask.png", Some(2)).unwrap();
+        assert_eq!(pipeline::decode(&std::fs::read(mask_file).unwrap()).unwrap(), mask);
 
         // Subsequent reprocess without resending ai_mask_b64 reuses cached ai_mask.png
         let (sc, rep2) = post_json(

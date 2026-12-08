@@ -273,6 +273,9 @@ struct RepaletteArgs {
 #[derive(Args, Debug)]
 struct ReprocessArgs {
     asset_id: String,
+    /// Reject if the gallery has changed since this revision was read.
+    #[arg(long)]
+    base_rev: Option<u64>,
     #[arg(long)]
     size: Option<u32>,
     #[arg(long)]
@@ -697,7 +700,7 @@ async fn main() -> anyhow::Result<()> {
                     })
                     .await?;
                 let aid = rec["id"].as_str().unwrap_or("");
-                let src = assets_dir.join(aid).join("sprite.png");
+                let src = studio::revision_view::resolve_file(&assets_dir, aid, "sprite.png", Some(studio::revisions::active(&rec)))?;
                 let stem = path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -747,6 +750,7 @@ async fn main() -> anyhow::Result<()> {
                 .reprocess_asset(
                     &args.asset_id,
                     crate::studio::ReprocessReq {
+                        base_rev: args.base_rev,
                         size: args.size,
                         colors: args.colors,
                         palette: args.palette,
@@ -819,9 +823,8 @@ fn make_studio(mut cfg: AppConfig, mock: bool) -> (StudioService, PathBuf) {
 
 fn finish_file_op(rec: &Value, assets_dir: &Path, default_file: &str, out: Option<&Path>) -> anyhow::Result<()> {
     let aid = rec["id"].as_str().unwrap_or("");
-    let dir = asset_paths::AssetId::parse(aid)?.directory(assets_dir)?;
-    let src = asset_paths::file_in(&dir, default_file)?;
     if let Some(dest) = out {
+        let src = studio::revision_view::resolve_file(assets_dir, aid, default_file, Some(studio::revisions::active(rec)))?;
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;

@@ -2,6 +2,7 @@ use crate::comfy::ComfyManager;
 use crate::config::AppConfig;
 use crate::palettes;
 use crate::prompt;
+use crate::studio::revision_view::resolve_url as abs_path;
 use crate::studio::{
     AnimateReq, AutotileReq, BiomeReq, EditReq, ExportReq, GenerateReq, PixelateReq, StudioService,
     TileReq, TurnaroundReq, VideoReq,
@@ -97,6 +98,11 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             match call_tool(name, args, ctx).await {
                 Ok(content) => Ok(json!({ "content": content, "isError": false })),
+                Err(e) if e.is::<crate::studio::revisions::RevisionConflict>() => {
+                    let c = e.downcast_ref::<crate::studio::revisions::RevisionConflict>().unwrap();
+                    Ok(json!({"content":[text_block(c.to_string())], "isError":true,
+                        "structuredContent":{"code":"revision_conflict","expected_rev":c.expected,"actual_rev":c.actual}}))
+                }
                 Err(e) => Ok(json!({
                     "content": [{ "type": "text", "text": e.to_string() }],
                     "isError": true
@@ -150,11 +156,6 @@ fn text_block(text: impl Into<String>) -> Value {
     json!({ "type": "text", "text": text.into() })
 }
 
-fn abs_path(assets_dir: &std::path::Path, rel: &str) -> String {
-    let trimmed = rel.trim_start_matches("/files/");
-    assets_dir.join(trimmed).display().to_string()
-}
-
 fn s_opt(args: &Value, k: &str) -> Option<String> {
     args.get(k).and_then(|v| v.as_str()).map(|s| s.to_string())
 }
@@ -204,14 +205,14 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.generate_sprite(req).await?;
-            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
-            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or(""))?)?;
+            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or(""))?)?;
             let summary = json!({
                 "id": rec["id"],
                 "width": rec["width"],
                 "height": rec["height"],
                 "palette": rec["palette"],
-                "file": abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")),
+                "file": abs_path(&assets_dir, rec["url"].as_str().unwrap_or(""))?,
                 "elapsed": rec["elapsed"],
             });
             Ok(vec![
@@ -234,8 +235,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.tileset(req).await?;
-            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
-            let tile = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or(""))?)?;
+            let tile = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&preview),
                 img_block(&tile),
@@ -264,8 +265,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.autotile(req).await?;
-            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
-            let sheet = std::fs::read(abs_path(&assets_dir, rec["tileset_url"].as_str().unwrap_or("")))?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or(""))?)?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["tileset_url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&preview),
                 img_block(&sheet),
@@ -291,8 +292,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.biome_tileset(req).await?;
-            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
-            let sheet = std::fs::read(abs_path(&assets_dir, rec["tileset_url"].as_str().unwrap_or("")))?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or(""))?)?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["tileset_url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&preview),
                 img_block(&sheet),
@@ -315,8 +316,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.make_iso_tile(req).await?;
-            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
-            let tile = std::fs::read(abs_path(&assets_dir, rec["tile_url"].as_str().unwrap_or("")))?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or(""))?)?;
+            let tile = std::fs::read(abs_path(&assets_dir, rec["tile_url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&preview),
                 img_block(&tile),
@@ -350,7 +351,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
-            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&sheet),
                 text_block(serde_json::to_string_pretty(&rec)?),
@@ -397,7 +398,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     video_size: u_opt(&args, "video_size").unwrap_or(512),
                 })
                 .await?;
-            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&sheet),
                 text_block(serde_json::to_string_pretty(&rec)?),
@@ -450,7 +451,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 iso_diagonals: false,
             };
             let rec = ctx.studio.animate_video(req).await?;
-            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&sheet),
                 text_block(serde_json::to_string_pretty(&rec)?),
@@ -484,7 +485,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 ..Default::default()
             };
             let rec = ctx.studio.animate_directional_pack(req).await?;
-            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
+            let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&sheet),
                 text_block(serde_json::to_string_pretty(&rec)?),
@@ -506,6 +507,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 _ => None,
             };
             let req = crate::studio::ReprocessReq {
+                base_rev: args.get("base_rev").map(|v| v.as_u64().filter(|n| *n > 0)
+                    .ok_or_else(|| anyhow::anyhow!("base_rev must be a positive integer"))).transpose()?,
                 size: u_opt(&args, "size"),
                 height: u_opt(&args, "height"),
                 colors: u_opt(&args, "colors").map(|v| v as usize),
@@ -561,7 +564,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     lora_strength: f_opt(&args, "lora_strength"),
                 })
                 .await?;
-            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&sprite),
                 text_block(serde_json::to_string_pretty(&rec)?),
@@ -597,7 +600,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     ai_mask_b64: None,
                 })
                 .await?;
-            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or("")))?;
+            let sprite = std::fs::read(abs_path(&assets_dir, rec["url"].as_str().unwrap_or(""))?)?;
             Ok(vec![
                 img_block(&sprite),
                 text_block(serde_json::to_string_pretty(&rec)?),
@@ -873,6 +876,7 @@ fn tool_schemas() -> Value {
             "type": "object",
             "properties": {
                 "asset_id": { "type": "string" },
+                "base_rev": { "type": "integer", "minimum": 1 },
                 "size": { "type": "integer" },
                 "height": { "type": "integer" },
                 "colors": { "type": "integer" },
@@ -1007,6 +1011,19 @@ mod tests {
             },
             dir,
         )
+    }
+
+    #[tokio::test]
+    async fn stale_revision_is_a_typed_mcp_tool_error() {
+        let (ctx, _tmp) = test_ctx();
+        let asset = ctx.config.read().await.assets_dir_path().join("fixture");
+        std::fs::create_dir_all(&asset).unwrap();
+        let manifest = br#"{"id":"fixture","kind":"sprite","rev":3}"#;
+        std::fs::write(asset.join("meta.json"), manifest).unwrap();
+        let res = handle_rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reprocess_asset","arguments":{"asset_id":"fixture","base_rev":2}}}), &ctx).await.unwrap();
+        assert_eq!(res["result"]["isError"], true);
+        assert_eq!(res["result"]["structuredContent"], json!({"code":"revision_conflict","expected_rev":2,"actual_rev":3}));
+        assert_eq!(std::fs::read(asset.join("meta.json")).unwrap(), manifest);
     }
 
     #[tokio::test]

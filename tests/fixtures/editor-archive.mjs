@@ -12,7 +12,7 @@ const legacy = {
   tags: [{ name: 'idle', from: 0, to: 1 }], history: [{ step: 1, tool: 'pencil' }],
   frames: [
     { layers: [layer('base', Array(8).fill(0))] },
-    { duration_ms: 180, layers: [layer('shadow', Array(8).fill(11)), layer('ink', pixels)] },
+    { duration_ms: 180, direction_label: 'south_west', layers: [layer('shadow', Array(8).fill(11)), layer('ink', pixels)] },
   ],
 };
 if (process.argv[2] === 'export') {
@@ -35,9 +35,11 @@ if (process.argv[2] === 'export') {
   const ink = () => Array.from(state.project.frames[1].layers[1].data);
   const flipped = [...pixels.slice(4), ...pixels.slice(0, 4)];
   assert.deepEqual(ink(), flipped);
+  assert.equal(state.project.frames[1].direction_label, 'south_west', 'archive retains direction metadata');
   assert.deepEqual([state.project.current, state.project.layer], [1, 1]);
   el('btnUndo').click();
   assert.deepEqual(ink(), pixels, 'a fresh editor must restore the last edit from the artifact');
+  assert.equal(state.project.frames[1].direction_label, 'south_west', 'portable undo retains direction metadata');
   assert.deepEqual([state.project.current, state.project.layer], [1, 1]);
   assert.deepEqual(state.project.tags, legacy.tags);
   assert.deepEqual(state.project.palette, legacy.palette);

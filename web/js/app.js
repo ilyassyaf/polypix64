@@ -607,7 +607,7 @@ function renderTags() {
             if (ver.v === activeV || busy) return;
             try {
               busy = true;
-              const updated = await api.activateAssetVersion(a.id, ver.v);
+              const updated = await api.activateAssetVersion(a.id, ver.v, a.rev ?? 1);
               await applyAssetResult(updated, { pushUndoFirst: true });
               loadHistory();
               toast(`Switched to v${ver.v}`);
@@ -623,7 +623,7 @@ function renderTags() {
             if (busy) return;
             try {
               busy = true;
-              const updated = await api.deleteAssetVersion(a.id, ver.v);
+              const updated = await api.deleteAssetVersion(a.id, ver.v, a.rev ?? 1);
               if (ver.v === activeV) await applyAssetResult(updated, { pushUndoFirst: true });
               else updateAssetMetadata(updated);
               loadHistory();
@@ -2288,7 +2288,7 @@ function renderVersionBar() {
       if (e.target.classList.contains('ver-x') || ver.v === activeV || busy) return;
       try {
         busy = true;
-        const updated = await api.activateAssetVersion(a.id, ver.v);
+        const updated = await api.activateAssetVersion(a.id, ver.v, a.rev ?? 1);
         await applyAssetResult(updated, { pushUndoFirst: true });
         loadHistory();
         toast(`Switched to v${ver.v}`);
@@ -2309,7 +2309,7 @@ function renderVersionBar() {
         if (busy) return;
         try {
           busy = true;
-          const updated = await api.deleteAssetVersion(a.id, ver.v);
+          const updated = await api.deleteAssetVersion(a.id, ver.v, a.rev ?? 1);
           if (ver.v === activeV) {
             await applyAssetResult(updated, { pushUndoFirst: true });
           } else {
@@ -2334,7 +2334,7 @@ function renderVersionBar() {
             if (ver.v === activeV || busy) return;
             try {
               busy = true;
-              const updated = await api.activateAssetVersion(a.id, ver.v);
+              const updated = await api.activateAssetVersion(a.id, ver.v, a.rev ?? 1);
               await applyAssetResult(updated, { pushUndoFirst: true });
               loadHistory();
               toast(`Switched to v${ver.v}`);
@@ -2350,7 +2350,7 @@ function renderVersionBar() {
             if (busy) return;
             try {
               busy = true;
-              const updated = await api.deleteAssetVersion(a.id, ver.v);
+              const updated = await api.deleteAssetVersion(a.id, ver.v, a.rev ?? 1);
               if (ver.v === activeV) await applyAssetResult(updated, { pushUndoFirst: true });
               else updateAssetMetadata(updated);
               loadHistory();
@@ -2506,7 +2506,7 @@ async function runReprocess(btn, buildPayload) {
     }
     if (!stillCurrent()) return;
     forceRerunBen3 = false;
-    const updated = await api.reprocessAsset(a.id, payload);
+    const updated = await api.reprocessAsset(a.id, { ...payload, base_rev: a.rev ?? 1 });
     if (!stillCurrent()) { loadHistory(); return; }
     pendingClearMatte = false;
     exitMatteBrush();
@@ -2731,7 +2731,7 @@ async function loadHistory() {
         items.push({
           label: 'Delete Asset',
           action: async () => {
-            await api.deleteAsset(it.id);
+            if (!await deleteGalleryItem(it)) return;
             loadHistory();
             toast('Asset deleted');
           },
@@ -2741,6 +2741,13 @@ async function loadHistory() {
       box.appendChild(d);
     });
   } catch (e) { /* ignore */ }
+}
+
+async function deleteGalleryItem(it) {
+  try {
+    await api.deleteAsset(it.id, it.rev ?? 1);
+    return true;
+  } catch (error) { toast(error.message, true); return false; }
 }
 
 function remixAsset(it) {
@@ -2797,7 +2804,7 @@ async function openGallery() {
     c.querySelector('.g-remix').onclick = (e) => { e.stopPropagation(); remixAsset(it); };
     c.querySelector('.g-del').onclick = async (e) => {
       e.stopPropagation();
-      await api.deleteAsset(it.id);
+      if (!await deleteGalleryItem(it)) return;
       openGallery();
       loadHistory();
     };
@@ -2814,7 +2821,7 @@ async function openGallery() {
       items.push({
         label: 'Delete Asset',
         action: async () => {
-          await api.deleteAsset(it.id);
+          if (!await deleteGalleryItem(it)) return;
           openGallery();
           loadHistory();
         },
@@ -3923,7 +3930,8 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!rec || !isDirPickerMode(rec)) return;
       await withBusy($('clipContinueSpin'), 'Spinning…', async () => {
-        const updated = await api.continueSpin(rec.id, {});
+        const updated = await api.continueSpin(rec.id, { base_rev: rec.rev ?? 1 });
+        if (state.activeAnimAsset !== rec) { loadHistory(); return; }
         clipDraftIndices = [...(updated.selected_indices || [])];
         await useAnimation(updated);
         renderClipGrid();
@@ -3940,7 +3948,8 @@ function wireTimeline() {
       const fps = parseInt($('clipFps')?.value, 10) || 10;
       const loop = $('clipLoop')?.checked ?? true;
       const impact = $('clipImpact')?.checked ?? true;
-      const updated = await api.repackAsset(rec.id, { frames: n, fps, loop, impact });
+      const updated = await repackDisplayedClip(rec, { frames: n, fps, loop, impact });
+      if (!updated) return;
       clipDraftIndices = [...(updated.selected_indices || [])];
       await useAnimation(updated);
       renderClipGrid();
@@ -3956,7 +3965,8 @@ function wireTimeline() {
       const fps = parseInt($('clipFps')?.value, 10) || 10;
       const loop = $('clipLoop')?.checked ?? true;
       const impact = $('clipImpact')?.checked ?? true;
-      const updated = await api.repackAsset(rec.id, { selected_indices: clipDraftIndices, fps, loop, impact });
+      const updated = await repackDisplayedClip(rec, { selected_indices: clipDraftIndices, fps, loop, impact });
+      if (!updated) return;
       await useAnimation(updated);
       loadHistory();
       $('clipPickerModal')?.classList.remove('open');
@@ -3996,6 +4006,15 @@ function wireTimeline() {
   $('gridToggle').onclick = () => { state.showGrid = !state.showGrid; $('gridToggle').classList.toggle('active', state.showGrid); render(); };
   $('btnPlay').onclick = togglePlay;
   $('btnExportGif').onclick = () => exportFormat('gif');
+}
+
+async function repackDisplayedClip(rec, options) {
+  try {
+    const updated = await api.repackAsset(rec.id, { ...options, base_rev: rec.rev ?? 1 });
+    if (state.activeAnimAsset === rec) return updated;
+    loadHistory();
+  } catch (error) { toast(error.message, true); }
+  return null;
 }
 
 function togglePlay() {

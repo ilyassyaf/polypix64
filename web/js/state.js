@@ -80,7 +80,7 @@ export function newProject(w = 64, h = 64, fps = 10) {
 export function resizeProject(p, w, h, mode = 'crop') {
   const ow = p.w, oh = p.h;
   p.frames = p.frames.map((f) => ({
-    duration_ms: f.duration_ms ?? null,
+    duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
     layers: f.layers.map((old) => {
       const nl = newLayer(w, h, old.name);
       nl.visible = old.visible;
@@ -121,7 +121,7 @@ function snap(p) {
     palette: [...p.palette], current: p.current, layer: p.layer, source: session(p).source,
     tags: (p.tags || []).map((t) => ({ ...t })),
     frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         data: new Uint8ClampedArray(l.data),
@@ -411,7 +411,7 @@ function copyLocalProject(d) {
     name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: [...(d.palette || DEFAULT_PALETTE)],
     tags: Array.isArray(d.tags) ? d.tags.map(t => ({ ...t })) : [],
     frames: d.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
         data: new Uint8ClampedArray(l.data),
@@ -501,7 +501,7 @@ function encodeSnapshot(p) {
     name: p.name, width: p.w, height: p.h, fps: p.fps, palette: [...p.palette],
     current: p.current, layer: p.layer, tags: (p.tags || []).map(t => ({ ...t })),
     frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         pixels: u8ToB64(l.data),
@@ -544,7 +544,7 @@ function decodeSnapshot(d) {
     tags: Array.isArray(d.tags) ? d.tags : [],
     frames: d.frames.map(f => {
       if (!Array.isArray(f.layers) || !f.layers.length) throw new Error('Frame has no layers');
-      return { duration_ms: f.duration_ms ?? null, layers: f.layers.map(l => {
+      return { duration_ms: f.duration_ms ?? null, direction_label: f.direction_label, layers: f.layers.map(l => {
         if (typeof l.pixels !== 'string') throw new Error('Layer missing RGBA');
         const raw = atob(l.pixels);
         if (raw.length !== bytes) throw new Error('Invalid RGBA byte length');

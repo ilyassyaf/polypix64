@@ -105,6 +105,17 @@ test('edit A → open B → Undo → Pixel Lab uses only B pixels and B source',
   assert.equal(state.project.name, 'B');
 });
 
+test('Pixel Lab sends the revision of the pixels shown, not a newer implicit base', async () => {
+  const { items, open } = await gallery();
+  items[0].rev = 7;
+  await open(0);
+  const seen = [];
+  api.reprocessAsset = async (id, body) => { seen.push([id, body.base_rev]); throw new Error('fixture: revision_conflict'); };
+  await el('btnReprocessPost').click();
+  assert.deepEqual(seen, [['A', 7]]);
+  assert.equal(state.activeAsset, items[0]);
+});
+
 test('failure loading gallery pixels does not change active Pixel Lab source', async () => {
   const { open } = await gallery();
   await open(0);

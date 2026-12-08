@@ -76,6 +76,8 @@ struct Pp64Manifest {
 struct Pp64Frame {
     #[serde(default)]
     duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direction_label: Option<String>,
     layers: Vec<Pp64Layer>,
 }
 
@@ -236,6 +238,7 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
 
         manifest_frames.push(Pp64Frame {
             duration_ms,
+            direction_label: fval.get("direction_label").and_then(Value::as_str).map(str::to_owned),
             layers: manifest_layers,
         });
     }
@@ -325,10 +328,12 @@ pub fn decode_pp64(bytes: &[u8]) -> Result<Value> {
                 "pixels": pixels,
             }));
         }
-        out_frames.push(json!({
+        let mut frame = json!({
             "duration_ms": f.duration_ms,
             "layers": out_layers,
-        }));
+        });
+        if let Some(label) = &f.direction_label { frame["direction_label"] = json!(label); }
+        out_frames.push(frame);
     }
 
     let mut project = json!({

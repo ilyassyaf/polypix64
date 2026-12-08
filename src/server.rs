@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+mod archive_upload;
 mod project_json;
 use project_json::ProjectJson;
 
@@ -742,9 +743,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ben3/model", get(api_ben3_model))
         .route("/api/projects", get(api_list_projects).post(api_save_project))
         .route("/api/projects/export-pp64", post(api_export_pp64))
-        .route("/api/projects/import-pp64", post(api_import_pp64))
         .route("/api/projects/{pid}", get(api_get_project))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .route(
+            "/api/projects/import-pp64",
+            archive_upload::route(crate::pp64::MAX_ARCHIVE_BYTES, archive_upload::MULTIPART_OVERHEAD),
+        )
         .with_state(state)
 }
 
@@ -2019,12 +2023,7 @@ fn safe_pp64_slug(raw: &str) -> String {
 }
 
 async fn api_export_pp64(ProjectJson(body): ProjectJson<Value>) -> Result<Response, (StatusCode, Json<Value>)> {
-    let bytes = crate::pp64::encode_pp64(&body).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "detail": e.to_string() })),
-        )
-    })?;
+    let bytes = crate::pp64::encode_pp64(&body).map_err(archive_upload::archive_error)?;
     let slug = safe_pp64_slug(body.get("name").and_then(|v| v.as_str()).unwrap_or("project"));
     Ok((
         [
@@ -2037,33 +2036,6 @@ async fn api_export_pp64(ProjectJson(body): ProjectJson<Value>) -> Result<Respon
         bytes,
     )
         .into_response())
-}
-
-async fn api_import_pp64(mut mp: Multipart) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mut file_bytes: Option<Vec<u8>> = None;
-    while let Ok(Some(field)) = mp.next_field().await {
-        if field.name() == Some("file") || file_bytes.is_none() {
-            if let Ok(b) = field.bytes().await {
-                if !b.is_empty() {
-                    file_bytes = Some(b.to_vec());
-                    break;
-                }
-            }
-        }
-    }
-    let bytes = file_bytes.ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "detail": "missing .pp64 file upload" })),
-        )
-    })?;
-    let decoded = crate::pp64::decode_pp64(&bytes).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "detail": e.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({ "ok": true, "data": decoded })))
 }
 
 async fn api_list_projects(State(st): State<AppState>, Query(q): Query<ProjectsQuery>) -> Json<Value> {
@@ -2312,32 +2284,26 @@ mod tests {
         assert_eq!(imp_val["data"]["tags"][0]["name"], "run");
     }
 
-    async fn import_archive(app: Router, archive: &[u8]) -> Value {
+    fn archive_request(archive: &[u8], field: &str) -> Request<Body> {
         let boundary = "----pp64boundary";
         let mut mp_body = Vec::new();
         mp_body.extend_from_slice(
             format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dungeon_hero.pp64\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"dungeon_hero.pp64\"\r\nContent-Type: application/octet-stream\r\n\r\n"
             )
             .as_bytes(),
         );
         mp_body.extend_from_slice(archive);
         mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
-        let imp_resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/projects/import-pp64")
-                    .header(
-                        "content-type",
-                        format!("multipart/form-data; boundary={boundary}"),
-                    )
-                    .body(Body::from(mp_body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        Request::post("/api/projects/import-pp64")
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(Body::from(mp_body))
+            .unwrap()
+    }
+
+    async fn import_archive(app: Router, archive: &[u8]) -> Value {
+        let imp_resp = app.oneshot(archive_request(archive, "file")).await.unwrap();
         assert_eq!(imp_resp.status(), StatusCode::OK);
         let imp_bytes = axum::body::to_bytes(imp_resp.into_body(), usize::MAX).await.unwrap();
         serde_json::from_slice(&imp_bytes).unwrap()

@@ -93,6 +93,157 @@ async fn large_project_save_and_pp64_roundtrip() {
     }
 }
 
+// Opt in: this exercises the real wire boundary, not a padded ZIP or a mock codec.
+#[tokio::test]
+#[ignore = "encodes eight 1024x1024 grain frames; run explicitly for the archive roundtrip"]
+async fn grain_archive_over_32_mib_reopens_unchanged() {
+    use flate2::{write::GzEncoder, Compression};
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    let (st, _dir) = test_state(ConnectionMode::Mock);
+    let app = build_router(st);
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let mut rng = StdRng::seed_from_u64(64);
+    let mut before = Sha256::new();
+    let mut project = json!({"format": "polypix64-project", "version": 1, "name": "Film grain",
+        "width": 1024, "height": 1024, "fps": 12, "current": 3, "layer": 0,
+        "palette": ["#f8f0c0"], "tags": [{"name": "shimmer", "from": 0, "to": 7}], "history": []});
+    project["frames"] = Value::Array(
+        (0..8)
+            .map(|i| {
+                let mut rgba = vec![0; 1024 * 1024 * 4];
+                rng.fill_bytes(&mut rgba);
+                for alpha in rgba.iter_mut().skip(3).step_by(4) {
+                    *alpha |= 0xc0; // translucent grain, with detail in all four channels
+                }
+                // Transparent top/bottom margins around the grain strip, as on a sprite sheet.
+                rgba[..16 * 1024 * 4].fill(0);
+                rgba[(1024 - 16) * 1024 * 4..].fill(0);
+                before.update(&rgba);
+                json!({"duration_ms": 80 + i, "layers": [
+                    {"name": "Grain", "visible": true, "opacity": 1.0, "pixels": b64.encode(rgba)}
+                ]})
+            })
+            .collect(),
+    );
+    let plain = serde_json::to_vec(&project).unwrap();
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&plain).unwrap();
+    let wire = gz.finish().unwrap();
+    eprintln!(
+        "export: {} JSON bytes, {} gzip bytes",
+        plain.len(),
+        wire.len()
+    );
+    assert!(plain.len() > 32 * 1024 * 1024 && wire.len() <= 32 * 1024 * 1024);
+    drop(plain);
+    let exported = app
+        .clone()
+        .oneshot(
+            Request::post("/api/projects/export-pp64")
+                .header("content-type", "application/json")
+                .header("content-encoding", "gzip")
+                .body(Body::from(wire))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(exported.status(), StatusCode::OK);
+    let archive = axum::body::to_bytes(exported.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap();
+    eprintln!(
+        "export: {} .pp64 bytes, source RGBA SHA-256 {:x}",
+        archive.len(),
+        before.clone().finalize()
+    );
+    assert!(
+        archive.len() > 32 * 1024 * 1024,
+        "fixture must cross the old import limit"
+    );
+
+    let imported = import_archive(app, &archive).await;
+    let reopened = &imported["data"];
+    assert!(
+        reopened == &project,
+        "frame order, channels or project metadata changed"
+    );
+    let mut after = Sha256::new();
+    for frame in reopened["frames"].as_array().unwrap() {
+        after.update(
+            b64.decode(frame["layers"][0]["pixels"].as_str().unwrap())
+                .unwrap(),
+        );
+    }
+    let digest = after.finalize();
+    assert_eq!(digest, before.finalize());
+    eprintln!("import: eight RGBA frames and metadata unchanged, readback SHA-256 {digest:x}");
+}
+
+#[tokio::test]
+async fn pp64_multipart_file_and_wire_budgets_are_independent() {
+    use axum::body::HttpBody;
+
+    let (st, _dir) = test_state(ConnectionMode::Mock);
+    let p = json!({"width": 1, "height": 1, "frames": [{"layers": [{"pixels": "AQIDBA=="}]}]});
+    let archive = crate::pp64::encode_pp64(&p).unwrap();
+    let size = archive.len();
+    let framing = archive_request(&[], "rom")
+        .body()
+        .size_hint()
+        .exact()
+        .unwrap() as usize;
+    let upload = |bytes: &[u8], file_limit, allowance| {
+        let app = Router::new()
+            .route(
+                "/api/projects/import-pp64",
+                archive_upload::route(file_limit, allowance),
+            )
+            .with_state(st.clone());
+        app.oneshot(archive_request(bytes, "rom")) // one nonempty part under a legacy name
+    };
+    let accepted = upload(&archive, size, framing).await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK);
+    let data: Value = serde_json::from_slice(
+        &axum::body::to_bytes(accepted.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(data["data"]["frames"][0]["layers"][0]["pixels"], "AQIDBA==");
+    for (file_limit, allowance) in [
+        (size - 1, framing + 1), // file over, wire fits
+        (size + 1, framing - 1), // framing over, wire fits
+        (size, framing - 1),     // whole wire over, with no Content-Length header
+    ] {
+        assert_eq!(
+            upload(&archive, file_limit, allowance)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+    let invalid = upload(b"not a project", size, framing).await.unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let data: Value = serde_json::from_slice(
+        &axum::body::to_bytes(invalid.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(data["detail"]
+        .as_str()
+        .unwrap()
+        .contains("invalid .pp64 archive"));
+    assert_eq!(
+        upload(&[], size, framing).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
 #[tokio::test]
 async fn project_wire_limit_and_legacy_json_are_unchanged() {
     let (st, _dir) = test_state(ConnectionMode::Mock);

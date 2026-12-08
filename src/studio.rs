@@ -1,3 +1,4 @@
+mod directions;
 mod revision_io;
 pub(crate) mod revisions;
 pub(crate) mod revision_view;
@@ -774,6 +775,7 @@ pub struct DirectionalPackReq {
     pub use_video: bool,
     pub init_bytes: Option<Vec<u8>>,
     pub turnaround_frames: Vec<Vec<u8>>,
+    pub turnaround_labels: Vec<String>,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
     pub grid_mode: bool,
@@ -5239,13 +5241,7 @@ impl StudioService {
         let s = &cfg.pipeline;
 
         let dirs: u32 = if req.directions >= 8 { 8 } else { 4 };
-        let labels: Vec<&str> = if dirs == 8 {
-            vec!["south", "south_east", "east", "north_east", "north", "north_west", "west", "south_west"]
-        } else if req.iso_diagonals {
-            vec!["south_east", "south_west", "north_west", "north_east"]
-        } else {
-            vec!["south", "east", "north", "west"]
-        };
+        let labels = directions::labels(dirs, req.iso_diagonals);
         let frames_per_dir = req.frames_per_dir.clamp(3, 12);
         let fps = req.fps.clamp(4, 24);
         let size = req.size.clamp(8, 512);
@@ -5304,144 +5300,57 @@ impl StudioService {
             (s.wan_shift - ((req.motion_gain - 1.0) as f64) * 0.8).clamp(6.8, 8.5)
         };
 
-        let mut dir_plates: Vec<RgbaImage> = Vec::with_capacity(dirs as usize);
-        let mut turnaround_raw_grid: Option<RgbaImage> = None;
-        let (grid_cols, grid_rows): (u32, u32) = if dirs == 8 { (4, 2) } else { (2, 2) };
-        if req.turnaround_frames.len() == dirs as usize {
-            for b in &req.turnaround_frames {
-                dir_plates.push(pipeline::decode(b)?);
-            }
+        let (grid_cols, grid_rows) = (dirs / 2, 2);
+        let assets_dir = cfg.assets_dir_path();
+
+        let (dir_plates, turnaround_raw_grid) = if !req.turnaround_frames.is_empty() || !req.turnaround_labels.is_empty() {
+            // Explicit timeline pixels win even when a raw reference was also supplied.
+            directions::check_order(&req.turnaround_labels, labels)?;
+            anyhow::ensure!(req.turnaround_frames.len() == labels.len(), "Timeline needs one frame per direction");
+            (req.turnaround_frames.iter().map(|b| pipeline::decode(b)).collect::<Result<Vec<_>>>()?, None)
         } else {
-            if let Some(sid) = source_id {
-                let sdir = sid.directory(&cfg.assets_dir_path())?;
-                if let Ok(mbytes) = std::fs::read(file_in(&sdir, "meta.json")?) {
-                    if let Ok(mval) = serde_json::from_slice::<Value>(&mbytes) {
-                        let source_view = View::select(&sdir, &mval, revisions::active(&mval))?;
-                        let is_turn = mval.get("kind").and_then(|v| v.as_str()) == Some("turnaround");
-                        let gc = mval.get("grid_cols").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                        let gr = mval.get("grid_rows").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                        if is_turn {
-                            let raw_files: Vec<String> = mval
-                                .get("raw_frame_files")
-                                .and_then(|v| v.as_array())
-                                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
-                                .unwrap_or_default();
-                            let sel_idx: Vec<usize> = mval
-                                .get("selected_indices")
-                                .and_then(|v| v.as_array())
-                                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|u| u as usize)).collect())
-                                .unwrap_or_default();
-                            if !raw_files.is_empty() && sel_idx.len() == dirs as usize {
-                                for &idx in &sel_idx {
-                                    if let Some(rf_name) = raw_files.get(idx) {
-                                        if let Ok(rb) = std::fs::read(source_view.file(rf_name)?) {
-                                            if let Ok(rim) = pipeline::decode(&rb) {
-                                                let bk = pipeline::dominant_border_color(&rim);
-                                                let k = pipeline::defringe_matte(&pipeline::chroma_key(&rim, Some(bk), use_tol, use_erode, "smart"), bk, 0.85);
-                                                dir_plates.push(pipeline::trim(&k, 0));
-                                            }
-                                        }
-                                    }
-                                }
-                            } else if gc == grid_cols && gr == grid_rows {
-                                if let Ok(sbytes) = std::fs::read(source_view.file("source.png")?) {
-                                    if let Ok(raw_grid) = pipeline::decode(&sbytes) {
-                                        turnaround_raw_grid = Some(raw_grid);
-                                        for i in 0..dirs {
-                                            if let Ok(fb) = std::fs::read(source_view.file(&format!("frame_{i:02}.png"))?) {
-                                                if let Ok(fim) = pipeline::decode(&fb) {
-                                                    dir_plates.push(fim);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if dir_plates.len() != dirs as usize {
-                dir_plates.clear();
-                turnaround_raw_grid = None;
-                let t_res = self
-                    .turnaround(TurnaroundReq {
-                        prompt: req.prompt.clone(),
-                        directions: dirs,
-                        size,
-                        colors,
-                        palette: req.palette.clone(),
-                        seed: Some(base_seed),
-                        style: req.style.clone(),
-                        era: req.era.clone(),
-                        shading: "auto".into(),
-                        color_space: req.color_space.clone(),
-                        dither_method: req.dither_method.clone(),
-                        outline: false,
-                        outline_mode: Some("none".into()),
-                        outline_color: None,
-                        image_bytes: req.init_bytes.clone(),
-                        strength: 0.65,
-                        keep_palette: true,
-                        raw_prompt: req.raw_prompt,
-                        custom_prompt: String::new(),
-                        negative_prompt: req.negative_prompt.clone(),
-                        original_resolution: req.original_resolution,
-                        anchor: eff_anchor.to_string(),
-                        stabilize: req.stabilize,
-                        key_tolerance: req.key_tolerance,
-                        erode_px: req.erode_px,
-                        non_humanoid: req.non_humanoid,
-                        source_asset_id: req.source_asset_id.clone(),
-                        iso_diagonals: req.iso_diagonals,
-                        mode: "auto".into(),
-                        video_size,
-                    })
-                    .await;
-                if let Ok(ref res) = t_res {
-                    let assets_dir = cfg.assets_dir_path();
-                    if let Some(tid) = res.get("id").and_then(|v| v.as_str()) {
-                        if let Ok(sbytes) = std::fs::read(revision_view::resolve_file(&assets_dir, tid, "source.png", Some(revisions::active(res)))?) {
-                            if let Ok(raw_grid) = pipeline::decode(&sbytes) {
-                                turnaround_raw_grid = Some(raw_grid);
-                            }
-                        }
-                    }
-                    let f_urls = res["frame_urls"].as_array().cloned().unwrap_or_default();
-                    for u in f_urls.iter().take(dirs as usize) {
-                        if let Ok(bytes) = std::fs::read(revision_view::resolve_url(&assets_dir, u.as_str().unwrap_or(""))?) {
-                            if let Ok(im) = pipeline::decode(&bytes) {
-                                dir_plates.push(im);
-                            }
-                        }
-                    }
-                }
-            }
-            if dir_plates.len() != dirs as usize {
-                if let Some(ref init_b) = req.init_bytes {
-                    dir_plates.clear();
-                    let init_im = pipeline::decode(init_b)?;
-                    for label in &labels {
-                        let mut pose = init_im.clone();
-                        if label.contains("west") {
-                            pose = imageops::flip_horizontal(&pose);
-                        } else if *label == "north" {
-                            for px in pose.pixels_mut() {
-                                if px[3] > 0 {
-                                    px[0] = (px[0] as f32 * 0.85) as u8;
-                                    px[1] = (px[1] as f32 * 0.85) as u8;
-                                    px[2] = (px[2] as f32 * 0.90) as u8;
-                                }
-                            }
-                        }
-                        dir_plates.push(pose);
-                    }
-                }
-            }
-        }
-        if dir_plates.len() != dirs as usize {
-            anyhow::bail!("Failed to prepare {dirs} directional plates");
-        }
+            let source = match source_id {
+                Some(sid) => Some(revisions::read_manifest(&sid.directory(&assets_dir)?)?),
+                None => None,
+            };
+            let turnaround = match source {
+                Some(rec) if rec["kind"] == "turnaround" => rec,
+                _ => self.turnaround(TurnaroundReq {
+                prompt: req.prompt.clone(),
+                directions: dirs,
+                size,
+                colors,
+                palette: req.palette.clone(),
+                seed: Some(base_seed),
+                style: req.style.clone(),
+                era: req.era.clone(),
+                shading: "auto".into(),
+                color_space: req.color_space.clone(),
+                dither_method: req.dither_method.clone(),
+                outline: false,
+                outline_mode: Some("none".into()),
+                outline_color: None,
+                image_bytes: req.init_bytes.clone(),
+                strength: 0.65,
+                keep_palette: true,
+                raw_prompt: req.raw_prompt,
+                custom_prompt: String::new(),
+                negative_prompt: req.negative_prompt.clone(),
+                original_resolution: req.original_resolution,
+                anchor: eff_anchor.to_string(),
+                stabilize: req.stabilize,
+                key_tolerance: req.key_tolerance,
+                erode_px: req.erode_px,
+                non_humanoid: req.non_humanoid,
+                source_asset_id: req.source_asset_id.clone(),
+                iso_diagonals: req.iso_diagonals,
+                mode: "auto".into(),
+                video_size,
+            }).await?,
+            };
+            let id = turnaround["id"].as_str().ok_or_else(|| anyhow::anyhow!("Missing turnaround ID"))?;
+            directions::turnaround_plates(&AssetId::parse(id)?.directory(&assets_dir)?, &turnaround, labels, use_tol, use_erode)?
+        };
 
         let mut shared_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut palette_locked = false;
@@ -6837,6 +6746,9 @@ fn pack_video_selection(
     let gif = pipeline::make_gif_with_durations(&out_frames, fps, Some(&beat_durations), gif_scale)?;
     Ok((out_frames, sheet_img, gif, beat_durations, fixed))
 }
+
+#[cfg(test)]
+mod directions_tests;
 
 #[cfg(test)]
 mod revision_tests;

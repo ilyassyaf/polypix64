@@ -575,6 +575,7 @@ pub struct DirectionalPackIn {
     pub use_video: bool,
     pub image_b64: Option<String>,
     pub turnaround_frames_b64: Vec<String>,
+    pub turnaround_labels: Vec<String>,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
     pub grid_mode: bool,
@@ -621,6 +622,7 @@ impl Default for DirectionalPackIn {
             use_video: true,
             image_b64: None,
             turnaround_frames_b64: vec![],
+            turnaround_labels: vec![],
             source_asset_id: None,
             iso_diagonals: false,
             grid_mode: true,
@@ -1240,6 +1242,7 @@ async fn api_animate_pack(
         && body.custom_prompt.trim().is_empty()
         && body.image_b64.as_deref().unwrap_or("").trim().is_empty()
         && body.turnaround_frames_b64.is_empty()
+        && body.source_asset_id.is_none()
     {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1252,9 +1255,7 @@ async fn api_animate_pack(
     };
     let mut turnaround_frames = Vec::with_capacity(body.turnaround_frames_b64.len());
     for f in &body.turnaround_frames_b64 {
-        if !f.trim().is_empty() {
-            turnaround_frames.push(decode_b64(f)?);
-        }
+        turnaround_frames.push(decode_b64(f)?);
     }
     st.studio
         .animate_directional_pack(crate::studio::DirectionalPackReq {
@@ -1296,6 +1297,7 @@ async fn api_animate_pack(
             use_video: body.use_video,
             init_bytes,
             turnaround_frames,
+            turnaround_labels: body.turnaround_labels,
             source_asset_id: body.source_asset_id,
             iso_diagonals: body.iso_diagonals,
             grid_mode: body.grid_mode,

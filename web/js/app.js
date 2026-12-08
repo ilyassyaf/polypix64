@@ -1800,10 +1800,18 @@ async function animate() {
       const packRaw = $('animPackDirs')?.value || '4';
       const isIsoPack = packRaw === '4_iso';
       const dirs = isIsoPack ? 4 : (parseInt(packRaw, 10) || 4);
-      let turnaround_frames_b64 = [];
-      if ($('animPackUseTurn')?.checked && state.project?.frames?.length === dirs) {
-        turnaround_frames_b64 = state.project.frames.map((_, i) => frameDataURL(i, 1));
+      const timeline = $('animPackUseTurn')?.checked;
+      const turnaround_labels = timeline ? state.project.frames.map(f => f.direction_label) : [];
+      if (timeline) {
+        const expected = dirs === 8 ? ['south','south_east','east','north_east','north','north_west','west','south_west']
+          : isIsoPack ? ['south_east','south_west','north_west','north_east'] : ['south','east','north','west'];
+        const aliases = { front: 'south', right: 'east', back: 'north', left: 'west' };
+        if (state.activeAsset?.kind !== 'turnaround' || turnaround_labels.length !== dirs ||
+            !turnaround_labels.every((v, i) => (aliases[v] || v) === expected[i])) {
+          throw new Error(`Timeline must be a turnaround ordered ${expected.join(', ')}. Load a matching turnaround or uncheck timeline.`);
+        }
       }
+      const fromCanvas = !timeline && $('animPackFromCanvas')?.checked;
       const rec = await api.animatePack({
         ...body,
         directions: dirs,
@@ -1811,14 +1819,15 @@ async function animate() {
         grid_mode: ($('animPackMode')?.value || 'grid') !== 'per_dir',
         frames_per_dir: parseInt($('animFrames').value, 10) || 6,
         use_video: packUseVid,
-        image_b64: $('animPackFromCanvas')?.checked ? frameDataURL() : null,
-        turnaround_frames_b64,
+        image_b64: fromCanvas ? frameDataURL() : null,
+        turnaround_frames_b64: timeline ? state.project.frames.map((_, i) => frameDataURL(i, 1)) : [],
+        turnaround_labels,
         loop: loopOn,
         loop_lock: loopOn && ($('animLoopLock')?.checked ?? true),
         motion_gain: parseFloat($('animGain').value),
         video_size: parseInt($('animVideoSize').value, 10),
         steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
-        source_asset_id: (($('animPackFromCanvas')?.checked || $('animPackUseTurn')?.checked) && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
+        source_asset_id: (fromCanvas && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
       });
       await useAnimation(rec);
       toast(`${rec.directions}-dir pack ready (${rec.frames} frames · ${(rec.tags || []).length} tags)`);
@@ -1999,6 +2008,7 @@ async function useAnimation(rec) {
     x.imageSmoothingEnabled = false;
     x.drawImage(img, 0, 0, w, h);
     p.frames.push({
+      direction_label: rec.kind === 'turnaround' ? rec.direction_labels?.[idx] : undefined,
       duration_ms: hasBeat ? durs[idx] : null,
       layers: [{ name: 'Layer 1', visible: true, opacity: 1, data: x.getImageData(0, 0, w, h).data }],
     });

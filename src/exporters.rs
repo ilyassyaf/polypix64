@@ -803,15 +803,20 @@ pub fn make_aseprite(
     Ok(header)
 }
 
+#[derive(Default)]
+pub struct BundleExtras<'a> {
+    pub palette: Option<&'a [String]>,
+    pub gif: Option<&'a [u8]>,
+    pub ase: Option<&'a [u8]>,
+    pub godot: Option<&'a str>,
+}
+
 pub fn make_zip_bundle(
     title: &str,
     frames: &[RgbaImage],
     sheet: &RgbaImage,
     atlas: &Value,
-    palette: Option<&[String]>,
-    gif_bytes: Option<&[u8]>,
-    ase_bytes: Option<&[u8]>,
-    godot_tres: Option<&str>,
+    extras: BundleExtras<'_>,
 ) -> Result<Vec<u8>> {
     let file_stem = crate::asset_paths::export_slug(title, ".tres");
     let mut buf = Cursor::new(Vec::new());
@@ -826,19 +831,19 @@ pub fn make_zip_bundle(
         zw.write_all(&pipeline::encode(sheet)?)?;
         zw.start_file("atlas.json", opts)?;
         zw.write_all(serde_json::to_string_pretty(atlas)?.as_bytes())?;
-        if let Some(pal) = palette.filter(|p| !p.is_empty()) {
+        if let Some(pal) = extras.palette.filter(|p| !p.is_empty()) {
             zw.start_file("palette.gpl", opts)?;
             zw.write_all(export_gpl(&title.replace(['\r', '\n'], " "), pal).as_bytes())?;
         }
-        if let Some(g) = gif_bytes {
+        if let Some(g) = extras.gif {
             zw.start_file("anim.gif", opts)?;
             zw.write_all(g)?;
         }
-        if let Some(a) = ase_bytes {
+        if let Some(a) = extras.ase {
             zw.start_file(format!("{file_stem}.ase"), opts)?;
             zw.write_all(a)?;
         }
-        if let Some(tres) = godot_tres {
+        if let Some(tres) = extras.godot {
             zw.start_file(format!("{file_stem}.tres"), opts)?;
             zw.write_all(tres.as_bytes())?;
         }
@@ -958,7 +963,7 @@ mod tests {
         assert!(webp.starts_with(b"RIFF"));
         assert_eq!(&webp[8..12], b"WEBP");
 
-        let zip_bytes = make_zip_bundle("knight", &frames, &sheet, &atlas, None, None, Some(&ase), None).unwrap();
+        let zip_bytes = make_zip_bundle("knight", &frames, &sheet, &atlas, BundleExtras { ase: Some(&ase), ..Default::default() }).unwrap();
         assert!(zip_bytes.starts_with(b"PK"));
     }
 

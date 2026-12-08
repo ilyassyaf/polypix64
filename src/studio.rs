@@ -5053,6 +5053,13 @@ impl StudioService {
 
     pub async fn export_animation(&self, req: ExportReq) -> Result<Value> {
         let cfg = self.config.read().await.clone();
+        // PNG/ASE/ZIP compression and disk writes are synchronous. Don't nest
+        // their stack use inside the async stdio dispatcher or block the reactor.
+        let studio = self.clone();
+        tokio::task::spawn_blocking(move || studio.encode_export(&cfg, req)).await?
+    }
+
+    fn encode_export(&self, cfg: &AppConfig, req: ExportReq) -> Result<Value> {
         if req.frames.is_empty() {
             bail!("no frames");
         }
@@ -5155,10 +5162,12 @@ impl StudioService {
                 &imgs,
                 &sheet,
                 &atlas,
-                req.palette.as_deref(),
-                Some(&gif),
-                Some(&ase),
-                Some(&godot_tres),
+                exporters::BundleExtras {
+                    palette: req.palette.as_deref(),
+                    gif: Some(&gif),
+                    ase: Some(&ase),
+                    godot: Some(&godot_tres),
+                },
             )?;
             files.push(("bundle.zip".into(), zb));
             has_zip = true;
@@ -5211,7 +5220,7 @@ impl StudioService {
 
         let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         let mut rec = self.store(
-            &cfg,
+            cfg,
             &aid,
             "export",
             title,

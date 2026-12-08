@@ -21,6 +21,68 @@ fn export(root: &Path, args: &[&str]) -> Vec<u8> {
 }
 
 #[test]
+fn mcp_stdio_exports_an_ordinary_named_archive() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let source = root.join("one.png");
+    RgbaImage::from_pixel(4, 4, Rgba([20, 80, 140, 255]))
+        .save(&source)
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_polypix64"))
+        .current_dir(root)
+        .env("POLYPIX_CONFIG", root.join("config.json"))
+        .env("POLYPIX_DATA", root.join("data"))
+        .env("POLYPIX_PROVIDER", "mock")
+        .args(["mcp", "--mock"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let msg = serde_json::json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{
+        "name":"export_asset", "arguments":{"name":"walk.v2", "format":"zip", "frame_paths":[source]}
+    }});
+    {
+        let mut input = child.stdin.take().unwrap();
+        writeln!(
+            input,
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
+        )
+        .unwrap();
+        writeln!(input, "{msg}").unwrap();
+    }
+    let got = child.wait_with_output().unwrap();
+    assert!(
+        got.status.success(),
+        "stdio exit {} after {} replies: {}",
+        got.status,
+        got.stdout.iter().filter(|&&b| b == b'\n').count(),
+        String::from_utf8_lossy(&got.stderr)
+    );
+    let rows: Vec<Value> = String::from_utf8(got.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let reply = rows
+        .iter()
+        .find(|v| v["id"] == 2)
+        .expect("missing tools/call reply");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let asset: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let zip = root
+        .join("data/assets")
+        .join(asset["id"].as_str().unwrap())
+        .join("bundle.zip");
+    let mut z = zip::ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+    assert!(z.by_name("walk.v2.ase").is_ok());
+}
+
+#[test]
 fn old_export_commands_preserve_named_outputs_and_sync_references() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

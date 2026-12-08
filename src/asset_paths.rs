@@ -49,7 +49,7 @@ impl<'a> AssetId<'a> {
 }
 
 // Do not follow existing links (including Windows junctions) underneath the chosen root.
-fn reject_link(path: &Path) -> Result<()> {
+pub(crate) fn reject_link(path: &Path) -> Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),

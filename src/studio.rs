@@ -1,4 +1,10 @@
+mod revision_io;
+pub(crate) mod revisions;
+pub(crate) mod revision_view;
+use revisions::{commit_new_version, Draft};
+use revision_view::View;
 use crate::asset_paths::{file_in, AssetId};
+
 use crate::cloud::CloudClient;
 use crate::comfy::{build_image_workflow, build_wan_workflow, detect_save_node, ComfyManager, WorkflowParams};
 use crate::config::{AppConfig, ConnectionMode};
@@ -543,6 +549,7 @@ impl Default for VideoReq {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct RepackVideoReq {
+    pub base_rev: Option<u64>,
     pub frames: Option<u32>,
     pub selected_indices: Option<Vec<usize>>,
     pub fps: Option<u32>,
@@ -578,6 +585,7 @@ pub struct RepackVideoReq {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct ReprocessReq {
+    pub base_rev: Option<u64>,
     // Common
     pub size: Option<u32>,
     pub height: Option<u32>,
@@ -803,13 +811,16 @@ fn random_seed(seed: Option<u64>) -> u64 {
 
 fn load_highres_source_asset(assets_dir: &Path, aid: &str) -> Result<Option<RgbaImage>> {
     let dir = AssetId::parse(aid)?.directory(assets_dir)?;
-    let raw_bytes = match std::fs::read(file_in(&dir, "source.png")?) {
-        Ok(b) => b,
+    if !file_in(&dir, "meta.json")?.try_exists()? { return Ok(None); }
+    let meta = revisions::read_manifest(&dir)?;
+    let view = View::select(&dir, &meta, revisions::active(&meta))?;
+    let raw_bytes = match std::fs::read(view.file("source.png")?) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let raw = pipeline::decode(&raw_bytes)?;
-    let ai_path = file_in(&dir, "ai_mask.png")?;
+    let ai_path = view.file("ai_mask.png")?;
     if ai_path.is_file() {
         if let Ok(m_bytes) = std::fs::read(&ai_path) {
             if let Ok(ai_mask) = pipeline::decode(&m_bytes) {
@@ -2862,16 +2873,17 @@ impl StudioService {
     pub async fn repack_video_asset(&self, aid: &str, req: RepackVideoReq) -> Result<Value> {
         validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
+        let (meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&cfg.assets_dir_path())?, req.base_rev).await?;
+        self.repack_from_draft(aid, cfg, meta, draft, req).await
+    }
+
+    async fn repack_from_draft(&self, aid: &str, cfg: AppConfig, mut meta: Value, draft: Draft, req: RepackVideoReq) -> Result<Value> {
         let aid_owned = aid.to_string();
         tokio::task::spawn_blocking(move || -> Result<Value> {
             let aid = aid_owned.as_str();
             let data_dir = cfg.data_dir_path();
             let assets_dir = cfg.assets_dir_path();
-            let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-            let meta_path = dir.join("meta.json");
-            let raw_meta = std::fs::read_to_string(&meta_path)
-                .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-            let mut meta: Value = serde_json::from_str(&raw_meta)?;
+            let dir = draft.path();
         let raw_files: Vec<String> = meta
             .get("raw_frame_files")
             .and_then(|v| v.as_array())
@@ -2882,8 +2894,8 @@ impl StudioService {
         }
         let mut raw_frames = Vec::with_capacity(raw_files.len());
         for f in &raw_files {
-            let bytes = std::fs::read(file_in(&dir, f)?)?;
-                        raw_frames.push(pipeline::decode(&bytes)?);
+            let bytes = std::fs::read(revision_view::data_file(dir, f)?)?;
+            raw_frames.push(pipeline::decode(&bytes)?);
         }
 
         let motion = meta
@@ -2963,7 +2975,7 @@ impl StudioService {
         let explicit_key = parse_opt_key_color(Some(&key_color_str));
         let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
         let matte_mask = resolve_matte_mask(
-            &dir,
+            dir,
             req.matte_mask_b64.as_deref(),
             req.clear_matte_mask.unwrap_or(false),
         )?;
@@ -3032,7 +3044,7 @@ impl StudioService {
             anyhow::bail!("No valid frame indices selected");
         }
         let ai_masks = resolve_ai_video_masks(
-            &dir,
+            dir,
             req.ai_masks_b64.as_deref(),
             selected_indices.len(),
         )?;
@@ -3093,8 +3105,6 @@ impl StudioService {
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
 
-        ensure_v1_snapshot(&dir, &mut meta)?;
-
         let mut derived: Vec<(String, Vec<u8>)> = vec![
             ("sheet.png".into(), pipeline::encode(&sheet_img)?),
             ("anim.gif".into(), gif),
@@ -3140,7 +3150,7 @@ impl StudioService {
             obj.insert("frame_files".into(), json!(owned_names));
             obj.insert("selected_indices".into(), json!(selected_indices));
         }
-        commit_new_version(&dir, &mut meta, derived, req.label.as_deref())?;
+        commit_new_version(draft, &mut meta, derived, req.label.as_deref())?;
         Ok(to_public(&assets_dir, meta))
         })
         .await?
@@ -3153,11 +3163,8 @@ impl StudioService {
         let cfg = self.config.read().await.clone();
         let s = &cfg.pipeline;
         let assets_dir = cfg.assets_dir_path();
-        let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-        let meta_path = dir.join("meta.json");
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
+        let (mut meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&assets_dir)?, None).await?;
+        let dir = draft.path();
 
         let mut raw_files: Vec<String> = meta
             .get("raw_frame_files")
@@ -3168,7 +3175,7 @@ impl StudioService {
             .last()
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Asset {aid} has no raw orbit frames to continue"))?;
-        let last_bytes = std::fs::read(file_in(&dir, &last_name)?)?;
+        let last_bytes = std::fs::read(revision_view::data_file(dir, &last_name)?)?;
         let last_raw = pipeline::decode(&last_bytes)?;
 
         let vp = meta
@@ -3257,10 +3264,8 @@ impl StudioService {
             obj.insert("raw_frame_files".into(), json!(raw_files));
             obj.insert("selected_indices".into(), json!(new_indices));
         }
-        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
-
-        self.repack_video_asset(
-            aid,
+        self.repack_from_draft(
+            aid, cfg, meta, draft,
             RepackVideoReq {
                 selected_indices: Some(new_indices),
                 fps: Some(fps),
@@ -3277,10 +3282,7 @@ impl StudioService {
         validate_asset_id(aid)?;
         let cfg = self.config.read().await.clone();
         let assets_dir = cfg.assets_dir_path();
-        let meta_path = file_in(&AssetId::parse(aid)?.directory(&assets_dir)?, "meta.json")?;
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let pre_meta: Value = serde_json::from_str(&raw_meta)?;
+        let (pre_meta, draft) = revisions::begin(AssetId::parse(aid)?.directory(&assets_dir)?, req.base_rev).await?;
         let kind = pre_meta
             .get("kind")
             .and_then(|v| v.as_str())
@@ -3294,9 +3296,10 @@ impl StudioService {
                 .is_some_and(|a| !a.is_empty())
         {
             return self
-                .repack_video_asset(
-                    aid,
+                .repack_from_draft(
+                    aid, cfg, pre_meta, draft,
                     RepackVideoReq {
+                        base_rev: req.base_rev,
                         frames: req.frames,
                         selected_indices: req.selected_indices,
                         fps: req.fps,
@@ -3333,7 +3336,7 @@ impl StudioService {
 
         // Option C: if AI (BEN3) is requested without a browser ONNX mask or cached mask, try ComfyUI BEN3 node
         let mut req = req;
-        let pre_dir = AssetId::parse(aid)?.directory(&assets_dir)?;
+        let pre_dir = draft.path();
         if req.key_mode.as_deref() == Some("ai_ben3")
             && req.ai_mask_b64.is_none()
             && !pre_dir.join("ai_mask.png").exists()
@@ -3356,7 +3359,7 @@ impl StudioService {
         tokio::task::spawn_blocking(move || -> Result<Value> {
             let aid = aid_owned.as_str();
             let data_dir = cfg.data_dir_path();
-            let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
+            let dir = draft.path();
             let mut meta = pre_meta;
             let s = &cfg.pipeline;
 
@@ -3419,11 +3422,11 @@ impl StudioService {
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
                 let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
                 let matte_mask = resolve_matte_mask(
-                    &dir,
+                    dir,
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
-                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
+                let ai_mask = resolve_ai_mask(dir, req.ai_mask_b64.as_deref())?;
                 let use_tol = req.key_tolerance.unwrap_or_else(|| m_u32("key_tolerance", s.key_tolerance));
                 let use_erode = req.erode_px.unwrap_or_else(|| m_u32("erode_px", s.erode_px));
                 let maj = req.majority_passes.unwrap_or_else(|| m_u32("majority_passes", 1));
@@ -3465,7 +3468,6 @@ impl StudioService {
                 derived.push(("sprite.png".into(), pipeline::encode(&art)?));
                 derived.push(("preview.png".into(), pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?));
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("size".into(), json!(w));
                     obj.insert("width".into(), json!(art.width()));
@@ -3533,7 +3535,6 @@ impl StudioService {
                 derived.push(("tile.png".into(), pipeline::encode(&tile)?));
                 derived.push(("preview.png".into(), pipeline::encode(&pipeline::tile_preview(&tile, 3, prev_scale, &preview_layout))?));
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("size".into(), json!(size));
                     obj.insert("width".into(), json!(tile.width()));
@@ -3624,7 +3625,6 @@ impl StudioService {
                 derived.push(("iso_tile.tsx".into(), tsx.into_bytes()));
                 derived.push(("iso_tileset.tres".into(), tres.into_bytes()));
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("size".into(), json!(tile_w));
                     obj.insert("tile_width".into(), json!(tile_w));
@@ -3704,7 +3704,6 @@ impl StudioService {
                 derived.push(("preview.png".into(), pipeline::encode(&res.preview)?));
                 derived.push(("autotile.json".into(), autotile_json));
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("size".into(), json!(size));
                     obj.insert("tile_size".into(), json!(res.tile_size));
@@ -3740,7 +3739,7 @@ impl StudioService {
                     .unwrap_or_default();
                 let mut variant_raws = Vec::with_capacity(var_names.len());
                 for vf in &var_names {
-                    if let Ok(vb) = std::fs::read(dir.join(vf)) {
+                    if let Ok(vb) = std::fs::read(revision_view::data_file(dir, vf)?) {
                         variant_raws.push(pipeline::decode(&vb)?);
                     }
                 }
@@ -3803,7 +3802,6 @@ impl StudioService {
                 derived.push(("biome.tsx".into(), composed.tsx.into_bytes()));
                 derived.push(("biome_tileset.tres".into(), composed.tres.into_bytes()));
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("size".into(), json!(size));
                     obj.insert("tile_size".into(), json!(size));
@@ -3886,11 +3884,11 @@ impl StudioService {
                 let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
                 let matte_mask = resolve_matte_mask(
-                    &dir,
+                    dir,
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
-                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
+                let ai_mask = resolve_ai_mask(dir, req.ai_mask_b64.as_deref())?;
                 let mut keyed_work = if key_mode == "ai_ben3" {
                     if let Some(ref am) = ai_mask {
                         pipeline::apply_ai_alpha_matte(&raw, am, pipeline::tol_to_ai_alpha_threshold(use_tol), use_erode)
@@ -3951,7 +3949,6 @@ impl StudioService {
                 derived.push(("sprite.png".into(), pipeline::encode(&art)?));
                 derived.push(("preview.png".into(), pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?));
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("size".into(), json!(w));
                     obj.insert("width".into(), json!(art.width()));
@@ -4012,11 +4009,11 @@ impl StudioService {
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
                 let key_color_saved = if explicit_key.is_some() { key_color_str.clone() } else { "auto".into() };
                 let matte_mask = resolve_matte_mask(
-                    &dir,
+                    dir,
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
-                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
+                let ai_mask = resolve_ai_mask(dir, req.ai_mask_b64.as_deref())?;
                 let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
                 let mut keyed = if key_mode == "ai_ben3" {
                     if let Some(ref am) = ai_mask {
@@ -4096,7 +4093,6 @@ impl StudioService {
                     derived.push((fnm, pipeline::encode(f)?));
                 }
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("frames".into(), json!(out_frames.len()));
                     obj.insert("fps".into(), json!(fps));
@@ -4171,11 +4167,11 @@ impl StudioService {
                 let key_color_str = req.key_color.clone().unwrap_or_else(|| m_str("key_color", "auto"));
                 let explicit_key = parse_opt_key_color(Some(&key_color_str));
                 let matte_mask = resolve_matte_mask(
-                    &dir,
+                    dir,
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
-                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
+                let ai_mask = resolve_ai_mask(dir, req.ai_mask_b64.as_deref())?;
                 let bg_key = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(&raw));
                 let mut keyed = if key_mode == "ai_ben3" {
                     if let Some(ref am) = ai_mask {
@@ -4245,7 +4241,6 @@ impl StudioService {
                     derived.push((fnm, pipeline::encode(f)?));
                 }
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("frames".into(), json!(out_frames.len()));
                     obj.insert("fps".into(), json!(fps));
@@ -4284,11 +4279,11 @@ impl StudioService {
                 let key_mode = req.key_mode.clone().unwrap_or_else(|| m_str("key_mode", "smart"));
                 let key_color_str = req.key_color.clone().or_else(|| bg.clone()).unwrap_or_else(|| "auto".into());
                 let matte_mask = resolve_matte_mask(
-                    &dir,
+                    dir,
                     req.matte_mask_b64.as_deref(),
                     req.clear_matte_mask.unwrap_or(false),
                 )?;
-                let ai_mask = resolve_ai_mask(&dir, req.ai_mask_b64.as_deref())?;
+                let ai_mask = resolve_ai_mask(dir, req.ai_mask_b64.as_deref())?;
                 if remove_bg {
                     let key = parse_opt_key_color(Some(&key_color_str));
                     let raw_copy = img.clone();
@@ -4351,7 +4346,6 @@ impl StudioService {
                 derived.push(("sprite.png".into(), pipeline::encode(&art)?));
                 derived.push(("preview.png".into(), pipeline::encode(&pipeline::checker_preview(&art, preview_scale))?));
 
-                ensure_v1_snapshot(&dir, &mut meta)?;
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert("size".into(), json!(width));
                     obj.insert("width".into(), json!(art.width()));
@@ -4380,101 +4374,29 @@ impl StudioService {
             other => bail!("Asset kind '{other}' does not support raw reprocessing"),
         }
 
-        commit_new_version(&dir, &mut meta, derived, req.label.as_deref())?;
+        commit_new_version(draft, &mut meta, derived, req.label.as_deref())?;
         Ok(to_public(&assets_dir, meta))
         })
         .await?
     }
 
-    pub async fn activate_asset_version(&self, aid: &str, v: u32) -> Result<Value> {
-        validate_asset_id(aid)?;
-        let cfg = self.config.read().await.clone();
-        let assets_dir = cfg.assets_dir_path();
-        let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-        let meta_path = dir.join("meta.json");
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
-
-        let params = meta
-            .get("versions")
-            .and_then(|arr| arr.as_array())
-            .and_then(|arr| arr.iter().find(|item| item.get("v").and_then(|x| x.as_u64()) == Some(v as u64)))
-            .and_then(|item| item.get("params").cloned())
-            .ok_or_else(|| anyhow::anyhow!("Version v{v} not found for asset {aid}"))?;
-
-        let vdir = dir.join("versions").join(format!("v{v}"));
-        if !vdir.is_dir() {
-            bail!("Version directory v{v} missing on disk");
-        }
-        clear_derived_files(&dir)?;
-        copy_derived_files(&vdir, &dir)?;
-        apply_version_params(&mut meta, &params);
-        let next_rev = meta.get("rev").and_then(|x| x.as_u64()).unwrap_or(1) + 1;
-        if let Some(obj) = meta.as_object_mut() {
-            obj.insert("active_version".into(), json!(v));
-            obj.insert("rev".into(), json!(next_rev));
-        }
-        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
-        Ok(to_public(&assets_dir, meta))
+    pub async fn activate_asset_version(&self, aid: &str, v: u32, base_rev: Option<u64>) -> Result<Value> {
+        self.change_version(aid, v, false, base_rev).await
     }
 
-    pub async fn delete_asset_version(&self, aid: &str, v: u32) -> Result<Value> {
+    pub async fn delete_asset_version(&self, aid: &str, v: u32, base_rev: Option<u64>) -> Result<Value> {
+        self.change_version(aid, v, true, base_rev).await
+    }
+
+    async fn change_version(&self, aid: &str, v: u32, delete: bool, base_rev: Option<u64>) -> Result<Value> {
         validate_asset_id(aid)?;
-        let cfg = self.config.read().await.clone();
-        let assets_dir = cfg.assets_dir_path();
-        let dir = AssetId::parse(aid)?.directory(&assets_dir)?;
-        let meta_path = dir.join("meta.json");
-        let raw_meta = std::fs::read_to_string(&meta_path)
-            .map_err(|_| anyhow::anyhow!("Asset {aid} not found"))?;
-        let mut meta: Value = serde_json::from_str(&raw_meta)?;
-
-        let cur_active = meta.get("active_version").and_then(|x| x.as_u64()).unwrap_or(1) as u32;
-        let versions_arr = meta
-            .get("versions")
-            .and_then(|x| x.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if versions_arr.len() <= 1 {
-            bail!("Cannot delete the only remaining version");
-        }
-        let pos = versions_arr
-            .iter()
-            .position(|item| item.get("v").and_then(|x| x.as_u64()) == Some(v as u64))
-            .ok_or_else(|| anyhow::anyhow!("Version v{v} not found"))?;
-
-        let mut remaining = versions_arr;
-        remaining.remove(pos);
-
-        let vdir = dir.join("versions").join(format!("v{v}"));
-        if vdir.is_dir() {
-            let _ = std::fs::remove_dir_all(&vdir);
-        }
-
-        if let Some(obj) = meta.as_object_mut() {
-            obj.insert("versions".into(), Value::Array(remaining.clone()));
-        }
-
-        if cur_active == v {
-            let fallback_idx = pos.saturating_sub(1).min(remaining.len() - 1);
-            let fallback = &remaining[fallback_idx];
-            let fb_v = fallback.get("v").and_then(|x| x.as_u64()).unwrap_or(1) as u32;
-            let fb_params = fallback.get("params").cloned().unwrap_or_else(|| json!({}));
-            let fb_dir = dir.join("versions").join(format!("v{fb_v}"));
-            if fb_dir.is_dir() {
-                clear_derived_files(&dir)?;
-                copy_derived_files(&fb_dir, &dir)?;
-            }
-            apply_version_params(&mut meta, &fb_params);
-            let next_rev = meta.get("rev").and_then(|x| x.as_u64()).unwrap_or(1) + 1;
-            if let Some(obj) = meta.as_object_mut() {
-                obj.insert("active_version".into(), json!(fb_v));
-                obj.insert("rev".into(), json!(next_rev));
-            }
-        }
-
-        std::fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
-        Ok(to_public(&assets_dir, meta))
+        let assets = self.config.read().await.assets_dir_path();
+        let asset = AssetId::parse(aid)?.directory(&assets)?;
+        let expected = revisions::capture_revision(&asset, base_rev)?;
+        tokio::task::spawn_blocking(move || {
+            let meta = revisions::update_history(&asset, expected, v, delete)?;
+            Ok(to_public(&assets, meta))
+        }).await?
     }
 
     pub async fn turnaround(&self, req: TurnaroundReq) -> Result<Value> {
@@ -5394,6 +5316,7 @@ impl StudioService {
                 let sdir = sid.directory(&cfg.assets_dir_path())?;
                 if let Ok(mbytes) = std::fs::read(file_in(&sdir, "meta.json")?) {
                     if let Ok(mval) = serde_json::from_slice::<Value>(&mbytes) {
+                        let source_view = View::select(&sdir, &mval, revisions::active(&mval))?;
                         let is_turn = mval.get("kind").and_then(|v| v.as_str()) == Some("turnaround");
                         let gc = mval.get("grid_cols").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                         let gr = mval.get("grid_rows").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
@@ -5411,7 +5334,7 @@ impl StudioService {
                             if !raw_files.is_empty() && sel_idx.len() == dirs as usize {
                                 for &idx in &sel_idx {
                                     if let Some(rf_name) = raw_files.get(idx) {
-                                        if let Ok(rb) = std::fs::read(file_in(&sdir, rf_name)?) {
+                                        if let Ok(rb) = std::fs::read(source_view.file(rf_name)?) {
                                             if let Ok(rim) = pipeline::decode(&rb) {
                                                 let bk = pipeline::dominant_border_color(&rim);
                                                 let k = pipeline::defringe_matte(&pipeline::chroma_key(&rim, Some(bk), use_tol, use_erode, "smart"), bk, 0.85);
@@ -5421,11 +5344,11 @@ impl StudioService {
                                     }
                                 }
                             } else if gc == grid_cols && gr == grid_rows {
-                                if let Ok(sbytes) = std::fs::read(file_in(&sdir, "source.png")?) {
+                                if let Ok(sbytes) = std::fs::read(source_view.file("source.png")?) {
                                     if let Ok(raw_grid) = pipeline::decode(&sbytes) {
                                         turnaround_raw_grid = Some(raw_grid);
                                         for i in 0..dirs {
-                                            if let Ok(fb) = std::fs::read(file_in(&sdir, &format!("frame_{i:02}.png"))?) {
+                                            if let Ok(fb) = std::fs::read(source_view.file(&format!("frame_{i:02}.png"))?) {
                                                 if let Ok(fim) = pipeline::decode(&fb) {
                                                     dir_plates.push(fim);
                                                 }
@@ -5478,7 +5401,7 @@ impl StudioService {
                 if let Ok(ref res) = t_res {
                     let assets_dir = cfg.assets_dir_path();
                     if let Some(tid) = res.get("id").and_then(|v| v.as_str()) {
-                        if let Ok(sbytes) = std::fs::read(assets_dir.join(tid).join("source.png")) {
+                        if let Ok(sbytes) = std::fs::read(revision_view::resolve_file(&assets_dir, tid, "source.png", Some(revisions::active(res)))?) {
                             if let Ok(raw_grid) = pipeline::decode(&sbytes) {
                                 turnaround_raw_grid = Some(raw_grid);
                             }
@@ -5486,9 +5409,7 @@ impl StudioService {
                     }
                     let f_urls = res["frame_urls"].as_array().cloned().unwrap_or_default();
                     for u in f_urls.iter().take(dirs as usize) {
-                        let rel = u.as_str().unwrap_or("").trim_start_matches("/files/");
-                        let rel_clean = rel.split('?').next().unwrap_or(rel);
-                        if let Ok(bytes) = std::fs::read(assets_dir.join(rel_clean)) {
+                        if let Ok(bytes) = std::fs::read(revision_view::resolve_url(&assets_dir, u.as_str().unwrap_or(""))?) {
                             if let Ok(im) = pipeline::decode(&bytes) {
                                 dir_plates.push(im);
                             }
@@ -5985,12 +5906,13 @@ impl StudioService {
         let id = AssetId::parse(aid)?;
         for (name, _) in &files { crate::asset_paths::validate_filename(name)?; }
         let assets = cfg.assets_dir_path();
-        std::fs::create_dir_all(&assets)?;
         let dir = id.directory(&assets)?;
-        // IDs are generated by the service. A collision must never overwrite another asset.
+        let _lock = revisions::claim_new_asset(&dir)?;
         std::fs::create_dir(&dir)?;
         for (name, bytes) in files {
-            std::fs::write(file_in(&dir, name)?, bytes)?;
+            let mut file = std::fs::File::create_new(revision_view::data_file(&dir, name)?)?;
+            std::io::Write::write_all(&mut file, &bytes)?;
+            file.sync_all()?;
         }
         let mut m = meta.as_object().cloned().unwrap_or_default();
         m.insert("id".into(), json!(aid));
@@ -5998,9 +5920,11 @@ impl StudioService {
         m.insert("title".into(), json!(title));
         m.insert("created".into(), json!(chrono::Utc::now().timestamp_millis() as f64 / 1000.0));
         m.insert("provider".into(), json!(cfg.comfy.mode.as_str()));
-        let full = Value::Object(m);
-        std::fs::write(file_in(&dir, "meta.json")?, serde_json::to_string_pretty(&full)?)?;
-        Ok(to_public(&cfg.assets_dir_path(), full))
+        let mut full = Value::Object(m);
+        revision_view::record_files(&dir, &mut full)?;
+        revision_io::switch_manifest(&dir, &full)?;
+        revision_io::sync_dir(&assets)?;
+        Ok(to_public(&assets, full))
     }
 
     pub async fn list_assets(&self, limit: usize, kind: Option<&str>) -> Vec<Value> {
@@ -6055,35 +5979,23 @@ impl StudioService {
         Some(to_public(&assets_dir, v))
     }
 
-    pub async fn delete_asset(&self, aid: &str) -> bool {
-        let Ok(id) = AssetId::parse(aid) else { return false; };
-        let assets_dir = {
-            let cfg = self.config.read().await;
-            cfg.assets_dir_path()
-        };
-        let Ok(dir) = id.directory(&assets_dir) else { return false; };
-        let Ok(meta) = file_in(&dir, "meta.json") else { return false; };
-        let Some(record) = std::fs::read(meta).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false; };
-        if record.get("id").and_then(Value::as_str) != Some(aid) { return false; }
-        std::fs::remove_dir_all(dir).is_ok()
+    pub async fn delete_asset(&self, aid: &str, base_rev: Option<u64>) -> Result<bool> {
+        validate_asset_id(aid)?;
+        let asset = AssetId::parse(aid)?.directory(&self.config.read().await.assets_dir_path())?;
+        if base_rev.is_none() && !file_in(&asset, "meta.json")?.try_exists()? { return Ok(false); }
+        let expected = revisions::capture_revision(&asset, base_rev)?;
+        tokio::task::spawn_blocking(move || revisions::remove_asset(&asset, expected)).await??;
+        Ok(true)
     }
 }
 
 pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
     let aid = meta.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let dir = assets_dir.join(&aid);
-    let mut files: Vec<String> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for e in entries.flatten() {
-            if !e.path().is_file() {
-                continue;
-            }
-            if let Some(n) = e.file_name().to_str() {
-                files.push(n.to_string());
-            }
-        }
-    }
-    files.sort();
+    let files: Vec<String> = meta.get("files").and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_else(|| AssetId::parse(&aid).and_then(|id| id.directory(assets_dir))
+            .and_then(|dir| View::select(&dir, &meta, revisions::active(&meta)))
+            .and_then(|v| v.names()).unwrap_or_default());
 
     let has = |name: &str| files.iter().any(|f| f == name);
     let frame_files: Vec<String> = meta
@@ -6097,7 +6009,7 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         .is_some_and(|a| !a.is_empty());
 
     let rev = meta.get("rev").and_then(|v| v.as_u64()).unwrap_or(1);
-    let q = if rev > 1 { format!("?v={rev}") } else { String::new() };
+    let q = format!("?v={rev}&version={}", revisions::active(&meta));
 
     let primary = if has("sprite.png") {
         format!("/files/{aid}/sprite.png{q}")
@@ -6120,6 +6032,8 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
     };
 
     if let Some(obj) = meta.as_object_mut() {
+        obj.entry("rev").or_insert(json!(1));
+        obj.entry("active_version").or_insert(json!(1));
         obj.insert("files".into(), json!(files));
         obj.insert("url".into(), json!(primary));
         obj.insert("can_reprocess".into(), json!(can_reprocess));
@@ -6136,7 +6050,7 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
             obj.insert("sheet_url".into(), json!(format!("/files/{aid}/sheet.png{q}")));
         }
         if has("source.png") {
-            obj.insert("source_url".into(), json!(format!("/files/{aid}/source.png")));
+            obj.insert("source_url".into(), json!(format!("/files/{aid}/source.png{q}")));
         }
         if has("tileset.png") {
             obj.insert("tileset_url".into(), json!(format!("/files/{aid}/tileset.png{q}")));
@@ -6162,11 +6076,16 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         }
         let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}{q}")).collect();
         obj.insert("frame_urls".into(), json!(frame_urls));
+        if let Some(plates) = obj.get_mut("plate_urls").and_then(Value::as_array_mut) {
+            for url in plates {
+                if let Some(path) = url.as_str() { *url = json!(format!("{}{q}", path.split('?').next().unwrap_or(path))); }
+            }
+        }
         if let Some(raw_files) = obj.get("raw_frame_files").and_then(|v| v.as_array()) {
             let raw_urls: Vec<String> = raw_files
                 .iter()
                 .filter_map(|v| v.as_str())
-                .map(|f| format!("/files/{aid}/{f}"))
+                .map(|f| format!("/files/{aid}/{f}{q}"))
                 .collect();
             obj.insert("raw_frame_urls".into(), json!(raw_urls));
         }
@@ -6175,7 +6094,7 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
 }
 
 fn validate_asset_id(aid: &str) -> Result<()> {
-    crate::asset_paths::AssetId::parse(aid).map(|_| ())
+    AssetId::parse(aid).map(|_| ())
 }
 
 fn parse_opt_key_color(opt: Option<&str>) -> Option<pipeline::Rgb> {
@@ -6190,7 +6109,10 @@ fn parse_opt_key_color(opt: Option<&str>) -> Option<pipeline::Rgb> {
 fn resolve_matte_mask(dir: &Path, mask_b64: Option<&str>, clear: bool) -> Result<Option<RgbaImage>> {
     let path = dir.join("matte_mask.png");
     if clear {
-        let _ = std::fs::remove_file(&path);
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            result => result?,
+        }
         return Ok(None);
     }
     if let Some(raw_b64) = mask_b64 {
@@ -6667,19 +6589,11 @@ fn compose_biome_from_raw(
     })
 }
 
-fn is_raw_or_meta_file(name: &str) -> bool {
-    matches!(
-        name,
-        "meta.json"
-            | "source.png"
-            | "before.png"
-            | "mask.png"
-            | "start_plate.png"
-            | "ai_mask.png"
-            | "matte_mask.png"
-    ) || (name.starts_with("raw_") && name.ends_with(".png"))
-        || (name.starts_with("ai_mask_") && name.ends_with(".png"))
-}
+
+
+const FORMERLY_SHARED: &[&str] = &[
+    "directions", "direction_labels", "raw_frame_files", "raw_frame_count", "video_frames", "frames_per_dir", "tags",
+];
 
 const IMMUTABLE_META_KEYS: &[&str] = &[
     "id",
@@ -6706,24 +6620,18 @@ const IMMUTABLE_META_KEYS: &[&str] = &[
     "from_canvas",
     "reference_locked",
     "locked_palette",
-    "directions",
-    "direction_labels",
     "model",
-    "raw_frame_files",
-    "raw_frame_count",
-    "video_frames",
     "raw_variant_files",
     "has_raw_props",
     "variants",
     "loop_lock",
     "directional_pack",
     "non_humanoid",
-    "frames_per_dir",
-    "tags",
     "backdrop",
     "versions",
     "active_version",
     "next_version",
+    "revision_layout",
     "rev",
     "warnings",
     "elapsed",
@@ -6820,112 +6728,7 @@ fn make_version_label(kind: &str, meta: &Value) -> String {
     parts.join(" · ")
 }
 
-fn copy_derived_files(from_dir: &Path, to_dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(to_dir)?;
-    for entry in std::fs::read_dir(from_dir)?.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if let Some(name) = entry.file_name().to_str() {
-            if !is_raw_or_meta_file(name) {
-                std::fs::copy(&path, to_dir.join(name))?;
-            }
-        }
-    }
-    Ok(())
-}
 
-fn clear_derived_files(dir: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(dir)?.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if let Some(name) = entry.file_name().to_str() {
-            if !is_raw_or_meta_file(name) {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn ensure_v1_snapshot(dir: &Path, meta: &mut Value) -> Result<()> {
-    let has_versions = meta
-        .get("versions")
-        .and_then(|v| v.as_array())
-        .is_some_and(|a| !a.is_empty());
-    if has_versions {
-        return Ok(());
-    }
-    let v1_dir = dir.join("versions").join("v1");
-    copy_derived_files(dir, &v1_dir)?;
-    let kind = meta.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let label = make_version_label(&kind, meta);
-    let created = meta
-        .get("created")
-        .and_then(|v| v.as_f64())
-        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis() as f64 / 1000.0);
-    let params = extract_version_params(meta);
-    if let Some(obj) = meta.as_object_mut() {
-        obj.insert(
-            "versions".into(),
-            json!([{ "v": 1, "label": label, "created": created, "params": params }]),
-        );
-        obj.insert("active_version".into(), json!(1));
-        obj.insert("next_version".into(), json!(2));
-    }
-    Ok(())
-}
-
-fn commit_new_version(
-    dir: &Path,
-    meta: &mut Value,
-    derived_files: Vec<(String, Vec<u8>)>,
-    custom_label: Option<&str>,
-) -> Result<u32> {
-    ensure_v1_snapshot(dir, meta)?;
-    let new_v = meta.get("next_version").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
-    let vdir = dir.join("versions").join(format!("v{new_v}"));
-    std::fs::create_dir_all(&vdir)?;
-    for (name, bytes) in &derived_files {
-        std::fs::write(file_in(&vdir, name)?, bytes)?;
-    }
-    clear_derived_files(dir)?;
-    for (name, bytes) in &derived_files {
-        std::fs::write(file_in(dir, name)?, bytes)?;
-    }
-
-    let kind = meta.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let label = custom_label
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| make_version_label(&kind, meta));
-    let params = extract_version_params(meta);
-    let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
-    let next_rev = meta.get("rev").and_then(|v| v.as_u64()).unwrap_or(1) + 1;
-
-    if let Some(obj) = meta.as_object_mut() {
-        let mut arr = obj
-            .get("versions")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        arr.push(json!({
-            "v": new_v,
-            "label": label,
-            "created": now,
-            "params": params,
-        }));
-        obj.insert("versions".into(), Value::Array(arr));
-        obj.insert("active_version".into(), json!(new_v));
-        obj.insert("next_version".into(), json!(new_v + 1));
-        obj.insert("rev".into(), json!(next_rev));
-    }
-    std::fs::write(dir.join("meta.json"), serde_json::to_string_pretty(meta)?)?;
-    Ok(new_v)
-}
 
 #[allow(clippy::too_many_arguments)]
 fn pack_video_selection(
@@ -7034,6 +6837,9 @@ fn pack_video_selection(
     let gif = pipeline::make_gif_with_durations(&out_frames, fps, Some(&beat_durations), gif_scale)?;
     Ok((out_frames, sheet_img, gif, beat_durations, fixed))
 }
+
+#[cfg(test)]
+mod revision_tests;
 
 #[cfg(test)]
 mod tests {
@@ -7179,8 +6985,8 @@ mod tests {
         assert_eq!(res16["tile_count"], 16);
         assert_eq!(res16["width"], 128);
         assert_eq!(res16["height"], 128);
-        assert!(res16["tileset_url"].as_str().unwrap().ends_with("/tileset.png"));
-        assert!(res16["autotile_json_url"].as_str().unwrap().ends_with("/autotile.json"));
+        assert!(res16["tileset_url"].as_str().unwrap().split('?').next().unwrap().ends_with("/tileset.png"));
+        assert!(res16["autotile_json_url"].as_str().unwrap().split('?').next().unwrap().ends_with("/autotile.json"));
 
         let res47 = studio
             .autotile(AutotileReq {
@@ -7229,9 +7035,9 @@ mod tests {
         assert_eq!(res16["layout"], "16");
         assert_eq!(res16["edge_style"], "flat_blend");
         assert_eq!(res16["tile_count"], 1 + 2 + 16 + 3);
-        assert!(res16["biome_json_url"].as_str().unwrap().ends_with("/biome.json"));
-        assert!(res16["tiled_tsx_url"].as_str().unwrap().ends_with("/biome.tsx"));
-        assert!(res16["godot_tileset_url"].as_str().unwrap().ends_with("/biome_tileset.tres"));
+        assert!(res16["biome_json_url"].as_str().unwrap().split('?').next().unwrap().ends_with("/biome.json"));
+        assert!(res16["tiled_tsx_url"].as_str().unwrap().split('?').next().unwrap().ends_with("/biome.tsx"));
+        assert!(res16["godot_tileset_url"].as_str().unwrap().split('?').next().unwrap().ends_with("/biome_tileset.tres"));
 
         let res47 = studio
             .biome_tileset(BiomeReq {
@@ -7381,6 +7187,7 @@ mod tests {
         let sid = "20261208-000000-hrtest";
         let sdir = assets_dir.join(sid);
         std::fs::create_dir_all(&sdir).unwrap();
+        std::fs::write(sdir.join("meta.json"), serde_json::to_vec(&json!({"id":sid,"kind":"sprite"})).unwrap()).unwrap();
         let mut hr = RgbaImage::from_pixel(256, 256, Rgba([0, 255, 0, 255]));
         for y in 64..192 {
             for x in 96..160 {

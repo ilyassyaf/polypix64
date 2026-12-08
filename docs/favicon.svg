@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+  <!-- Cartridge outer shell -->
+  <rect x="2" y="1" width="12" height="13" fill="#2c2938"/>
+  <rect x="3" y="2" width="10" height="11" fill="#46415c"/>
+  <!-- Top grip ribs -->
+  <rect x="3" y="1" width="2" height="1" fill="#635c80"/>
+  <rect x="6" y="1" width="4" height="1" fill="#635c80"/>
+  <rect x="11" y="1" width="2" height="1" fill="#635c80"/>
+  <!-- Bootleg 4-colour label sticker -->
+  <rect x="4" y="4" width="8" height="6" fill="#171422"/>
+  <rect x="4" y="4" width="2" height="2" fill="#e62e3d"/>
+  <rect x="6" y="4" width="2" height="2" fill="#ffd026"/>
+  <rect x="8" y="4" width="2" height="2" fill="#38d958"/>
+  <rect x="10" y="4" width="2" height="2" fill="#2980ff"/>
+  <!-- Label "64" pixel glint -->
+  <rect x="5" y="7" width="2" height="2" fill="#ffd026"/>
+  <rect x="8" y="7" width="3" height="2" fill="#f0edf8"/>
+  <!-- Gold edge connector pins -->
+  <rect x="3" y="14" width="2" height="1" fill="#ffd026"/>
+  <rect x="6" y="14" width="1" height="1" fill="#ffd026"/>
+  <rect x="8" y="14" width="2" height="1" fill="#ffd026"/>
+  <rect x="11" y="14" width="2" height="1" fill="#ffd026"/>
+</svg>

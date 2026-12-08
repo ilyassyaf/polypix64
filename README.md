@@ -2,12 +2,13 @@
 
 > **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 23-tool MCP server with a self-aware 1990s bootleg console aesthetic and decoupled ComfyUI / Cloud BYOK backends.
 
-[![Release v1.5.0](https://img.shields.io/badge/release-v1.5.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.5.1](https://img.shields.io/badge/release-v1.5.1-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Landing Page](https://img.shields.io/badge/site-GitHub%20Pages-38d958?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v1.5.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~12.4 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode.
+**[Download `polypix64-v1.5.1-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~13 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
 
 ![PolyPix64 Studio — PolyPix 64 Dark Cartridge Theme](docs/screenshots/studio-dark.png)
 
@@ -15,15 +16,23 @@
 
 ## Real GPU Output Gallery
 
-Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via **ComfyUI + Z-Image-Turbo + Wan 2.2 I2V-A14B MoE (Q4_K_S GGUF + LightX2V 4-step + Pixel-Animate LoRA)**:
+Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via **ComfyUI + Z-Image-Turbo + Wan 2.2 I2V-A14B MoE (`Q4_K_S` GGUF + LightX2V 4-step + `Wan2-2-pixel-animate` LoRA)** and cleaned with **BEN3 AI Background Eraser (Browser WebGPU ONNX)**:
 
-| Knight Walk (Wan 2.2 14B) | Knight Loop-Lock (Wan 2.2 14B MoE) | Knight Slash (Wan 2.2 14B) | Ninja Jump (Repacked 8f @ 12 FPS) |
+| Spellblade Walk (`128px`, 8f) | Spellblade Slash (`128px`, 8f) | Alchemist Cast (`128px`, 8f) | Knight Loop-Lock (`128px`, 8f) |
 | :---: | :---: | :---: | :---: |
-| ![Knight Walk Animation](docs/screenshots/anim-knight-walk.gif) | ![Knight Loop-Lock Animation](docs/screenshots/anim-knight-looplock.gif) | ![Knight Slash Animation](docs/screenshots/anim-knight-slash.gif) | ![Ninja Jump Animation](docs/screenshots/anim-ninja-jump.gif) |
+| ![Spellblade Walk Animation](docs/screenshots/anim-hero-walk.gif) | ![Spellblade Slash Animation](docs/screenshots/anim-hero-attack.gif) | ![Alchemist Cast Animation](docs/screenshots/anim-alchemist-cast.gif) | ![Knight Loop-Lock Animation](docs/screenshots/anim-knight-looplock.gif) |
 
-| Sprite (`64×64`) | Seamless Tile (`32×32`, 3×3) | Pixelate (`48×50`, PICO-8 + Floyd) |
-| :---: | :---: | :---: |
-| ![Wizard Sprite](docs/screenshots/sample-wizard.png) | ![Mossy Dungeon Tile](docs/screenshots/sample-tile.png) | ![Pixelate PICO-8](docs/screenshots/sample-pixelate-pico8.png) |
+| Spellblade (`128×128`) | Witch Alchemist (`128×128`) | Dieselpunk Mech (`128×128`) | Seamless Tile (`64×64`, 3×3) |
+| :---: | :---: | :---: | :---: |
+| ![Spellblade Sprite](docs/screenshots/sample-spellblade.png) | ![Alchemist Sprite](docs/screenshots/sample-alchemist.png) | ![Dieselpunk Mech Sprite](docs/screenshots/sample-mecha-boss.png) | ![Mossy Rune Stone Tile](docs/screenshots/sample-tile-64.png) |
+
+| 4-Direction RPG Turnaround (`128×128` per dir) |
+| :---: |
+| ![4-Direction Turnaround](docs/screenshots/sample-turnaround-4dir.png) |
+
+| BEN3 AI Background Eraser (`1024px` Raw → WebGPU Alpha Matte → `128px` Cutout) |
+| :---: |
+| ![BEN3 Before and After](docs/screenshots/sample-ben3-before-after.png) |
 
 ---
 
@@ -52,7 +61,7 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 - **Character Turnarounds & Masked Edit**: Reference-locked 4-direction and 8-direction RPG character turnarounds, plus in-place masked img2img editing (`blend new colours` option) from brush masks or selections.
 
 ### ⚡ Pixel Lab (Zero-GPU Post-Processing), Playtest & Clip Picker
-- **⚡ Pixel Lab & Interactive Chroma Key Retry**: Dedicated zero-GPU right-panel inspector to tune size, palette, dither, outline, **Anti-Boil Pixel Lock** (with live **`Δ Shimmer Diff`** pixel overlay), **Custom Key Color + `🧪 Pick` raw eyedropper + `✂ Retry BG`**, and **Raw Matte Brush** (`🟢 Keep` / `🔴 Erase` strokes painted directly on the raw AI output).
+- **⚡ Pixel Lab, BEN3 AI Background Eraser & Interactive Chroma Key Retry**: Dedicated zero-GPU right-panel inspector to tune size, palette, dither, outline, **Anti-Boil Pixel Lock** (with live **`Δ Shimmer Diff`** pixel overlay), **AI (BEN3) Background Eraser** (browser WebGPU/WASM `geek-at/BEN3-ONNX` + optional ComfyUI `RMBG`/`BEN3` fallback with cached `ai_mask.png`), **Custom Key Color + `🧪 Pick` raw eyedropper + `✂ Retry BG`**, and **Raw Matte Brush** (`🟢 Keep` / `🔴 Erase` strokes painted directly on the raw AI output).
 - **🎮 Live Playtest Stage**: Test your sprite's `WASD`/Arrow movement (4/8-dir tag auto-switching or horizontal flip), custom Action Buttons (`Attack`, `Jump`, `Cast`, `Hurt`, `Death` hold+respawn), Tileset floors, and **Hitbox / Pivot** bounding-box + foot-crosshair visualizer.
 - **Interactive Clip Frame Picker**: Raw Wan 2.2 clip frames (`raw_00..png`) are persisted per animated asset so you can open **Clip (`N/M`)** in the timeline and change frame count (`4`, `6`, `8`, `12`, or custom frame picks), FPS, and loop/impact timing in ~200–300 ms without re-running GPU generation.
 - **Custom Wan 2.2 LoRA Prep Kit**: Export curated animation clips + captions with [`scripts/prepare_lora_dataset.py`](scripts/prepare_lora_dataset.py) and follow [`docs/LORA_TRAINING.md`](docs/LORA_TRAINING.md) to train your own pixel-art motion LoRA.
@@ -84,15 +93,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v1.5.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.5.1-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.5.0-windows-x86_64.exe serve
+.\polypix64-v1.5.1-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v1.5.0-windows-x86_64.exe serve --mock
+.\polypix64-v1.5.1-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source
@@ -126,7 +135,7 @@ polypix64 mcp [--mock]
 
 ---
 
-## MCP Server (20 Tools + `polypix64://guide`)
+## MCP Server (23 Tools + `polypix64://guide`)
 
 Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) at the binary:
 
@@ -141,7 +150,7 @@ Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) 
 }
 ```
 
-Exposed tools: `generate_sprite`, `make_tileset`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, plus resource `polypix64://guide`.
+Exposed tools: `generate_sprite`, `make_tileset`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `animate_directional_pack`, `enhance_motion`, `reprocess_asset`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, plus resource `polypix64://guide`.
 
 ---
 
@@ -164,9 +173,9 @@ src/
   mock.rs        Offline 9999-in-1 procedural demo chip provider
   studio.rs      Shared Studio service, video repack & asset storage
   server.rs      Axum REST API + embedded web/ static assets
-  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (20 tools)
-web/             Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas)
-docs/            Overhaul progress log & screenshots
+  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (23 tools)
+web/             Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas + ben3.js WebGPU ONNX)
+docs/            GitHub Pages landing page (index.html), progress log & screenshots
 Cargo.toml       Rust crate manifest
 ```
 

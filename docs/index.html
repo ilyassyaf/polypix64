@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="en" data-theme="polypix64">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PolyPix64 — 9999-in-1 Local AI Pixel Cartridge</title>
+  <meta name="description" content="Standalone Rust pixel-art studio, CLI, and 23-tool MCP server with ComfyUI / Wan 2.2 animation, Browser WebGPU BEN3 background eraser, ⚡ Pixel Lab, and game-engine exports." />
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;500;600;700&family=Press+Start+2P&display=swap" rel="stylesheet" />
+  <style>
+    :root,
+    [data-theme="polypix64"] {
+      --bg: #15141f;
+      --bg2: #1d1b2b;
+      --panel: #252236;
+      --panel2: #312d47;
+      --line: #433e60;
+      --line2: #5d5682;
+      --text: #f5f2e8;
+      --dim: #b4aecf;
+      --dim2: #7e789c;
+      --accent: #ffd026;
+      --accent-ink: #15141f;
+      --accent2: #2980ff;
+      --good: #38d958;
+      --bad: #e62e3d;
+      --shadow: #09080f;
+    }
+    [data-theme="fami-light"] {
+      --bg: #f0ece1;
+      --bg2: #e5dfd1;
+      --panel: #faf7ef;
+      --panel2: #ece6d8;
+      --line: #b9b09a;
+      --line2: #8c826b;
+      --text: #1c1926;
+      --dim: #4c465e;
+      --dim2: #777089;
+      --accent: #e62e3d;
+      --accent-ink: #ffffff;
+      --accent2: #2980ff;
+      --good: #1f9e40;
+      --bad: #c71d2c;
+      --shadow: #bfb6a2;
+    }
+    [data-theme="brick9999"] {
+      --bg: #24211b;
+      --bg2: #2e2a21;
+      --panel: #383328;
+      --panel2: #4a4334;
+      --line: #615742;
+      --line2: #877859;
+      --text: #fff7d6;
+      --dim: #d4c69a;
+      --dim2: #998c66;
+      --accent: #e62e3d;
+      --accent-ink: #fff7d6;
+      --accent2: #ffd026;
+      --good: #38d958;
+      --bad: #e62e3d;
+      --shadow: #12100c;
+    }
+    [data-theme="gameboy"] {
+      --bg: #0f380f;
+      --bg2: #174117;
+      --panel: #1f4a1f;
+      --panel2: #306230;
+      --line: #447a38;
+      --line2: #8bac0f;
+      --text: #c4d84d;
+      --dim: #9bbc0f;
+      --dim2: #8bac0f;
+      --accent: #9bbc0f;
+      --accent-ink: #0f380f;
+      --accent2: #c4d84d;
+      --good: #9bbc0f;
+      --bad: #d8eb75;
+      --shadow: #071e07;
+    }
+
+    * { box-sizing: border-box; border-radius: 0 !important; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Pixelify Sans', ui-monospace, Consolas, monospace;
+      font-size: 16px;
+      line-height: 1.5;
+      overflow-x: hidden;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    img { display: block; max-width: 100%; image-rendering: pixelated; }
+
+    .stripe {
+      height: 4px;
+      width: 100%;
+      background: linear-gradient(90deg, #e62e3d 0 25%, #ffd026 25% 50%, #38d958 50% 75%, #2980ff 75% 100%);
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--bg2);
+      border-bottom: 2px solid var(--line);
+      box-shadow: 0 4px 0 var(--shadow);
+    }
+    .topbar-inner {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-family: 'Press Start 2P', monospace;
+      font-size: 14px;
+      letter-spacing: 0.5px;
+    }
+    .brand img { width: 28px; height: 28px; }
+    .badge-9999 {
+      background: var(--bad);
+      color: #fff;
+      border: 2px solid var(--accent);
+      padding: 2px 7px;
+      font-size: 10px;
+      font-family: 'Press Start 2P', monospace;
+      box-shadow: 2px 2px 0 var(--shadow);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--dim);
+      font-weight: 600;
+      font-size: 15px;
+    }
+    .nav-links a:hover { color: var(--accent); text-decoration: none; }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    select, button, .btn {
+      font-family: 'Pixelify Sans', ui-monospace, monospace;
+      font-size: 14px;
+      font-weight: 600;
+      border: 2px solid var(--line2);
+      background: var(--panel);
+      color: var(--text);
+      padding: 7px 12px;
+      cursor: pointer;
+      box-shadow: 3px 3px 0 var(--shadow);
+      transition: transform 80ms ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover, button:hover { transform: translate(-1px, -1px); text-decoration: none; border-color: var(--accent); }
+    .btn:active, button:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow); }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--text);
+    }
+    .btn-good {
+      background: var(--good);
+      color: #0b160e;
+      border-color: var(--text);
+    }
+
+    .wrap {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 28px 18px 64px;
+    }
+
+    .hero {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr;
+      gap: 24px;
+      align-items: center;
+      margin-bottom: 44px;
+    }
+    .eyebrow {
+      display: inline-block;
+      background: var(--panel2);
+      border: 2px solid var(--line2);
+      color: var(--accent);
+      padding: 4px 10px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-family: 'Press Start 2P', monospace;
+      font-size: clamp(22px, 3vw, 32px);
+      line-height: 1.38;
+      margin: 0 0 14px;
+      text-shadow: 3px 3px 0 var(--shadow);
+    }
+    .lead {
+      color: var(--dim);
+      font-size: 18px;
+      margin: 0 0 18px;
+    }
+    .cta-row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .spec-pill {
+      background: var(--bg2);
+      border: 2px solid var(--line);
+      padding: 4px 9px;
+      font-size: 13px;
+      color: var(--dim);
+    }
+
+    .frame-box {
+      background: var(--panel);
+      border: 2px solid var(--line2);
+      box-shadow: 6px 6px 0 var(--shadow);
+      padding: 12px;
+    }
+    .preview-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .preview-tab {
+      background: var(--bg2);
+      color: var(--dim);
+      border: 2px solid var(--line);
+      padding: 5px 10px;
+      font-size: 13px;
+      box-shadow: none;
+    }
+    .preview-tab.active {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--text);
+    }
+    .preview-stage {
+      border: 2px solid var(--line);
+      background: var(--bg);
+      cursor: zoom-in;
+      overflow: hidden;
+    }
+    .preview-stage img {
+      width: 100%;
+      height: auto;
+      image-rendering: auto;
+    }
+    .preview-caption {
+      margin-top: 8px;
+      color: var(--dim);
+      font-size: 14px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    section { margin-top: 52px; }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      border-bottom: 2px solid var(--line);
+      padding-bottom: 8px;
+      margin-bottom: 18px;
+    }
+    h2 {
+      font-family: 'Press Start 2P', monospace;
+      font-size: 16px;
+      margin: 0;
+      color: var(--accent);
+    }
+    .sec-sub { color: var(--dim); font-size: 15px; }
+
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 2px solid var(--line2);
+      box-shadow: 4px 4px 0 var(--shadow);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card.wide-2 { grid-column: span 2; }
+    .card.wide-4 { grid-column: span 4; }
+    .card-img-wrap {
+      border: 2px solid var(--line);
+      background: var(--bg2);
+      overflow: hidden;
+      cursor: zoom-in;
+    }
+    .card-img-wrap img {
+      width: 100%;
+      height: auto;
+      object-fit: contain;
+    }
+    .card-title { font-weight: 700; font-size: 16px; }
+    .card-meta { color: var(--dim); font-size: 13px; }
+
+    .workflow-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .step-num {
+      font-family: 'Press Start 2P', monospace;
+      font-size: 12px;
+      color: var(--accent);
+    }
+
+    .feat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .code-panel {
+      background: var(--panel);
+      border: 2px solid var(--line2);
+      box-shadow: 5px 5px 0 var(--shadow);
+      padding: 14px;
+    }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    pre {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      border: 2px solid var(--line);
+      color: var(--text);
+      overflow-x: auto;
+      font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+      font-size: 13.5px;
+      line-height: 1.55;
+    }
+
+    footer {
+      border-top: 2px solid var(--line);
+      background: var(--bg2);
+      padding: 24px 18px;
+    }
+    .footer-inner {
+      max-width: 1220px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+      color: var(--dim);
+      font-size: 14px;
+    }
+    .footer-links { display: flex; gap: 16px; flex-wrap: wrap; }
+
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(9, 8, 15, 0.88);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox-box {
+      max-width: min(1100px, 95vw);
+      max-height: 92vh;
+      background: var(--panel);
+      border: 2px solid var(--accent);
+      box-shadow: 8px 8px 0 var(--shadow);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .lightbox-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .lightbox-box img {
+      max-height: calc(92vh - 90px);
+      width: auto;
+      margin: 0 auto;
+      border: 2px solid var(--line);
+    }
+
+    @media (max-width: 960px) {
+      .hero { grid-template-columns: 1fr; }
+      .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .card.wide-4 { grid-column: span 2; }
+      .workflow-grid, .feat-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 540px) {
+      .gallery-grid { grid-template-columns: 1fr; }
+      .card.wide-2, .card.wide-4 { grid-column: span 1; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="stripe"></div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <img src="favicon.svg" alt="PolyPix64 Cartridge" />
+        <span>PolyPix64</span>
+        <span class="badge-9999">9999-IN-1</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#gallery">Gallery</a>
+        <a href="#workflow">Workflow</a>
+        <a href="#features">Features</a>
+        <a href="#quickstart">Quickstart</a>
+      </nav>
+      <div class="nav-actions">
+        <select id="themeSelect" aria-label="Theme">
+          <option value="polypix64">PolyPix 64</option>
+          <option value="fami-light">Fami Light</option>
+          <option value="brick9999">9999-in-1 Brick</option>
+          <option value="gameboy">Pocket Boy</option>
+        </select>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.5.1</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="wrap">
+    <section class="hero" style="margin-top: 8px;">
+      <div>
+        <div class="eyebrow">v1.5.1 · Standalone Rust Binary · Zero Cloud Lock-in</div>
+        <h1>Local AI Pixel-Art Studio &amp; Animation Cartridge</h1>
+        <p class="lead">
+          Generate crisp 128px sprites, 8-frame Wan 2.2 animations, 4/8-dir RPG turnarounds, and seamless tilesets on your own GPU — then erase backgrounds with browser WebGPU BEN3 ONNX and export straight to Godot, Unity, Tiled, RPG Maker, or Aseprite.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">⬇ Download v1.5.1</a>
+          <a class="btn" href="https://github.com/ilyassyaf/polypix64">GitHub Repo</a>
+          <a class="btn btn-good" href="https://sociabuzz.com/ilyassyaf/tribe">☕ Support</a>
+        </div>
+        <div class="pill-row">
+          <span class="spec-pill">~13 MB Single Binary</span>
+          <span class="spec-pill">RTX 4060 / 8 GB VRAM Ready</span>
+          <span class="spec-pill">WebGPU BEN3 AI Eraser</span>
+          <span class="spec-pill">23-Tool MCP + CLI</span>
+        </div>
+      </div>
+
+      <div class="frame-box">
+        <div class="preview-tabs" id="studioTabs">
+          <button type="button" class="preview-tab active" data-src="screenshots/studio-dark.png" data-cap="PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060">Studio</button>
+          <button type="button" class="preview-tab" data-src="screenshots/pixel-lab.png" data-cap="⚡ Pixel Lab — Zero-GPU Tuning, Raw Matte Brush & BEN3 WebGPU">⚡ Pixel Lab + BEN3</button>
+          <button type="button" class="preview-tab" data-src="screenshots/playtest-stage.png" data-cap="🎮 Playtest Stage — WASD Movement, Action Bindings & Hitbox/Pivot">🎮 Playtest</button>
+          <button type="button" class="preview-tab" data-src="screenshots/clip-picker.png" data-cap="Clip Picker — Instant 200ms Repacking from Raw Wan 2.2 Frames">Clip Picker</button>
+          <button type="button" class="preview-tab" data-src="screenshots/studio-light.png" data-cap="Fami Light Theme — 128×128 Witch Alchemist Sprite">Fami Light</button>
+        </div>
+        <div class="preview-stage" id="heroPreviewStage" title="Click to zoom">
+          <img id="heroPreviewImg" src="screenshots/studio-dark.png" alt="PolyPix64 Studio UI" />
+        </div>
+        <div class="preview-caption">
+          <span id="heroPreviewCap">PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060</span>
+          <span>Click image to inspect 1440×900</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <div class="sec-head">
+        <h2>Real GPU Output Gallery</h2>
+        <span class="sec-sub">Generated locally on RTX 4060 Laptop GPU (8 GB VRAM) + BEN3 WebGPU ONNX</span>
+      </div>
+      <div class="gallery-grid">
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-hero-walk.gif" data-title="Spellblade Walk (128×128, 8f Wan 2.2 Loop-Lock)">
+            <img src="screenshots/anim-hero-walk.gif" alt="Spellblade Walk Animation" />
+          </div>
+          <div class="card-title">Spellblade Walk</div>
+          <div class="card-meta">128×128 · 8f @ 10 FPS · Wan 2.2 + BEN3</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-hero-attack.gif" data-title="Spellblade Slash (128×128, 8f Wan 2.2 Impact)">
+            <img src="screenshots/anim-hero-attack.gif" alt="Spellblade Slash Animation" />
+          </div>
+          <div class="card-title">Spellblade Slash</div>
+          <div class="card-meta">128×128 · 8f @ 12 FPS · Overhead Arc</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-alchemist-cast.gif" data-title="Witch Alchemist Cast (128×128, 8f Wan 2.2)">
+            <img src="screenshots/anim-alchemist-cast.gif" alt="Alchemist Cast Animation" />
+          </div>
+          <div class="card-title">Alchemist Cast</div>
+          <div class="card-meta">128×128 · 8f @ 10 FPS · Emerald Spell</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-knight-looplock.gif" data-title="Silver Knight Loop-Lock (128×128, 8f Repacked)">
+            <img src="screenshots/anim-knight-looplock.gif" alt="Silver Knight Walk Animation" />
+          </div>
+          <div class="card-title">Knight Loop-Lock</div>
+          <div class="card-meta">128×128 · 8f @ 10 FPS · First+Last Lock</div>
+        </article>
+
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-spellblade.png" data-title="Arcane Spellblade Hero (128×128, 32c)">
+            <img src="screenshots/sample-spellblade.png" alt="Spellblade Sprite" />
+          </div>
+          <div class="card-title">Arcane Spellblade</div>
+          <div class="card-meta">128×128 · 32 colours · BEN3 Cutout</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-alchemist.png" data-title="Witch Alchemist (128×128, 32c)">
+            <img src="screenshots/sample-alchemist.png" alt="Witch Alchemist Sprite" />
+          </div>
+          <div class="card-title">Witch Alchemist</div>
+          <div class="card-meta">128×128 · 3/4 SE · BEN3 + Matte Brush</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-mecha-boss.png" data-title="Dieselpunk Mech Boss (128×128, 32c)">
+            <img src="screenshots/sample-mecha-boss.png" alt="Dieselpunk Mech Sprite" />
+          </div>
+          <div class="card-title">Dieselpunk Mech</div>
+          <div class="card-meta">128×128 · 3/4 SE · 32-bit Era</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-tile-64.png" data-title="Mossy Rune Stone Floor (64×64 Seamless 3×3)">
+            <img src="screenshots/sample-tile-64.png" alt="Mossy Rune Stone Tile" />
+          </div>
+          <div class="card-title">Seamless Rune Tile</div>
+          <div class="card-meta">64×64 per tile · 3×3 Offset Blend</div>
+        </article>
+
+        <article class="card wide-2">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-turnaround-4dir.png" data-title="4-Direction RPG Turnaround (128×128 per direction)">
+            <img src="screenshots/sample-turnaround-4dir.png" alt="4-Direction Turnaround" />
+          </div>
+          <div class="card-title">4-Direction RPG Turnaround</div>
+          <div class="card-meta">128×128 per facing · Reference-locked palette &amp; silhouette</div>
+        </article>
+        <article class="card wide-2">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-ben3-before-after.png" data-title="BEN3 AI Background Eraser Pipeline">
+            <img src="screenshots/sample-ben3-before-after.png" alt="BEN3 Before and After" />
+          </div>
+          <div class="card-title">BEN3 AI Background Eraser</div>
+          <div class="card-meta">1024px Raw AI → Browser WebGPU Alpha Matte → Crisp 128px Cutout</div>
+        </article>
+      </div>
+    </section>
+
+    <section id="workflow">
+      <div class="sec-head">
+        <h2>3-Step Cartridge Workflow</h2>
+        <span class="sec-sub">Separate heavy GPU generation from instant zero-GPU pixel iteration</span>
+      </div>
+      <div class="workflow-grid">
+        <div class="card">
+          <div class="step-num">STEP 01 · GENERATE / ANIMATE</div>
+          <div class="card-title">ComfyUI or Cloud BYOK</div>
+          <div class="card-meta">Create sprites up to 1024px, 4/8-dir turnarounds, seamless tiles, or 4-step Wan 2.2 I2V-A14B MoE animations with First+Last Frame Loop Lock.</div>
+        </div>
+        <div class="card">
+          <div class="step-num">STEP 02 · ⚡ PIXEL LAB + BEN3</div>
+          <div class="card-title">Zero-GPU Refinement</div>
+          <div class="card-meta">Re-quantize in Oklab, tune Bayer/Floyd dithering, erase backgrounds with Browser WebGPU BEN3 ONNX, paint Keep/Erase matte strokes, and lock shimmer with Anti-Boil.</div>
+        </div>
+        <div class="card">
+          <div class="step-num">STEP 03 · PLAYTEST &amp; EXPORT</div>
+          <div class="card-title">Ship Straight to Your Engine</div>
+          <div class="card-meta">Test animations live in 🎮 Playtest Stage with Hitbox/Pivot overlays, then export `.ase`, Godot `.tres`, RPG Maker `$character.png`, Tiled `.tsx`, Unity Slices, or 1-click Live Sync.</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="sec-head">
+        <h2>Built for Real Game Pipelines</h2>
+        <span class="sec-sub">Rust Axum + Tokio backend · Embedded Vanilla Canvas Studio</span>
+      </div>
+      <div class="feat-grid">
+        <div class="card">
+          <div class="card-title">Wan 2.2 14B MoE Video Animation</div>
+          <div class="card-meta">Dual High/Low Q4_K_S GGUF + LightX2V 4-step + Pixel-Animate LoRA, interactive Clip Frame Picker, and 1-click motion prompt enhancer.</div>
+        </div>
+        <div class="card">
+          <div class="card-title">BEN3 AI Background Eraser</div>
+          <div class="card-meta">On-demand `geek-at/BEN3-ONNX` inference via WebGPU/WASM in your browser (with ComfyUI `RMBG`/`BEN3` fallback) and cached `ai_mask.png` re-thresholding.</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Pro Pixel Editor &amp; Timeline</div>
+          <div class="card-meta">Marquee/Wand/Lasso selections, symmetry guides, multi-layer opacity, named tags, per-frame durations, onion skin, and `.pp64` single-file project archives.</div>
+        </div>
+        <div class="card">
+          <div class="card-title">16 &amp; 47-Tile Blob Auto-Tiles</div>
+          <div class="card-meta">Flat Ground Blend &amp; Raised Ledge modes plus Multi-Tile Biome Sheets tested live on an interactive 9×7 paint grid.</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Engine-Ready Exporters</div>
+          <div class="card-meta">Binary Aseprite `.ase`, Godot 4 `SpriteFrames` &amp; `TileSet` `.tres`, RPG Maker MV/VX Ace, Tiled `.tsx`, Phaser, Unity, WebP, APNG, GIF, and Live Sync.</div>
+        </div>
+        <div class="card">
+          <div class="card-title">CLI + 23-Tool MCP Server</div>
+          <div class="card-meta">Automate batch pixelation (`*.png`) or connect Claude, Cursor, or Codex directly to `polypix64 mcp` over stdio JSON-RPC.</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <div class="sec-head">
+        <h2>Quickstart</h2>
+        <span class="sec-sub">Windows, macOS, and Linux prebuilt binaries</span>
+      </div>
+      <div class="code-panel">
+        <div class="code-head">
+          <div class="preview-tabs" id="quickTabs" style="margin-bottom: 0;">
+            <button type="button" class="preview-tab active" data-cmd="binary">Portable Binary</button>
+            <button type="button" class="preview-tab" data-cmd="cli">CLI Batch</button>
+            <button type="button" class="preview-tab" data-cmd="mcp">23-Tool MCP</button>
+          </div>
+          <button type="button" id="btnCopyCmd">📋 Copy</button>
+        </div>
+        <pre id="quickCode"></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="footer-inner">
+      <span>PolyPix64 v1.5.1 · Local-First Open Source Pixel-Art Cartridge</span>
+      <div class="footer-links">
+        <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>
+        <a href="https://github.com/ilyassyaf/polypix64">GitHub</a>
+        <a href="https://github.com/ilyassyaf/polypix64/blob/main/docs/LORA_TRAINING.md">LoRA Training Guide</a>
+        <a href="https://sociabuzz.com/ilyassyaf/tribe">Buy Me a Coffee</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
+    <div class="lightbox-box">
+      <div class="lightbox-top">
+        <span id="lightboxTitle" style="font-weight:700;">Preview</span>
+        <button type="button" id="btnCloseLightbox">✕ Close</button>
+      </div>
+      <img id="lightboxImg" src="" alt="Expanded Preview" />
+    </div>
+  </div>
+
+  <script>
+    const themeSel = document.getElementById('themeSelect');
+    const savedTheme = localStorage.getItem('pp64_site_theme') || 'polypix64';
+    document.documentElement.setAttribute('data-theme', savedTheme);
+    themeSel.value = savedTheme;
+    themeSel.addEventListener('change', () => {
+      document.documentElement.setAttribute('data-theme', themeSel.value);
+      localStorage.setItem('pp64_site_theme', themeSel.value);
+    });
+
+    const heroImg = document.getElementById('heroPreviewImg');
+    const heroCap = document.getElementById('heroPreviewCap');
+    document.querySelectorAll('#studioTabs .preview-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#studioTabs .preview-tab').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        heroImg.src = btn.dataset.src;
+        heroCap.textContent = btn.dataset.cap;
+      });
+    });
+
+    const lb = document.getElementById('lightbox');
+    const lbImg = document.getElementById('lightboxImg');
+    const lbTitle = document.getElementById('lightboxTitle');
+    function openLightbox(src, title) {
+      lbImg.src = src;
+      lbTitle.textContent = title || 'Preview';
+      lb.classList.add('open');
+    }
+    document.getElementById('heroPreviewStage').addEventListener('click', () => {
+      openLightbox(heroImg.getAttribute('src'), heroCap.textContent);
+    });
+    document.querySelectorAll('[data-zoom]').forEach((el) => {
+      el.addEventListener('click', () => openLightbox(el.dataset.zoom, el.dataset.title));
+    });
+    document.getElementById('btnCloseLightbox').addEventListener('click', () => lb.classList.remove('open'));
+    lb.addEventListener('click', (e) => { if (e.target === lb) lb.classList.remove('open'); });
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
+
+    const CMDS = {
+      binary: `# Start PolyPix64 Studio on http://127.0.0.1:8000\n.\\polypix64-v1.5.1-windows-x86_64.exe serve\n\n# Or try 100% offline with the 9999-in-1 Demo Chip:\n.\\polypix64-v1.5.1-windows-x86_64.exe serve --mock`,
+      cli: `polypix64 generate "arcane spellblade knight" --size 128 --colors 32 -o hero.png\npolypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 -o walk.gif\npolypix64 pixelate ./raw/*.png --out-dir ./out --size 64 --palette pico8\npolypix64 reprocess <asset_id> --key-mode ai_ben3 --tol 42`,
+      mcp: `{\n  "mcpServers": {\n    "polypix64": {\n      "command": "E:\\\\path\\\\to\\\\polypix64.exe",\n      "args": ["mcp"]\n    }\n  }\n}`
+    };
+    const quickCode = document.getElementById('quickCode');
+    quickCode.textContent = CMDS.binary;
+    document.querySelectorAll('#quickTabs .preview-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#quickTabs .preview-tab').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        quickCode.textContent = CMDS[btn.dataset.cmd];
+      });
+    });
+    document.getElementById('btnCopyCmd').addEventListener('click', async () => {
+      const btn = document.getElementById('btnCopyCmd');
+      await navigator.clipboard?.writeText(quickCode.textContent).catch(() => {});
+      btn.textContent = '✓ Copied';
+      setTimeout(() => { btn.textContent = '📋 Copy'; }, 1500);
+    });
+  </script>
+</body>
+</html>

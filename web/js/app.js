@@ -4055,8 +4055,8 @@ async function exportFormat(fmt, syncDir = null) {
   const pp = $('expPingPong')?.checked || false;
   const atlasFmt = $('expAtlasFmt')?.value || 'generic';
   const frames = state.project.frames.map((f) => frameCanvas(f, 1).toDataURL('image/png'));
-  const defaultMs = Math.round(1000 / Math.max(1, fps));
-  const frame_durations = state.project.frames.map((f) => f.duration_ms || defaultMs);
+  // A zero entry delegates to the selected FPS; don't turn it into an authored hold.
+  const frame_durations = state.project.frames.map((f) => f.duration_ms ?? 0);
   const tags = state.project.tags || [];
   const slug = (state.project.name || 'sprite').replace(/\s+/g, '-');
   const p0 = $('expRpgmP0')?.value?.trim();

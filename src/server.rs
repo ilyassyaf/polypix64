@@ -2676,8 +2676,6 @@ mod tests {
 
     #[tokio::test]
     async fn export_encoded_animation_retains_authored_durations() {
-        use image::AnimationDecoder;
-        use std::io::Cursor;
         let (st, dir) = test_state(ConnectionMode::Mock);
         let app = build_router(st);
         let colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
@@ -2692,25 +2690,68 @@ mod tests {
             })).await;
             assert_eq!(status, StatusCode::OK, "{rec}");
             let base = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
-            let mut mismatches = Vec::new();
             let expected = if ping_pong { vec![(60, 0), (180, 1), (360, 2), (180, 1)] }
                            else { vec![(60, 0), (180, 1), (360, 2)] };
             for name in ["anim.gif", "anim.apng", "anim.webp"] {
-                let file = Cursor::new(std::fs::read(base.join(name)).unwrap());
-                let decoded = match name {
-                    "anim.gif" => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames().collect_frames(),
-                    "anim.apng" => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames().collect_frames(),
-                    _ => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames().collect_frames(),
-                }.unwrap();
-                let actual: Vec<_> = decoded.iter().map(|frame| {
-                    let (n, d) = frame.delay().numer_denom_ms();
-                    assert_eq!(n % d, 0);
-                    let pix = frame.buffer().get_pixel(0, 0).0;
-                    (n / d, colors.iter().position(|col| *col == pix).unwrap())
+                let actual: Vec<_> = decoded_animation(&base, name).into_iter().map(|(ms, pix)| {
+                    (ms, colors.iter().position(|col| *col == pix).unwrap())
                 }).collect();
-                if actual != expected { mismatches.push((name, actual)); }
+                assert_eq!(actual, expected, "{name}, ping_pong={ping_pong}");
             }
-            assert!(mismatches.is_empty(), "frame times and colors differ: {mismatches:?}, expected {expected:?}");
+        }
+    }
+
+    fn decoded_animation(base: &std::path::Path, name: &str) -> Vec<(u32, [u8; 4])> {
+        use image::AnimationDecoder;
+        use std::io::Cursor;
+        let file = Cursor::new(std::fs::read(base.join(name)).unwrap());
+        let frames = match name {
+            "anim.gif" => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames(),
+            "anim.apng" => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames(),
+            "anim.webp" => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames(),
+            _ => panic!("unknown test format {name}"),
+        };
+        frames.map(|f| {
+            let f = f.unwrap();
+            let (n, d) = f.delay().numer_denom_ms();
+            assert_eq!(n % d, 0, "expected whole milliseconds in {name}");
+            (n / d, f.buffer().get_pixel(0, 0).0)
+        }).collect()
+    }
+
+    #[tokio::test]
+    async fn export_mixed_delays_obey_floor_and_legacy_gif_fps() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let img = RgbaImage::from_pixel(2, 2, Rgba([22, 80, 255, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        // Zero and omitted entries inherit FPS. An authored 66 ms and the 15 fps
+        // fallback are equal in milliseconds but historically distinct in GIF.
+        for (fps, authored, ms, gif_ms) in [
+            (100, [0, 7], [20, 20, 20], [20, 20, 20]),
+            (15, [0, 66], [66, 66, 66], [60, 70, 60]),
+        ] {
+            let (status, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64, b64, b64], "frame_durations": authored, "fps": fps,
+                "scale": 1, "format": "all", "ping_pong": true,
+            })).await;
+            assert_eq!(status, StatusCode::OK, "{rec}");
+            let base = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
+            let atlas: Value = serde_json::from_slice(&std::fs::read(base.join("atlas.json")).unwrap()).unwrap();
+            let atlas_ms: Vec<_> = atlas["frames"].as_array().unwrap().iter().map(|f| f["duration"].as_u64().unwrap() as u32).collect();
+            assert_eq!(atlas_ms, ms, "atlas at {fps} fps");
+            let ase = std::fs::read(base.join("sprite.ase")).unwrap();
+            let mut p = 128; // frame size and duration fields in each Aseprite frame header
+            let mut ase_ms = Vec::new();
+            while p < ase.len() {
+                ase_ms.push(u32::from(u16::from_le_bytes(ase[p + 8..p + 10].try_into().unwrap())));
+                p += u32::from_le_bytes(ase[p..p + 4].try_into().unwrap()) as usize;
+            }
+            assert_eq!(ase_ms, ms, "Aseprite at {fps} fps");
+            for (file, [a, b, c]) in [("anim.gif", gif_ms), ("anim.webp", ms), ("anim.apng", ms)] {
+                let actual: Vec<_> = decoded_animation(&base, file).into_iter().map(|(ms, _)| ms).collect();
+                assert_eq!(actual, [a, b, c, b], "{file} at {fps} fps");
+            }
         }
     }
 

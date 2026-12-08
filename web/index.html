@@ -237,6 +237,7 @@
       <label class="check"><input type="checkbox" id="animVideo" /> Wan 2.2 Video (real continuous 12-principles motion)</label>
       <div class="video-opts" id="videoOpts" hidden>
         <label class="check"><input type="checkbox" id="animFromCanvas" checked /> start from the sprite on the canvas</label>
+        <label class="check" title="Feeds the original 1024px raw AI source (+ cached BEN3 mask) into Wan 2.2 instead of the downscaled pixel canvas to avoid double-downscaling"><input type="checkbox" id="animUseRawSource" checked /> use high-res raw source (avoid double-downscale)</label>
         <label class="check"><input type="checkbox" id="animLoop" checked /> seamless loop (matches start &amp; end)</label>
         <label class="check" title="Locks both start &amp; end frames to your starting sprite using WanFirstLastFrameToVideo (Wan 2.2 14B MoE) for a true seamless loop">
           <input type="checkbox" id="animLoopLock" checked /> first+last frame loop lock (14B MoE)
@@ -246,7 +247,7 @@
         </label>
         <div class="row2">
           <label class="field"><span class="label">Video res</span>
-            <select id="animVideoSize"><option>384</option><option selected>480</option><option>576</option><option>640</option></select>
+            <select id="animVideoSize"><option value="384">384</option><option value="512" selected>512</option><option value="576">576</option><option value="640">640 (HD)</option><option value="768">768 (Ultra)</option></select>
           </label>
           <label class="field"><span class="label">Steps</span><input id="animVideoSteps" placeholder="20" inputmode="numeric" /></label>
         </div>

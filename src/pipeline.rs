@@ -2168,7 +2168,8 @@ pub fn stabilize_frames_with_elevations(
                 if (s - 1.0).abs() > 0.03 {
                     let nw = ((fw as f32 * s).round() as u32).max(1);
                     let nh = ((fh as f32 * s).round() as u32).max(1);
-                    let mut rs = imageops::resize(f, nw, nh, FilterType::Triangle);
+                    let filter = if s < 1.0 { FilterType::Lanczos3 } else { FilterType::Triangle };
+                    let mut rs = imageops::resize(f, nw, nh, filter);
                     for px in rs.pixels_mut() {
                         if px[3] > 127 {
                             px[3] = 255;
@@ -2441,9 +2442,21 @@ pub fn prepare_wan_start_plate_with_bg(
     let ratio = fill_ratio.clamp(0.25, 0.90);
     let target = (sz as f32 * ratio).round().max(16.0);
     let scale = (target / clean.width().max(1) as f32).min(target / clean.height().max(1) as f32);
-    let nw = ((clean.width() as f32 * scale).round() as u32).max(1);
-    let nh = ((clean.height() as f32 * scale).round() as u32).max(1);
-    let resized = imageops::resize(&clean, nw, nh, FilterType::Nearest);
+    let (nw, nh, filter) = if scale < 1.0 {
+        (
+            ((clean.width() as f32 * scale).round() as u32).max(1),
+            ((clean.height() as f32 * scale).round() as u32).max(1),
+            FilterType::Lanczos3,
+        )
+    } else {
+        let int_scale = scale.floor().max(1.0);
+        (
+            ((clean.width() as f32 * int_scale).round() as u32).max(1),
+            ((clean.height() as f32 * int_scale).round() as u32).max(1),
+            FilterType::Nearest,
+        )
+    };
+    let resized = imageops::resize(&clean, nw, nh, filter);
     let x = ((sz.saturating_sub(nw)) / 2) as i64;
     let y = if anchor == "center" {
         ((sz.saturating_sub(nh)) / 2) as i64
@@ -3237,6 +3250,22 @@ mod tests {
         assert_eq!(plate.dimensions(), (256, 256));
         assert_eq!(*plate.get_pixel(0, 0), Rgba([255, 255, 255, 255]));
         assert_eq!(*plate.get_pixel(128, 160), Rgba([40, 180, 240, 255]));
+    }
+
+    #[test]
+    fn prepare_wan_start_plate_uses_integer_nearest_upscale_and_lanczos_downscale() {
+        // 128px sprite into 512px * 0.68 = 348.16 -> scale 2.72 -> snaps to 2x (256x256)
+        let spr128 = RgbaImage::from_pixel(128, 128, Rgba([20, 140, 220, 255]));
+        let plate_up = prepare_wan_start_plate_with_bg(&spr128, 512, "bottom_center", [0, 255, 0], 0.68);
+        assert_eq!(plate_up.dimensions(), (512, 512));
+        let non_bg = plate_up.pixels().filter(|p| **p != Rgba([0, 255, 0, 255])).count();
+        assert_eq!(non_bg, 256 * 256);
+
+        // 1024px high-res source downscaled onto 512px plate -> uses Lanczos3 smoothly
+        let hr = RgbaImage::from_pixel(1024, 1024, Rgba([200, 60, 40, 255]));
+        let plate_down = prepare_wan_start_plate_with_bg(&hr, 512, "bottom_center", [0, 255, 0], 0.68);
+        assert_eq!(plate_down.dimensions(), (512, 512));
+        assert_eq!(*plate_down.get_pixel(256, 256), Rgba([200, 60, 40, 255]));
     }
 
     #[test]

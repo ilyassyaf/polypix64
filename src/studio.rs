@@ -462,6 +462,7 @@ pub struct VideoReq {
     pub loop_lock: bool,
     pub anti_boil: f32,
     pub non_humanoid: bool,
+    pub source_asset_id: Option<String>,
 }
 
 impl Default for VideoReq {
@@ -503,6 +504,7 @@ impl Default for VideoReq {
             loop_lock: true,
             anti_boil: 0.0,
             non_humanoid: false,
+            source_asset_id: None,
         }
     }
 }
@@ -537,6 +539,8 @@ pub struct RepackVideoReq {
     pub clear_matte_mask: Option<bool>,
     pub ai_mask_b64: Option<String>,
     pub ai_masks_b64: Option<Vec<String>>,
+    pub majority_passes: Option<u32>,
+    pub despeckle_strength: Option<u32>,
     pub label: Option<String>,
 }
 
@@ -625,6 +629,7 @@ pub struct TurnaroundReq {
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
     pub non_humanoid: bool,
+    pub source_asset_id: Option<String>,
 }
 
 impl Default for TurnaroundReq {
@@ -656,6 +661,7 @@ impl Default for TurnaroundReq {
             key_tolerance: None,
             erode_px: None,
             non_humanoid: false,
+            source_asset_id: None,
         }
     }
 }
@@ -721,6 +727,7 @@ pub struct DirectionalPackReq {
     pub use_video: bool,
     pub init_bytes: Option<Vec<u8>>,
     pub turnaround_frames: Vec<Vec<u8>>,
+    pub source_asset_id: Option<String>,
 }
 
 fn new_id() -> String {
@@ -754,6 +761,24 @@ fn random_seed(seed: Option<u64>) -> u64 {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn load_highres_source_asset(assets_dir: &Path, aid: &str) -> Option<RgbaImage> {
+    if validate_asset_id(aid).is_err() {
+        return None;
+    }
+    let dir = assets_dir.join(aid);
+    let raw_bytes = std::fs::read(dir.join("source.png")).ok()?;
+    let raw = pipeline::decode(&raw_bytes).ok()?;
+    let ai_path = dir.join("ai_mask.png");
+    if ai_path.is_file() {
+        if let Ok(m_bytes) = std::fs::read(&ai_path) {
+            if let Ok(ai_mask) = pipeline::decode(&m_bytes) {
+                return Some(pipeline::apply_ai_alpha_matte(&raw, &ai_mask, 128, 1));
+            }
+        }
+    }
+    Some(raw)
+}
+
 fn finalize_anim_frames(
     pieces: Vec<RgbaImage>,
     size: u32,
@@ -768,6 +793,8 @@ fn finalize_anim_frames(
     original_resolution: bool,
     fill_inner_holes: bool,
     anti_boil: f32,
+    majority_passes: u32,
+    despeckle_strength: u32,
 ) -> (Vec<RgbaImage>, Vec<String>) {
     if original_resolution {
         let fixed = fixed_pal.unwrap_or_else(|| {
@@ -812,7 +839,7 @@ fn finalize_anim_frames(
                 if r >= 1.0 {
                     FilterType::Nearest
                 } else {
-                    FilterType::Triangle
+                    FilterType::Lanczos3
                 },
             );
             for px in sm.pixels_mut() {
@@ -824,7 +851,10 @@ fn finalize_anim_frames(
             }
             sm = pipeline::defringe_matte(&sm, bg_key, 0.75);
             sm = pipeline::drop_islands(&sm, 0.006);
-            pipeline::majority_filter(&sm, 1)
+            if majority_passes > 0 {
+                sm = pipeline::majority_filter(&sm, majority_passes);
+            }
+            sm
         })
         .collect();
 
@@ -842,7 +872,9 @@ fn finalize_anim_frames(
         .iter()
         .map(|f| {
             let (mut q, _) = pipeline::quantize(f, colors, Some(&fixed), use_cs, use_dm, 1.0);
-            q = pipeline::despeckle(&q, 1);
+            if despeckle_strength > 0 {
+                q = pipeline::despeckle(&q, despeckle_strength);
+            }
             if fill_inner_holes {
                 q = pipeline::fill_holes(&q, 0.012);
             }
@@ -2008,6 +2040,8 @@ impl StudioService {
                 req.original_resolution,
                 false,
                 req.anti_boil,
+                0,
+                0,
             );
 
             let beat_durations = prompt::compute_beat_durations(&req.motion, out_frames.len(), req.fps, req.impact);
@@ -2099,9 +2133,20 @@ impl StudioService {
         let use_tol = req.key_tolerance.unwrap_or_else(|| s.key_tolerance.max(48));
         let use_erode = req.erode_px.unwrap_or(s.erode_px);
 
-        let init = match &req.init_bytes {
-            Some(b) => Some(pipeline::decode(b)?),
-            None => None,
+        let init = if let Some(ref sid) = req.source_asset_id {
+            if let Some(hr) = load_highres_source_asset(&cfg.assets_dir_path(), sid) {
+                Some(hr)
+            } else {
+                match &req.init_bytes {
+                    Some(b) => Some(pipeline::decode(b)?),
+                    None => None,
+                }
+            }
+        } else {
+            match &req.init_bytes {
+                Some(b) => Some(pipeline::decode(b)?),
+                None => None,
+            }
         };
         let m_low = req.motion.to_ascii_lowercase();
         let is_jump = ["jump", "leap", "hop", "bounce"].iter().any(|k| m_low.contains(k));
@@ -2433,6 +2478,8 @@ impl StudioService {
                 None,
                 None,
                 None,
+                0,
+                0,
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2731,6 +2778,8 @@ impl StudioService {
             key_mode_str.as_deref(),
             matte_mask.as_ref(),
             Some(&ai_masks),
+            req.majority_passes.unwrap_or(0),
+            req.despeckle_strength.unwrap_or(0),
         )?;
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -2838,6 +2887,8 @@ impl StudioService {
                         outline_mode: req.outline_mode,
                         outline_color: req.outline_color,
                         anti_boil: req.anti_boil,
+                        majority_passes: req.majority_passes,
+                        despeckle_strength: req.despeckle_strength,
                         label: req.label,
                     },
                 )
@@ -3496,6 +3547,8 @@ impl StudioService {
                     original_resolution,
                     false,
                     anti_boil,
+                    0,
+                    0,
                 );
                 let beat_durations = prompt::compute_beat_durations(&motion, out_frames.len(), fps, impact);
                 let sheet_img = pipeline::strip(&out_frames, 0);
@@ -3637,6 +3690,8 @@ impl StudioService {
                     original_resolution,
                     false,
                     0.0,
+                    0,
+                    0,
                 );
                 let fps = req.fps.unwrap_or_else(|| m_u32("fps", 4)).clamp(1, 30);
                 let sheet_img = pipeline::strip(&out_frames, 0);
@@ -3933,9 +3988,20 @@ impl StudioService {
             prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
         };
 
-        let ref_img = match &req.image_bytes {
-            Some(b) => Some(pipeline::decode(b)?),
-            None => None,
+        let ref_img = if let Some(ref sid) = req.source_asset_id {
+            if let Some(hr) = load_highres_source_asset(&cfg.assets_dir_path(), sid) {
+                Some(hr)
+            } else {
+                match &req.image_bytes {
+                    Some(b) => Some(pipeline::decode(b)?),
+                    None => None,
+                }
+            }
+        } else {
+            match &req.image_bytes {
+                Some(b) => Some(pipeline::decode(b)?),
+                None => None,
+            }
         };
         let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut locked_palette_vec: Option<Vec<String>> = None;
@@ -4093,6 +4159,8 @@ impl StudioService {
             req.original_resolution,
             false,
             0.0,
+            0,
+            0,
         );
 
         let sheet_img = pipeline::strip(&out_frames, 0);
@@ -4581,6 +4649,7 @@ impl StudioService {
                     key_tolerance: req.key_tolerance,
                     erode_px: req.erode_px,
                     non_humanoid: req.non_humanoid,
+                    source_asset_id: req.source_asset_id.clone(),
                 })
                 .await;
             if let Ok(ref res) = t_res {
@@ -4754,6 +4823,8 @@ impl StudioService {
                     None,
                     None,
                     None,
+                    0,
+                    0,
                 )?;
                 out_frames
             } else {
@@ -4839,6 +4910,8 @@ impl StudioService {
                     req.original_resolution,
                     false,
                     req.anti_boil,
+                    0,
+                    0,
                 );
                 out_frames
             };
@@ -5904,6 +5977,8 @@ fn pack_video_selection(
     key_mode_override: Option<&str>,
     matte_mask: Option<&RgbaImage>,
     ai_masks: Option<&[Option<RgbaImage>]>,
+    majority_passes: u32,
+    despeckle_strength: u32,
 ) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
     let picked: Vec<RgbaImage> = selected_indices
         .iter()
@@ -5972,6 +6047,8 @@ fn pack_video_selection(
         original_resolution,
         true,
         anti_boil,
+        majority_passes,
+        despeckle_strength,
     );
     let beat_durations = prompt::compute_beat_durations(motion, out_frames.len(), fps, impact);
     let sheet_img = pipeline::strip(&out_frames, 0);
@@ -6298,6 +6375,80 @@ mod tests {
             .unwrap();
         assert_eq!(turn["original_resolution"], true);
         assert!(turn["frame_width"].as_u64().unwrap() > 64);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn highres_source_asset_and_sharp_finalize_preserve_detail() {
+        let dir = std::env::temp_dir().join(format!("polypix64_hr_anim_{}", Uuid::new_v4().simple()));
+        let mut cfg = AppConfig::default();
+        cfg.comfy.mode = ConnectionMode::Mock;
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+
+        // Create a 1024x1024 source.png + ai_mask.png asset and animate via source_asset_id
+        let assets_dir = dir.join("assets");
+        let sid = "20261208-000000-hrtest";
+        let sdir = assets_dir.join(sid);
+        std::fs::create_dir_all(&sdir).unwrap();
+        let mut hr = RgbaImage::from_pixel(256, 256, Rgba([0, 255, 0, 255]));
+        for y in 64..192 {
+            for x in 96..160 {
+                hr.put_pixel(x, y, Rgba([60, 130, 220, 255]));
+            }
+        }
+        std::fs::write(sdir.join("source.png"), pipeline::encode(&hr).unwrap()).unwrap();
+        let mut mask = RgbaImage::from_pixel(256, 256, Rgba([0, 0, 0, 255]));
+        for y in 64..192 {
+            for x in 96..160 {
+                mask.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        std::fs::write(sdir.join("ai_mask.png"), pipeline::encode(&mask).unwrap()).unwrap();
+
+        let vid = studio
+            .animate_video(VideoReq {
+                prompt: "knight".into(),
+                motion: "walk".into(),
+                frames: 4,
+                size: 64,
+                video_size: 256,
+                source_asset_id: Some(sid.into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(vid["frames"], 4);
+
+        // Verify finalize_anim_frames with majority_passes=0, despeckle_strength=0 preserves crisp highlights
+        let mut frame = RgbaImage::from_pixel(24, 32, Rgba([40, 50, 70, 255]));
+        for y in 8..10 {
+            for x in 10..12 {
+                frame.put_pixel(x, y, Rgba([255, 255, 220, 255]));
+            }
+        }
+        let (out, _) = finalize_anim_frames(
+            vec![frame],
+            64,
+            16,
+            None,
+            "oklab",
+            "none",
+            "none",
+            "#14121f",
+            [0, 0, 0],
+            "bottom_center",
+            false,
+            false,
+            0.0,
+            0,
+            0,
+        );
+        let has_bright = out[0].pixels().any(|p| p[3] > 200 && p[0] > 220 && p[1] > 220);
+        assert!(has_bright, "highlight should survive when maj=0 and desp=0");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

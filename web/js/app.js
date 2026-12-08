@@ -1681,6 +1681,7 @@ async function animate() {
         raw_prompt: $('animRawPrompt')?.checked || false,
         negative_prompt: negVal,
         seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
+        source_asset_id: ($('animTurnFromCanvas')?.checked && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
       });
       await useAnimation(rec);
       toast(`${rec.directions}-dir turnaround ready (${rec.frames} frames)`);
@@ -1741,6 +1742,7 @@ async function animate() {
         motion_gain: parseFloat($('animGain').value),
         video_size: parseInt($('animVideoSize').value, 10),
         steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
+        source_asset_id: ($('animPackFromCanvas')?.checked && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
       });
       await useAnimation(rec);
       toast(`${rec.directions}-dir pack ready (${rec.frames} frames · ${(rec.tags || []).length} tags)`);
@@ -1756,6 +1758,7 @@ async function animate() {
           motion_gain: parseFloat($('animGain').value),
           video_size: parseInt($('animVideoSize').value, 10),
           steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
+          source_asset_id: (($('animFromCanvas').checked || lockPal) && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
         })
       : await api.animate(body);
     await useAnimation(rec);

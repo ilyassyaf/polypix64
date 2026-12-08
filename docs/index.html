@@ -45,7 +45,7 @@
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "Pixel Art & Game Asset Studio",
         "operatingSystem": "Windows, macOS, Linux",
-        "softwareVersion": "1.5.1",
+        "softwareVersion": "1.5.2",
         "url": "https://ilyassyaf.github.io/polypix64/",
         "downloadUrl": "https://github.com/ilyassyaf/polypix64/releases/latest",
         "codeRepository": "https://github.com/ilyassyaf/polypix64",
@@ -609,7 +609,7 @@
           <option value="brick9999">9999-in-1 Brick</option>
           <option value="gameboy">Pocket Boy</option>
         </select>
-        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.5.1</a>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.5.2</a>
       </div>
     </div>
   </header>
@@ -617,13 +617,13 @@
   <main id="top" class="wrap">
     <section class="hero" style="margin-top: 8px;">
       <div>
-        <div class="eyebrow">v1.5.1 · Standalone Rust Binary · Zero Cloud Lock-in</div>
+        <div class="eyebrow">v1.5.2 · Standalone Rust Binary · Zero Cloud Lock-in</div>
         <h1>Local AI Pixel-Art Studio &amp; Animation Cartridge</h1>
         <p class="lead">
           Generate crisp 128px sprites, 8-frame Wan 2.2 animations, 4/8-dir RPG turnarounds, and seamless tilesets on your own GPU — then erase backgrounds with browser WebGPU BEN3 ONNX and export straight to Godot, Unity, Tiled, RPG Maker, or Aseprite.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">⬇ Download v1.5.1</a>
+          <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">⬇ Download v1.5.2</a>
           <a class="btn" href="https://github.com/ilyassyaf/polypix64">GitHub Repo</a>
           <a class="btn btn-good" href="https://sociabuzz.com/ilyassyaf/tribe">☕ Support</a>
         </div>
@@ -806,10 +806,10 @@
           <button type="button" id="btnCopyCmd">📋 Copy</button>
         </div>
         <pre id="quickCode"># Start PolyPix64 Studio on http://127.0.0.1:8000
-.\polypix64-v1.5.1-windows-x86_64.exe serve
+.\polypix64-v1.5.2-windows-x86_64.exe serve
 
 # Or try 100% offline with the 9999-in-1 Demo Chip:
-.\polypix64-v1.5.1-windows-x86_64.exe serve --mock</pre>
+.\polypix64-v1.5.2-windows-x86_64.exe serve --mock</pre>
       </div>
     </section>
 
@@ -845,7 +845,7 @@
 
   <footer>
     <div class="footer-inner">
-      <span>PolyPix64 v1.5.1 · Local-First Open Source Pixel-Art Cartridge</span>
+      <span>PolyPix64 v1.5.2 · Local-First Open Source Pixel-Art Cartridge</span>
       <div class="footer-links">
         <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>
         <a href="https://github.com/ilyassyaf/polypix64">GitHub</a>
@@ -905,7 +905,7 @@
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
 
     const CMDS = {
-      binary: `# Start PolyPix64 Studio on http://127.0.0.1:8000\n.\\polypix64-v1.5.1-windows-x86_64.exe serve\n\n# Or try 100% offline with the 9999-in-1 Demo Chip:\n.\\polypix64-v1.5.1-windows-x86_64.exe serve --mock`,
+      binary: `# Start PolyPix64 Studio on http://127.0.0.1:8000\n.\\polypix64-v1.5.2-windows-x86_64.exe serve\n\n# Or try 100% offline with the 9999-in-1 Demo Chip:\n.\\polypix64-v1.5.2-windows-x86_64.exe serve --mock`,
       cli: `polypix64 generate "arcane spellblade knight" --size 128 --colors 32 -o hero.png\npolypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 -o walk.gif\npolypix64 pixelate ./raw/*.png --out-dir ./out --size 64 --palette pico8\npolypix64 reprocess <asset_id> --key-mode ai_ben3 --tol 42`,
       mcp: `{\n  "mcpServers": {\n    "polypix64": {\n      "command": "E:\\\\path\\\\to\\\\polypix64.exe",\n      "args": ["mcp"]\n    }\n  }\n}`
     };

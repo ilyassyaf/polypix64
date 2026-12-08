@@ -85,7 +85,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.5.1"
+                    "version": "1.5.2"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -367,6 +367,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                     key_tolerance: u_opt(&args, "key_tolerance"),
                     erode_px: u_opt(&args, "erode_px"),
                     non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
+                    source_asset_id: None,
                 })
                 .await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
@@ -418,6 +419,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 loop_lock: b_opt(&args, "loop_lock").unwrap_or(true),
                 anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
+                source_asset_id: None,
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;

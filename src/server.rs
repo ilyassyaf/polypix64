@@ -87,6 +87,7 @@ pub struct TurnaroundIn {
     pub key_tolerance: Option<u32>,
     pub erode_px: Option<u32>,
     pub non_humanoid: bool,
+    pub source_asset_id: Option<String>,
 }
 
 impl Default for TurnaroundIn {
@@ -118,6 +119,7 @@ impl Default for TurnaroundIn {
             key_tolerance: None,
             erode_px: None,
             non_humanoid: false,
+            source_asset_id: None,
         }
     }
 }
@@ -350,6 +352,7 @@ pub struct VideoIn {
     pub loop_lock: bool,
     pub anti_boil: f32,
     pub non_humanoid: bool,
+    pub source_asset_id: Option<String>,
 }
 
 impl Default for VideoIn {
@@ -391,6 +394,7 @@ impl Default for VideoIn {
             loop_lock: true,
             anti_boil: 0.0,
             non_humanoid: false,
+            source_asset_id: None,
         }
     }
 }
@@ -563,6 +567,7 @@ pub struct DirectionalPackIn {
     pub use_video: bool,
     pub image_b64: Option<String>,
     pub turnaround_frames_b64: Vec<String>,
+    pub source_asset_id: Option<String>,
 }
 
 impl Default for DirectionalPackIn {
@@ -606,6 +611,7 @@ impl Default for DirectionalPackIn {
             use_video: true,
             image_b64: None,
             turnaround_frames_b64: vec![],
+            source_asset_id: None,
         }
     }
 }
@@ -1189,6 +1195,7 @@ async fn api_animate_video(
             loop_lock: body.loop_lock,
             anti_boil: body.anti_boil,
             non_humanoid: body.non_humanoid,
+            source_asset_id: body.source_asset_id,
         })
         .await
         .map(Json)
@@ -1259,6 +1266,7 @@ async fn api_animate_pack(
             use_video: body.use_video,
             init_bytes,
             turnaround_frames,
+            source_asset_id: body.source_asset_id,
         })
         .await
         .map(Json)
@@ -1427,6 +1435,7 @@ async fn api_turnaround(
             key_tolerance: body.key_tolerance,
             erode_px: body.erode_px,
             non_humanoid: body.non_humanoid,
+            source_asset_id: body.source_asset_id,
         })
         .await
         .map(Json)

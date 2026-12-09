@@ -1,7 +1,7 @@
 // UI wiring: panels, timeline, gallery, modals, export, shortcuts.
 import { api, loadImage, fileToDataURL } from './api.js';
 import {
-  state, newProject, resizeProject, addFrame, deleteFrame, moveFrame, frame, layer,
+  state, newProject, newLayer, resizeProject, addFrame, deleteFrame, moveFrame, frame, layer,
   pushUndo, markDirty, saveLocal, loadLocal, loadLocalAsync, exportProjectJSON, importProjectJSON,
   composite, undo as undoState, redo as redoState, setPixel, getPixel, rgbaToHex,
   moveLayer, mergeLayerDown, setLayerOpacity, flipLayerH, flipLayerV, rotateLayer90,
@@ -18,6 +18,7 @@ import {
 } from './editor.js';
 import { initPlaytest, openPlaytest, closePlaytest, isPlaytestOpen } from './playtest.js';
 import { runBen3OnImage } from './ben3.js';
+import { initVfxStudio, remixVfxAsset } from './vfx/studio.js';
 
 const $ = (id) => document.getElementById(id);
 const THEME_KEY = 'polypix64.theme.v1';
@@ -195,6 +196,7 @@ async function boot() {
   initEditor();
   $('ctxMenu')?.addEventListener('contextmenu', (e) => e.preventDefault());
   initPlaytest({ api, state, loadImage, toast });
+  initVfxStudio({ api, state, pushUndo, newLayer, render, renderPanels, saveLocal, loadHistory, useAnimation, toast, fitZoom });
   if ($('btnPlaytest')) $('btnPlaytest').onclick = openPlaytest;
   loadPrefs();
   const saved = await loadLocalAsync();
@@ -2674,7 +2676,7 @@ async function loadHistory() {
       img.src = it.preview_url || it.url;
       img.onerror = () => { img.onerror = null; img.src = it.url; };
       d.appendChild(img);
-      if (it.kind === 'animation' || it.kind === 'turnaround') {
+      if (it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') {
         const b = document.createElement('span');
         b.className = 'badge'; b.textContent = it.frames + 'f';
         d.appendChild(b);
@@ -2683,11 +2685,11 @@ async function loadHistory() {
         b.className = 'badge'; b.textContent = it.versions.length + 'v';
         d.appendChild(b);
       }
-      d.onclick = () => ((it.kind === 'animation' || it.kind === 'turnaround') ? useAnimation(it) : useSprite(it));
+      d.onclick = () => ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it));
       d.oncontextmenu = (e) => {
         e.preventDefault();
         const items = [
-          { label: 'Open on Canvas', action: () => ((it.kind === 'animation' || it.kind === 'turnaround') ? useAnimation(it) : useSprite(it)) },
+          { label: 'Open on Canvas', action: () => ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it)) },
           { label: 'Remix Settings', action: () => remixAsset(it) },
         ];
         if (it.seed != null) {
@@ -2714,7 +2716,10 @@ function remixAsset(it) {
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
     document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.dataset.pane === name));
   };
-  if (it.kind === 'tile') {
+  if (it.kind === 'vfx') {
+    switchTab('vfx');
+    remixVfxAsset(it);
+  } else if (it.kind === 'tile') {
     switchTab('tiles');
     if (it.title) $('tilePrompt').value = it.title;
     if (it.seed != null) $('tileSeed').value = String(it.seed);
@@ -2757,7 +2762,7 @@ async function openGallery() {
         <button class="btn ghost tiny g-del">Del</button>
       </div>`;
     c.querySelector('img').onclick = () => {
-      ((it.kind === 'animation' || it.kind === 'turnaround') ? useAnimation(it) : useSprite(it));
+      ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it));
       $('galleryDrawer').classList.remove('open');
     };
     c.querySelector('.g-remix').onclick = (e) => { e.stopPropagation(); remixAsset(it); };
@@ -2770,7 +2775,7 @@ async function openGallery() {
     c.oncontextmenu = (e) => {
       e.preventDefault();
       const items = [
-        { label: 'Open on Canvas', action: () => { ((it.kind === 'animation' || it.kind === 'turnaround') ? useAnimation(it) : useSprite(it)); $('galleryDrawer').classList.remove('open'); } },
+        { label: 'Open on Canvas', action: () => { ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it)); $('galleryDrawer').classList.remove('open'); } },
         { label: 'Remix Settings', action: () => remixAsset(it) },
       ];
       if (it.seed != null) {
@@ -4368,9 +4373,9 @@ function wireKeys() {
       $(btnMap[activeTab])?.click();
       return;
     }
-    if (e.altKey && ['1', '2', '3', '4'].includes(e.key)) {
+    if (e.altKey && ['1', '2', '3', '4', '5'].includes(e.key)) {
       e.preventDefault();
-      const tabs = ['generate', 'animate', 'edit', 'tiles'];
+      const tabs = ['generate', 'animate', 'edit', 'tiles', 'vfx'];
       const targetTab = tabs[parseInt(e.key, 10) - 1];
       document.querySelector(`.tab[data-tab="${targetTab}"]`)?.click();
       return;

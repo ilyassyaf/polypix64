@@ -13,6 +13,7 @@ mod pp64;
 mod prompt;
 mod server;
 mod studio;
+mod vfx;
 
 use crate::comfy::ComfyManager;
 use crate::config::{resolve_config_path, AppConfig, ConnectionMode};
@@ -31,7 +32,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.7.1",
+    version = "1.8.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -71,7 +72,9 @@ enum Commands {
     Gallery(GalleryArgs),
     /// Check ComfyUI connection health
     Health,
-    /// Start the stdio MCP JSON-RPC server (23 tools + polypix64://guide)
+    /// Manage built-in and custom procedural VFX scripts
+    Vfx(VfxArgs),
+    /// Start the stdio MCP JSON-RPC server (28 tools + polypix64://guide)
     Mcp(McpArgs),
 }
 
@@ -339,6 +342,28 @@ struct McpArgs {
     mock: bool,
 }
 
+#[derive(Args, Debug)]
+struct VfxArgs {
+    #[command(subcommand)]
+    action: VfxAction,
+}
+
+#[derive(Subcommand, Debug)]
+enum VfxAction {
+    /// List all built-in and custom procedural VFX scripts
+    List,
+    /// Save a custom procedural VFX JS script into data/vfx/<id>.js
+    Save {
+        id: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Delete a custom procedural VFX script
+    Delete {
+        id: String,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Route logs to stderr so stdout remains clean for CLI JSON and MCP stdio.
@@ -388,6 +413,39 @@ async fn main() -> anyhow::Result<()> {
             let comfy = ComfyManager::new(shared);
             println!("{}", serde_json::to_string_pretty(&comfy.probe_models(None).await)?);
             Ok(())
+        }
+        Commands::Vfx(args) => {
+            let vfx_dir = cfg.vfx_dir_path();
+            match args.action {
+                VfxAction::List => {
+                    println!("Built-in procedural VFX ({}):", vfx::BUILTIN_VFX.len());
+                    for fx in vfx::BUILTIN_VFX {
+                        let kind = if fx.loop_fx { "loop" } else { "one-shot" };
+                        println!("  {:<28} [{:<10} {:<8}] {}", fx.id, fx.category, kind, fx.desc);
+                    }
+                    let custom = vfx::list_custom_scripts(&vfx_dir);
+                    println!("\nCustom VFX scripts ({}):", custom.len());
+                    for item in custom {
+                        println!(
+                            "  {:<28} {}",
+                            item["id"].as_str().unwrap_or(""),
+                            item["name"].as_str().unwrap_or("")
+                        );
+                    }
+                    Ok(())
+                }
+                VfxAction::Save { id, file } => {
+                    let code = std::fs::read_to_string(&file)?;
+                    let saved = vfx::save_custom_script(&vfx_dir, &id, &code)?;
+                    println!("{}", serde_json::to_string_pretty(&saved)?);
+                    Ok(())
+                }
+                VfxAction::Delete { id } => {
+                    let ok = vfx::delete_custom_script(&vfx_dir, &id)?;
+                    println!("{}", json!({ "ok": ok, "id": id }));
+                    Ok(())
+                }
+            }
         }
         Commands::Health => {
             let shared = Arc::new(RwLock::new(cfg));

@@ -73,6 +73,7 @@
       <button class="tab" data-tab="animate">Animate</button>
       <button class="tab" data-tab="edit">Edit</button>
       <button class="tab" data-tab="tiles">Tiles</button>
+      <button class="tab" data-tab="vfx">VFX</button>
     </div>
 
     <section class="tabpane active" data-pane="generate">
@@ -406,6 +407,116 @@
         </div>
         <p class="hint">Left-drag paints terrain · Right-drag erases</p>
       </div>
+    </section>
+
+    <section class="tabpane" data-pane="vfx">
+      <div class="sec-head">Zero-GPU Procedural VFX <span class="badge-zero-gpu">MIT pixelfx</span></div>
+      <div class="vfx-preview-wrap">
+        <canvas id="vfxPreviewCanvas" class="vfx-preview-canvas" width="96" height="96" title="Drag to offset VFX · Double-click to reset"></canvas>
+        <div class="vfx-preview-bar">
+          <button type="button" class="btn ghost tiny" id="btnVfxPlayPause" title="Play / Pause">❚❚</button>
+          <span id="vfxFrameLabel" class="vfx-frame-lbl">1/15 · 96×96</span>
+          <label class="check" style="margin-left:auto"><input type="checkbox" id="vfxOverlaySprite" /> Overlay Sprite</label>
+        </div>
+      </div>
+
+      <div class="row2" style="gap:6px">
+        <input id="vfxSearch" placeholder="Search 24+ effects…" />
+        <div style="display:flex;gap:4px">
+          <button type="button" class="btn ghost tiny" id="btnVfxNew" style="flex:1">+ New JS</button>
+          <button type="button" class="btn ghost tiny" id="btnVfxEditCode" style="flex:1">&lt;/&gt; Code</button>
+        </div>
+      </div>
+
+      <div class="chips" id="vfxCatChips"></div>
+      <div class="vfx-list" id="vfxPresetList"></div>
+
+      <div class="sec-head">Tuning &amp; Palette</div>
+      <div class="row-inline" style="gap:6px">
+        <label class="field" style="flex:1"><span class="label">Palette Ramp</span>
+          <select id="vfxPalette"></select>
+        </label>
+        <button type="button" class="btn ghost tiny" id="btnVfxMatchPalette" style="align-self:end;margin-bottom:2px" title="Extract colors from active sprite">Match Sprite</button>
+      </div>
+      <div class="vfx-swatches" id="vfxSwatches"></div>
+
+      <div class="row3">
+        <label class="field"><span class="label">Seed</span>
+          <div style="display:flex;gap:3px">
+            <input id="vfxSeed" type="number" value="7" style="min-width:0;flex:1" />
+            <button type="button" class="btn ghost tiny" id="btnVfxRandSeed" title="Random seed">🎲</button>
+          </div>
+        </label>
+        <label class="field"><span class="label">Frames</span>
+          <select id="vfxFrames">
+            <option value="auto" selected>Auto</option>
+            <option value="6">6f</option>
+            <option value="8">8f</option>
+            <option value="12">12f</option>
+            <option value="16">16f</option>
+            <option value="24">24f</option>
+            <option value="32">32f</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">FPS</span>
+          <select id="vfxFps">
+            <option value="8">8</option>
+            <option value="12">12</option>
+            <option value="15" selected>15</option>
+            <option value="24">24</option>
+            <option value="30">30</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="row2">
+        <label class="field"><span class="label">Canvas Size</span>
+          <select id="vfxSize">
+            <option value="native" selected>Native</option>
+            <option value="canvas">Match Canvas</option>
+            <option value="32">32×32</option>
+            <option value="48">48×48</option>
+            <option value="64">64×64</option>
+            <option value="96">96×96</option>
+            <option value="128">128×128</option>
+          </select>
+        </label>
+        <label class="field"><span class="label">Layer</span>
+          <select id="vfxLayerMode">
+            <option value="both" selected>Back + Front</option>
+            <option value="front">Front Only</option>
+            <option value="back">Back Only</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="row2">
+        <label class="field"><span class="label">Scale <b id="vfxScaleVal">1.00×</b></span>
+          <input type="range" id="vfxScale" min="0.25" max="2.0" step="0.05" value="1" />
+        </label>
+        <label class="field"><span class="label">Glow <b id="vfxLightVal">1.0×</b></span>
+          <input type="range" id="vfxLight" min="0" max="2.0" step="0.1" value="1" />
+        </label>
+      </div>
+
+      <div class="row3">
+        <label class="field"><span class="label">Offset X</span><input type="number" id="vfxOffsetX" value="0" /></label>
+        <label class="field"><span class="label">Offset Y</span><input type="number" id="vfxOffsetY" value="0" /></label>
+        <label class="field"><span class="label">Angle <b id="vfxAngleVal">0°</b></span>
+          <input type="range" id="vfxAngle" min="-180" max="180" step="5" value="0" />
+        </label>
+      </div>
+
+      <label class="check"><input type="checkbox" id="vfxFlip" /> Flip Horizontal</label>
+
+      <div class="tab-actions">
+        <button class="btn primary big" id="btnVfxSaveVault" type="button"><span class="lbl">Save VFX to Vault</span></button>
+        <div class="row2" style="margin-top:6px">
+          <button class="btn ghost tiny" id="btnVfxAddLayers" type="button">+ Add Layers to Canvas</button>
+          <button class="btn ghost tiny" id="btnVfxSheet" type="button">Contact Sheet PNG</button>
+        </div>
+      </div>
+      <p class="hint">Drag preview to move · Runs 100% locally in JS with zero GPU.</p>
     </section>
 
     <div class="history">
@@ -787,6 +898,7 @@
     <button class="chip" data-kind="tile">Tiles</button>
     <button class="chip" data-kind="edit">Edits</button>
     <button class="chip" data-kind="pixelate">Pixelate</button>
+    <button class="chip" data-kind="vfx">VFX</button>
   </div>
   <div class="gallery-grid" id="galleryGrid"></div>
 </div>
@@ -856,6 +968,43 @@
     </div>
     <p class="hint" id="expHint">Files land in data/assets/ and download to your machine.</p>
     <button class="btn ghost" id="expClose">close</button>
+  </div>
+</div>
+
+<!-- ------------------------------------------------ custom JS VFX modal -->
+<div class="modal" id="vfxCodeModal">
+  <div class="modal-card" style="width:min(820px,94vw);max-width:94vw">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <h2 style="margin:0">Procedural VFX Code Editor</h2>
+      <button class="btn ghost tiny" id="btnVfxModalClose" type="button">close</button>
+    </div>
+    <div class="vfx-modal-grid">
+      <div class="vfx-modal-left">
+        <div class="row2" style="gap:6px">
+          <label class="field"><span class="label">Script ID (slug)</span>
+            <input id="vfxCodeId" placeholder="my-spark" />
+          </label>
+          <label class="field"><span class="label">Starter Template</span>
+            <select id="vfxTemplateSel">
+              <option value="pure_loop">Pure Loop — draw(p, t, o)</option>
+              <option value="sim_burst">Simulated Burst — create(o)</option>
+            </select>
+          </label>
+        </div>
+        <textarea id="vfxCodeEditor" class="vfx-code-editor" spellcheck="false" rows="16"></textarea>
+        <div class="row3" style="gap:6px">
+          <button class="btn ghost tiny" id="btnVfxModalRun" type="button">▶ Run Preview</button>
+          <button class="btn ghost tiny" id="btnVfxModalLint" type="button">✓ Lint / Check</button>
+          <button class="btn primary tiny" id="btnVfxModalSave" type="button">Save Script</button>
+        </div>
+      </div>
+      <div class="vfx-modal-right">
+        <div class="sec-head" style="margin-top:0">Live Preview</div>
+        <canvas id="vfxModalCanvas" class="vfx-preview-canvas" width="96" height="96" style="height:210px"></canvas>
+        <div id="vfxLintReport" class="vfx-lint-bar"></div>
+        <p class="hint">Uses MIT <code>pixelfx</code> API: <code>p.px</code>, <code>p.disc</code>, <code>p.arc</code>, <code>p.glow</code>, <code>Particles</code>, <code>Lights</code>, seeded <code>Rng</code>.</p>
+      </div>
+    </div>
   </div>
 </div>
 

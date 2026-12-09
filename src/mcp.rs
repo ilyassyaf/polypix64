@@ -28,7 +28,13 @@ const GUIDE_TEXT: &str = "\
 - Pick an era (16bit, 8bit, 32bit, gb, 1bit, indie, hd2d, chibi, dark_fantasy, scifi) and shading (cel, dithered, hue_shifted) to steer style.\n\
 - Use color_space='oklab' for perceptual palette matching; selective outlines for soft reads.\n\
 - Use count=2..4 to generate variants in one batch.\n\
-- Export with export_asset(..., format='ase'|'zip'|'webp'|'apng'|'sheet').\n";
+- Export with export_asset(..., format='ase'|'zip'|'webp'|'apng'|'sheet').\n\
+\n\
+# Procedural VFX Authoring (MIT pixelfx)\n\
+- Import helpers with `import { Particles, Lights, Rng, fit, ... } from \"pixelfx\";`\n\
+- Export `export const meta = { name, desc, size: [w, h], origin: [ox, oy], duration, loop, fps, options: { palette: [...], seed: 1 } };`\n\
+- Pure loops export `draw(p, t, o)` (and optional `drawBack(p, t, o)`); simulated one-shots export `create(o)` returning `{ update(dt), draw(p), drawBack?(p) }`.\n\
+- Paint onto color + additive `p.glow(...)` light buffers; always use seeded `Rng` from `o.seed` (never `Math.random()`).\n";
 
 pub async fn run_stdio(ctx: McpContext) -> Result<()> {
     let stdin = tokio::io::stdin();
@@ -85,7 +91,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.7.1"
+                    "version": "1.8.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -717,6 +723,54 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
             });
             Ok(vec![text_block(serde_json::to_string_pretty(&payload)?)])
         }
+        "list_vfx_scripts" => {
+            let vfx_dir = ctx.config.read().await.vfx_dir_path();
+            let payload = json!({
+                "builtin": crate::vfx::builtin_catalog_json(),
+                "custom": crate::vfx::list_custom_scripts(&vfx_dir),
+            });
+            Ok(vec![text_block(serde_json::to_string_pretty(&payload)?)])
+        }
+        "get_vfx_script" => {
+            let id = s_opt(&args, "id").ok_or_else(|| anyhow::anyhow!("missing id"))?;
+            if id.contains('/') {
+                let rel = format!("js/vfx/fx/{}.js", id.trim().trim_start_matches('/'));
+                let bytes = crate::server::get_web_asset(&rel)
+                    .ok_or_else(|| anyhow::anyhow!("Built-in VFX script '{id}' not found"))?;
+                let code = String::from_utf8_lossy(&bytes).into_owned();
+                let meta = crate::vfx::extract_js_meta(&code);
+                let payload = json!({
+                    "id": id,
+                    "code": code,
+                    "meta": meta,
+                    "builtin": true,
+                });
+                Ok(vec![text_block(serde_json::to_string_pretty(&payload)?)])
+            } else {
+                let vfx_dir = ctx.config.read().await.vfx_dir_path();
+                let payload = crate::vfx::get_custom_script(&vfx_dir, &id)?;
+                Ok(vec![text_block(serde_json::to_string_pretty(&payload)?)])
+            }
+        }
+        "save_vfx_script" => {
+            let id = s_opt(&args, "id").ok_or_else(|| anyhow::anyhow!("missing id"))?;
+            let code = s_opt(&args, "code").ok_or_else(|| anyhow::anyhow!("missing code"))?;
+            let vfx_dir = ctx.config.read().await.vfx_dir_path();
+            let saved = crate::vfx::save_custom_script(&vfx_dir, &id, &code)?;
+            Ok(vec![text_block(format!(
+                "Custom VFX script saved.\n{}\nOpen the VFX tab in PolyPix64 Studio to preview, lint, or bake onto sprites.",
+                serde_json::to_string_pretty(&saved)?
+            ))])
+        }
+        "delete_vfx_script" => {
+            let id = s_opt(&args, "id").ok_or_else(|| anyhow::anyhow!("missing id"))?;
+            let vfx_dir = ctx.config.read().await.vfx_dir_path();
+            let deleted = crate::vfx::delete_custom_script(&vfx_dir, &id)?;
+            Ok(vec![text_block(serde_json::to_string_pretty(&json!({
+                "ok": deleted,
+                "id": id,
+            }))?)])
+        }
         _ => anyhow::bail!("unknown tool: {name}"),
     }
 }
@@ -973,6 +1027,25 @@ fn tool_schemas() -> Value {
             "properties": { "limit": { "type": "integer" } }
         })),
         ("engine_status", "Check ComfyUI connection, GPU, and VRAM status.", json!({ "type": "object", "properties": {} })),
+        ("list_vfx_scripts", "List built-in and custom procedural pixelfx VFX scripts.", json!({ "type": "object", "properties": {} })),
+        ("get_vfx_script", "Read a built-in (e.g. 'fire/campfire') or custom (e.g. 'my-spark') VFX JS script.", json!({
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        })),
+        ("save_vfx_script", "Save or update a custom procedural pixelfx JS script in data/vfx/<id>.js.", json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Slug id (lowercase, digits, '-', '_')" },
+                "code": { "type": "string", "description": "ES module source importing from \"pixelfx\" and exporting meta + draw/create" }
+            },
+            "required": ["id", "code"]
+        })),
+        ("delete_vfx_script", "Delete a custom procedural VFX script from data/vfx/<id>.js.", json!({
+            "type": "object",
+            "properties": { "id": { "type": "string" } },
+            "required": ["id"]
+        })),
     ];
 
     Value::Array(
@@ -1021,7 +1094,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 24);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 28);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),
@@ -1087,5 +1160,49 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(rep["result"]["isError"], false);
+
+        let vfx_list = handle_rpc(
+            json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"list_vfx_scripts","arguments":{}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(vfx_list["result"]["isError"], false);
+
+        let vfx_save = handle_rpc(
+            json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"save_vfx_script","arguments":{"id":"mcp-spark","code":"import { fit } from \"pixelfx\";\nexport const meta = { name: \"MCP Spark\", loop: false, fps: 20, duration: 0.5 };\nexport function draw(p,t,o){}"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(vfx_save["result"]["isError"], false);
+
+        let vfx_get_custom = handle_rpc(
+            json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"get_vfx_script","arguments":{"id":"mcp-spark"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(vfx_get_custom["result"]["isError"], false);
+        assert!(vfx_get_custom["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("MCP Spark"));
+
+        let vfx_get_builtin = handle_rpc(
+            json!({"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"get_vfx_script","arguments":{"id":"fire/campfire"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(vfx_get_builtin["result"]["isError"], false);
+
+        let vfx_del = handle_rpc(
+            json!({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"delete_vfx_script","arguments":{"id":"mcp-spark"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(vfx_del["result"]["isError"], false);
     }
 }

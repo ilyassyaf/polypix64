@@ -302,6 +302,10 @@ impl AppConfig {
         self.data_dir_path().join("projects")
     }
 
+    pub fn vfx_dir_path(&self) -> PathBuf {
+        self.data_dir_path().join("vfx")
+    }
+
     pub fn save_to(&self, cfg_path: &Path) -> Result<()> {
         if let Some(parent) = cfg_path.parent() {
             if !parent.as_os_str().is_empty() {

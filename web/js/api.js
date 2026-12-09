@@ -96,6 +96,12 @@ export const api = {
   ben3Status: () => req('/api/ben3/status'),
   ben3Download: () => req('/api/ben3/download', { method: 'POST', body: '{}' }),
   exportAnim: (body) => req('/api/export', { method: 'POST', body: JSON.stringify(body) }),
+  vfxCatalog: () => req('/api/vfx/catalog'),
+  vfxScripts: () => req('/api/vfx/scripts'),
+  vfxGetScript: (id) => req(`/api/vfx/scripts/${encodeURIComponent(id)}`),
+  vfxSaveScript: (body) => req('/api/vfx/scripts', { method: 'POST', body: JSON.stringify(body) }),
+  vfxDeleteScript: (id) => req(`/api/vfx/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  vfxSave: (body) => req('/api/vfx/save', { method: 'POST', body: JSON.stringify(body) }),
 };
 
 export function fileToDataURL(file) {

@@ -3,12 +3,15 @@
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://ilyassyaf.github.io/polypix64/</loc>
-    <lastmod>2026-12-08</lastmod>
+    <lastmod>2026-12-09</lastmod>
     <image:image>
       <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/og-card.png</image:loc>
     </image:image>
     <image:image>
       <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/studio-iso.png</image:loc>
+    </image:image>
+    <image:image>
+      <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/studio-vfx.png</image:loc>
     </image:image>
     <image:image>
       <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/sample-iso-tavern.png</image:loc>

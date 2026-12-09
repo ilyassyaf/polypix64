@@ -25,6 +25,19 @@ pub struct StudioService {
     gpu_lock: Arc<Mutex<()>>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SaveVfxReq {
+    pub title: String,
+    pub preset_id: String,
+    pub frames_b64: Vec<String>,
+    pub fps: u32,
+    pub loop_fx: bool,
+    pub seed: Option<u64>,
+    pub palette: Option<Vec<String>>,
+    pub params: Option<Value>,
+    pub bake_on_asset_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct GenerateReq {
@@ -5976,6 +5989,136 @@ impl StudioService {
         )
     }
 
+    pub async fn save_vfx_asset(&self, req: SaveVfxReq) -> Result<Value> {
+        let t0 = Instant::now();
+        if req.frames_b64.is_empty() || req.frames_b64.len() > 120 {
+            bail!("VFX save requires 1..=120 frames");
+        }
+        let cfg = self.config.read().await.clone();
+        let fps = req.fps.clamp(1, 60);
+
+        let mut raw_frames: Vec<RgbaImage> = Vec::with_capacity(req.frames_b64.len());
+        for (idx, b64) in req.frames_b64.iter().enumerate() {
+            let trimmed = b64.trim();
+            let raw_b64 = trimmed
+                .split_once("base64,")
+                .map(|(_, rest)| rest)
+                .unwrap_or(trimmed);
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, raw_b64)
+                .map_err(|e| anyhow::anyhow!("Invalid base64 on VFX frame {idx}: {e}"))?;
+            let img = image::load_from_memory(&bytes)
+                .map_err(|e| anyhow::anyhow!("Invalid image on VFX frame {idx}: {e}"))?
+                .to_rgba8();
+            raw_frames.push(img);
+        }
+
+        let fw = raw_frames[0].width().max(1);
+        let fh = raw_frames[0].height().max(1);
+        let frames: Vec<RgbaImage> = raw_frames
+            .into_iter()
+            .map(|img| {
+                if img.width() == fw && img.height() == fh {
+                    img
+                } else {
+                    let mut canvas = RgbaImage::new(fw, fh);
+                    let dx = (fw as i64 - img.width() as i64) / 2;
+                    let dy = (fh as i64 - img.height() as i64) / 2;
+                    imageops::overlay(&mut canvas, &img, dx, dy);
+                    canvas
+                }
+            })
+            .collect();
+
+        let sheet_img = pipeline::strip(&frames, 0);
+        let gif_scale = (128 / fw.max(fh).max(1)).max(1);
+        let gif = pipeline::make_gif_with_durations(&frames, fps, None, gif_scale)?;
+
+        // Pick the frame with the most visible pixels so one-shot VFX thumbnails aren't blank.
+        let best_idx = frames
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, f)| f.pixels().filter(|p| p[3] > 20).count())
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let best = &frames[best_idx];
+        let prev_scale = (128 / fw.max(fh).max(1)).max(1);
+        let preview_img = if prev_scale > 1 {
+            imageops::resize(best, fw * prev_scale, fh * prev_scale, FilterType::Nearest)
+        } else {
+            best.clone()
+        };
+
+        let palette: Vec<String> = match &req.palette {
+            Some(p) if !p.is_empty() => p.clone(),
+            _ => {
+                let mut seen = Vec::new();
+                'outer: for f in &frames {
+                    for p in f.pixels() {
+                        if p[3] > 20 {
+                            let hex = format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2]);
+                            if !seen.contains(&hex) {
+                                seen.push(hex);
+                                if seen.len() >= 24 {
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                }
+                seen
+            }
+        };
+
+        let aid = new_id();
+        let title = if req.title.trim().is_empty() {
+            if req.preset_id.trim().is_empty() {
+                "Procedural VFX".to_string()
+            } else {
+                req.preset_id.clone()
+            }
+        } else {
+            req.title.trim().to_string()
+        };
+
+        let mut owned_names = Vec::with_capacity(frames.len());
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+            ("anim.gif".to_string(), gif),
+            ("preview.png".to_string(), pipeline::encode(&preview_img)?),
+        ];
+        for (i, f) in frames.iter().enumerate() {
+            let fnm = format!("frame_{i:02}.png");
+            owned_names.push(fnm.clone());
+            files.push((fnm, pipeline::encode(f)?));
+        }
+
+        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        self.store(
+            &cfg,
+            &aid,
+            "vfx",
+            &title,
+            file_refs,
+            json!({
+                "preset_id": req.preset_id,
+                "frames": frames.len(),
+                "fps": fps,
+                "loop": req.loop_fx,
+                "seed": req.seed,
+                "palette": palette,
+                "params": req.params.unwrap_or_else(|| json!({})),
+                "bake_on_asset_id": req.bake_on_asset_id,
+                "frame_width": fw,
+                "frame_height": fh,
+                "size": fw.max(fh),
+                "width": sheet_img.width(),
+                "height": sheet_img.height(),
+                "frame_files": owned_names,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )
+    }
+
     fn store(
         &self,
         cfg: &AppConfig,
@@ -7549,6 +7692,38 @@ mod tests {
         let spun = studio.continue_turntable_spin(v360_id, Some(999)).await.unwrap();
         assert_eq!(spun["kind"], "turnaround");
         assert_eq!(spun["raw_frame_files"].as_array().unwrap().len(), 97);
+
+        let f0 = RgbaImage::new(16, 16);
+        let mut f1 = RgbaImage::new(16, 16);
+        f1.put_pixel(8, 8, Rgba([255, 160, 40, 255]));
+        let b64_0 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pipeline::encode(&f0).unwrap(),
+        );
+        let b64_1 = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            pipeline::encode(&f1).unwrap(),
+        );
+        let vfx_rec = studio
+            .save_vfx_asset(SaveVfxReq {
+                title: "Campfire Test".into(),
+                preset_id: "fire/campfire".into(),
+                frames_b64: vec![b64_0, b64_1],
+                fps: 15,
+                loop_fx: true,
+                seed: Some(7),
+                palette: None,
+                params: Some(json!({ "scale": 1.0 })),
+                bake_on_asset_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(vfx_rec["kind"], "vfx");
+        assert_eq!(vfx_rec["frames"], 2);
+        assert!(vfx_rec["sheet_url"].as_str().unwrap().contains("sheet.png"));
+        assert!(vfx_rec["gif_url"].as_str().unwrap().contains("anim.gif"));
+        assert!(vfx_rec["preview_url"].as_str().unwrap().contains("preview.png"));
+        assert_eq!(vfx_rec["frame_urls"].as_array().unwrap().len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

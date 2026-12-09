@@ -25,6 +25,10 @@ use tokio::sync::RwLock;
 #[folder = "web/"]
 struct WebAssets;
 
+pub fn get_web_asset(rel: &str) -> Option<Vec<u8>> {
+    WebAssets::get(rel).map(|f| f.data.into_owned())
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
@@ -659,6 +663,43 @@ pub struct ProjectIn {
     pub data: Value,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct VfxScriptIn {
+    pub id: String,
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct SaveVfxIn {
+    pub title: String,
+    pub preset_id: String,
+    pub frames_b64: Vec<String>,
+    pub fps: u32,
+    #[serde(rename = "loop", alias = "loop_fx")]
+    pub loop_fx: bool,
+    pub seed: Option<u64>,
+    pub palette: Option<Vec<String>>,
+    pub params: Option<Value>,
+    pub bake_on_asset_id: Option<String>,
+}
+
+impl Default for SaveVfxIn {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            preset_id: String::new(),
+            frames_b64: Vec::new(),
+            fps: 15,
+            loop_fx: false,
+            seed: None,
+            palette: None,
+            params: None,
+            bake_on_asset_id: None,
+        }
+    }
+}
+
 fn decode_b64(s: &str) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
     let raw = s.split(',').next_back().unwrap_or(s).trim();
     base64::engine::general_purpose::STANDARD
@@ -731,6 +772,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/projects/export-pp64", post(api_export_pp64))
         .route("/api/projects/import-pp64", post(api_import_pp64))
         .route("/api/projects/{pid}", get(api_get_project))
+        .route("/api/vfx/catalog", get(api_vfx_catalog))
+        .route("/api/vfx/scripts", get(api_vfx_list_scripts).post(api_vfx_save_script))
+        .route("/api/vfx/scripts/{id}", get(api_vfx_get_script).delete(api_vfx_delete_script))
+        .route("/api/vfx/save", post(api_vfx_save))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .with_state(state)
 }
@@ -2086,6 +2131,73 @@ async fn api_get_project(
         .map_err(|_| (StatusCode::NOT_FOUND, Json(json!({ "detail": "no such project" }))))?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| err500(e.into()))?;
     Ok(Json(v))
+}
+
+async fn api_vfx_catalog(State(st): State<AppState>) -> Json<Value> {
+    let dir = st.config.read().await.vfx_dir_path();
+    Json(json!({
+        "builtin": crate::vfx::builtin_catalog_json(),
+        "custom": crate::vfx::list_custom_scripts(&dir),
+    }))
+}
+
+async fn api_vfx_list_scripts(State(st): State<AppState>) -> Json<Value> {
+    let dir = st.config.read().await.vfx_dir_path();
+    Json(json!({ "items": crate::vfx::list_custom_scripts(&dir) }))
+}
+
+async fn api_vfx_get_script(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dir = st.config.read().await.vfx_dir_path();
+    crate::vfx::get_custom_script(&dir, &id)
+        .map(Json)
+        .map_err(|e| (StatusCode::NOT_FOUND, Json(json!({ "detail": e.to_string() }))))
+}
+
+async fn api_vfx_save_script(
+    State(st): State<AppState>,
+    Json(body): Json<VfxScriptIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dir = st.config.read().await.vfx_dir_path();
+    crate::vfx::save_custom_script(&dir, &body.id, &body.code)
+        .map(Json)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() }))))
+}
+
+async fn api_vfx_delete_script(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let dir = st.config.read().await.vfx_dir_path();
+    match crate::vfx::delete_custom_script(&dir, &id) {
+        Ok(true) => Ok(Json(json!({ "ok": true, "id": id }))),
+        Ok(false) => Err((StatusCode::NOT_FOUND, Json(json!({ "detail": "no such script" })))),
+        Err(e) => Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() })))),
+    }
+}
+
+async fn api_vfx_save(
+    State(st): State<AppState>,
+    Json(body): Json<SaveVfxIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let req = crate::studio::SaveVfxReq {
+        title: body.title,
+        preset_id: body.preset_id,
+        frames_b64: body.frames_b64,
+        fps: body.fps,
+        loop_fx: body.loop_fx,
+        seed: body.seed,
+        palette: body.palette,
+        params: body.params,
+        bake_on_asset_id: body.bake_on_asset_id,
+    };
+    st.studio
+        .save_vfx_asset(req)
+        .await
+        .map(Json)
+        .map_err(err500)
 }
 
 #[cfg(test)]

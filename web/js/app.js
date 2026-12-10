@@ -701,20 +701,29 @@ function wireTabs() {
     if (changed === 'video' && $('animVideo')?.checked) {
       if ($('animTurnaround')) $('animTurnaround').checked = false;
       if ($('animPack')) $('animPack').checked = false;
+      if ($('animCharPack')) $('animCharPack').checked = false;
     } else if (changed === 'turn' && $('animTurnaround')?.checked) {
       if ($('animVideo')) $('animVideo').checked = false;
       if ($('animPack')) $('animPack').checked = false;
+      if ($('animCharPack')) $('animCharPack').checked = false;
     } else if (changed === 'pack' && $('animPack')?.checked) {
       if ($('animVideo')) $('animVideo').checked = false;
       if ($('animTurnaround')) $('animTurnaround').checked = false;
+      if ($('animCharPack')) $('animCharPack').checked = false;
+    } else if (changed === 'charpack' && $('animCharPack')?.checked) {
+      if ($('animVideo')) $('animVideo').checked = false;
+      if ($('animTurnaround')) $('animTurnaround').checked = false;
+      if ($('animPack')) $('animPack').checked = false;
     }
     if ($('videoOpts')) $('videoOpts').hidden = !($('animVideo')?.checked);
     if ($('turnOpts')) $('turnOpts').hidden = !($('animTurnaround')?.checked);
     if ($('packOpts')) $('packOpts').hidden = !($('animPack')?.checked);
+    if ($('charPackOpts')) $('charPackOpts').hidden = !($('animCharPack')?.checked);
   };
   if ($('animVideo')) $('animVideo').onchange = () => syncAnimModes('video');
   if ($('animTurnaround')) $('animTurnaround').onchange = () => syncAnimModes('turn');
   if ($('animPack')) $('animPack').onchange = () => syncAnimModes('pack');
+  if ($('animCharPack')) $('animCharPack').onchange = () => syncAnimModes('charpack');
   if ($('btnPackPreviewTurn')) {
     $('btnPackPreviewTurn').onclick = async () => {
       const prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim() || state.activeAsset?.title?.trim() || '';
@@ -916,6 +925,8 @@ function wireLeft() {
       era: $('genEra').value, shading: $('genShading').value,
       lighting: $('genLighting').value, facing: $('genFacing').value,
       raw_prompt: $('genRawPrompt')?.checked || false,
+      neutral_pose: $('genNeutralPose')?.checked || false,
+      grid_guide: $('genGridGuide')?.checked || false,
     });
     const el = $('promptPreviewText');
     el.textContent = r.prompt;
@@ -1192,6 +1203,8 @@ async function generate() {
     const body = {
       prompt,
       raw_prompt: $('genRawPrompt')?.checked || false,
+      neutral_pose: $('genNeutralPose')?.checked || false,
+      grid_guide: $('genGridGuide')?.checked || false,
       original_resolution: post.original_resolution,
       style: currentStyle(),
       view: $('genView').value,
@@ -1693,15 +1706,17 @@ function renderAnimVariants(variants) {
 }
 
 async function animate() {
-  let useTurn, usePack, useVideo, prompt, post, animOutline, lockPal, nonHumanoid, negVal;
+  let useTurn, usePack, useCharPack, useVideo, prompt, post, animOutline, lockPal, nonHumanoid, negVal;
   try {
     useTurn = $('animTurnaround')?.checked;
     usePack = !useTurn && $('animPack')?.checked;
-    useVideo = !useTurn && !usePack && $('animVideo')?.checked;
+    useCharPack = !useTurn && !usePack && $('animCharPack')?.checked;
+    useVideo = !useTurn && !usePack && !useCharPack && $('animVideo')?.checked;
     prompt = $('animPrompt').value.trim() || $('genPrompt').value.trim() || state.activeAsset?.title?.trim() || '';
     const hasCanvasSource =
       (useTurn && $('animTurnFromCanvas')?.checked) ||
       (usePack && ($('animPackFromCanvas')?.checked || $('animPackUseTurn')?.checked)) ||
+      (useCharPack && $('cpFromCanvas')?.checked) ||
       (useVideo && $('animFromCanvas')?.checked);
     if (!prompt && !hasCanvasSource) {
       $('animPrompt')?.focus();
@@ -1718,7 +1733,54 @@ async function animate() {
     return;
   }
 
-  await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (usePack ? 'Baking Dir Pack' : (useVideo ? 'Rendering video' : 'Animating')), async () => {
+  await withBusy($('btnAnimate'), useTurn ? 'Turnaround' : (usePack ? 'Baking Dir Pack' : (useCharPack ? 'Character Pack' : (useVideo ? 'Rendering video' : 'Animating'))), async () => {
+    if (useCharPack) {
+      renderAnimVariants([]);
+      const cpRaw = $('cpDirs')?.value || '4';
+      const isIsoCp = cpRaw === '4_iso';
+      const dirs = isIsoCp ? 4 : (parseInt(cpRaw, 10) || 4);
+      const actions = [];
+      if ($('cpActIdle')?.checked) actions.push('idle');
+      if ($('cpActWalk')?.checked) actions.push('walk');
+      if ($('cpActAttack')?.checked) actions.push('attack');
+      if (!actions.length) actions.push('idle', 'walk', 'attack');
+      const rec = await api.characterPack({
+        prompt: prompt || 'character sprite',
+        attack_prompt: $('cpAttackPrompt')?.value.trim() || '',
+        actions,
+        directions: dirs,
+        iso_diagonals: isIsoCp,
+        flip_east: $('cpFlipEast')?.checked || false,
+        fps: parseInt($('animFps').value, 10) || 10,
+        size: post.size,
+        colors: post.colors,
+        palette: post.palette,
+        style: $('animStyle').value,
+        view: $('animView').value,
+        era: $('animEra').value,
+        seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
+        use_video_for_walk: $('cpVideoWalk')?.checked ?? true,
+        layout_guide: $('cpLayoutGuide')?.checked ?? true,
+        grid_guide: $('genGridGuide')?.checked || false,
+        image_b64: $('cpFromCanvas')?.checked ? frameDataURL() : null,
+        source_asset_id: ($('cpFromCanvas')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
+        non_humanoid: nonHumanoid,
+        anti_boil: post.anti_boil,
+      });
+      if ($('charPackExportLinks')) {
+        $('charPackExportLinks').hidden = false;
+        if ($('dlCharPackJson') && rec.index_json_url) $('dlCharPackJson').href = rec.index_json_url;
+        if ($('dlCharPackZip') && rec.zip_url) $('dlCharPackZip').href = rec.zip_url;
+      }
+      if (rec.primary_animation?.frame_urls?.length) {
+        await useAnimation(rec.primary_animation);
+      } else {
+        await useSprite(rec);
+      }
+      toast(`Character Pack ready · ${actions.length} actions + index.json`);
+      loadHistory();
+      return;
+    }
     if (useTurn) {
       renderAnimVariants([]);
       const turnRaw = $('animTurnDirs')?.value || '4';
@@ -1838,7 +1900,7 @@ async function animate() {
           steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
           source_asset_id: (($('animFromCanvas').checked || lockPal) && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
         })
-      : await api.animate(body);
+      : await api.animate({ ...body, layout_guide: $('animLayoutGuide')?.checked || false });
     await useAnimation(rec);
     renderAnimVariants(rec.variants || []);
     const takeNote = rec.variants && rec.variants.length > 1 ? ` · ${rec.variants.length} takes` : '';
@@ -2680,16 +2742,35 @@ async function loadHistory() {
         const b = document.createElement('span');
         b.className = 'badge'; b.textContent = it.frames + 'f';
         d.appendChild(b);
+      } else if (it.kind === 'character_pack') {
+        const b = document.createElement('span');
+        b.className = 'badge'; b.textContent = 'pack';
+        d.appendChild(b);
       } else if (Array.isArray(it.versions) && it.versions.length > 1) {
         const b = document.createElement('span');
         b.className = 'badge'; b.textContent = it.versions.length + 'v';
         d.appendChild(b);
       }
-      d.onclick = () => ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it));
+      const openItem = async () => {
+        if (it.kind === 'character_pack') {
+          if ($('charPackExportLinks')) {
+            $('charPackExportLinks').hidden = false;
+            if ($('dlCharPackJson') && it.index_json_url) $('dlCharPackJson').href = it.index_json_url;
+            if ($('dlCharPackZip') && it.zip_url) $('dlCharPackZip').href = it.zip_url;
+          }
+          const firstAnim = it.animations?.walk || it.animations?.idle || Object.values(it.animations || {})[0];
+          if (firstAnim?.asset_id) {
+            try { return useAnimation(await api.asset(firstAnim.asset_id)); } catch {}
+          }
+          return useSprite(it);
+        }
+        return (it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it);
+      };
+      d.onclick = openItem;
       d.oncontextmenu = (e) => {
         e.preventDefault();
         const items = [
-          { label: 'Open on Canvas', action: () => ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it)) },
+          { label: 'Open on Canvas', action: openItem },
           { label: 'Remix Settings', action: () => remixAsset(it) },
         ];
         if (it.seed != null) {
@@ -2761,10 +2842,19 @@ async function openGallery() {
         <button class="btn ghost tiny g-remix">Remix</button>
         <button class="btn ghost tiny g-del">Del</button>
       </div>`;
-    c.querySelector('img').onclick = () => {
-      ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it));
+    const openGalItem = async () => {
+      if (it.kind === 'character_pack') {
+        const firstAnim = it.animations?.walk || it.animations?.idle || Object.values(it.animations || {})[0];
+        if (firstAnim?.asset_id) {
+          try { await useAnimation(await api.asset(firstAnim.asset_id)); $('galleryDrawer').classList.remove('open'); return; } catch {}
+        }
+        await useSprite(it);
+      } else {
+        await ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it));
+      }
       $('galleryDrawer').classList.remove('open');
     };
+    c.querySelector('img').onclick = openGalItem;
     c.querySelector('.g-remix').onclick = (e) => { e.stopPropagation(); remixAsset(it); };
     c.querySelector('.g-del').onclick = async (e) => {
       e.stopPropagation();
@@ -2775,7 +2865,7 @@ async function openGallery() {
     c.oncontextmenu = (e) => {
       e.preventDefault();
       const items = [
-        { label: 'Open on Canvas', action: () => { ((it.kind === 'animation' || it.kind === 'turnaround' || it.kind === 'vfx') ? useAnimation(it) : useSprite(it)); $('galleryDrawer').classList.remove('open'); } },
+        { label: 'Open on Canvas', action: openGalItem },
         { label: 'Remix Settings', action: () => remixAsset(it) },
       ];
       if (it.seed != null) {

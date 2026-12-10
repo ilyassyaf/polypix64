@@ -320,6 +320,39 @@ pub fn build_sprite_prompt(
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
+pub const NEUTRAL_POSE_CLAUSE: &str = "neutral relaxed standing idle pose, arms comfortably at sides, no swinging weapons, no active spell effects, no fireballs, no magic particles, clean uncluttered silhouette ready for animation";
+pub const PIXEL_GRID_GUIDE_CLAUSE: &str = "strictly aligned to the reference pixel grid, uniform crisp pixel blocks, no mixels, clean pixel boundaries";
+
+pub fn append_anchor_guides(prompt: &str, neutral_pose: bool, grid_guide: bool) -> String {
+    let mut out = prompt.trim().to_string();
+    if neutral_pose {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(NEUTRAL_POSE_CLAUSE);
+    }
+    if grid_guide {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(PIXEL_GRID_GUIDE_CLAUSE);
+    }
+    out
+}
+
+pub fn build_layout_sheet_prompt(base_prompt: &str, cols: u32, rows: u32, frames: u32) -> String {
+    let replaced = base_prompt
+        .replace("single horizontal row only, never two rows", &format!("{cols}x{rows} evenly spaced cell grid matching the canvas layout guide"))
+        .replace("reading strictly left to right", "reading left-to-right top-to-bottom across the grid cells");
+    if replaced == base_prompt {
+        format!(
+            "{base_prompt}, {cols}x{rows} evenly spaced cell grid matching the canvas layout guide, {frames} sequential full-body poses reading left-to-right top-to-bottom, centered cleanly inside each cell"
+        )
+    } else {
+        format!("{replaced}, centered cleanly inside each of the {frames} cells")
+    }
+}
+
 pub fn resolve_anim_anchor(anchor: &str, style: &str, motion: &str) -> &'static str {
     match anchor.trim().to_ascii_lowercase().as_str() {
         "center" | "centered" => "center",
@@ -1600,5 +1633,17 @@ mod tests {
             assert!(p.contains(expected), "style {st} missing {expected}: {p}");
             assert!(p.contains("2:1 orthographic isometric"), "style {st}");
         }
+    }
+
+    #[test]
+    fn anchor_and_layout_sheet_guides_emit_clauses() {
+        let p = append_anchor_guides("blue wizard", true, true);
+        assert!(p.contains("neutral relaxed standing idle pose"));
+        assert!(p.contains("no mixels"));
+
+        let s = build_sheet_prompt("blue wizard", "idle", 6, "character", "front", 24, 64, "16bit", "auto", "auto", false, "bottom_center", "");
+        let layout = build_layout_sheet_prompt(&s, 3, 2, 6);
+        assert!(layout.contains("3x2 evenly spaced cell grid"));
+        assert!(layout.contains("left-to-right top-to-bottom"));
     }
 }

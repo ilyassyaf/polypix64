@@ -83,6 +83,8 @@ pub struct GenerateReq {
     pub lora: Option<String>,
     pub lora_strength: Option<f64>,
     pub unet: Option<String>,
+    pub neutral_pose: bool,
+    pub grid_guide: bool,
 }
 
 impl Default for GenerateReq {
@@ -130,6 +132,8 @@ impl Default for GenerateReq {
             lora: None,
             lora_strength: None,
             unet: None,
+            neutral_pose: false,
+            grid_guide: false,
         }
     }
 }
@@ -171,6 +175,7 @@ pub struct AnimateReq {
     pub count: u32,
     pub anti_boil: f32,
     pub non_humanoid: bool,
+    pub layout_guide: bool,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
 }
@@ -212,7 +217,69 @@ impl Default for AnimateReq {
             count: 1,
             anti_boil: 0.0,
             non_humanoid: false,
+            layout_guide: false,
             ref_image_bytes: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct CharacterPackReq {
+    pub prompt: String,
+    pub attack_prompt: String,
+    pub actions: Vec<String>,
+    pub directions: u32,
+    pub iso_diagonals: bool,
+    pub flip_east: bool,
+    pub frames_idle: u32,
+    pub frames_walk: u32,
+    pub frames_attack: u32,
+    pub fps: u32,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub style: String,
+    pub view: String,
+    pub era: String,
+    pub seed: Option<u64>,
+    pub use_video_for_walk: bool,
+    pub layout_guide: bool,
+    pub grid_guide: bool,
+    pub source_asset_id: Option<String>,
+    #[serde(skip)]
+    pub image_bytes: Option<Vec<u8>>,
+    pub non_humanoid: bool,
+    pub anti_boil: f32,
+}
+
+impl Default for CharacterPackReq {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            attack_prompt: String::new(),
+            actions: vec!["idle".into(), "walk".into(), "attack".into()],
+            directions: 4,
+            iso_diagonals: false,
+            flip_east: false,
+            frames_idle: 6,
+            frames_walk: 8,
+            frames_attack: 6,
+            fps: 10,
+            size: 64,
+            colors: 24,
+            palette: Some("auto".into()),
+            style: "character".into(),
+            view: "front".into(),
+            era: "16bit".into(),
+            seed: None,
+            use_video_for_walk: true,
+            layout_guide: true,
+            grid_guide: true,
+            source_asset_id: None,
+            image_bytes: None,
+            non_humanoid: false,
+            anti_boil: 0.25,
         }
     }
 }
@@ -1025,6 +1092,41 @@ impl StudioService {
         Ok(out)
     }
 
+    async fn run_image_gen_with_guide(
+        &self,
+        cfg: &AppConfig,
+        mut params: WorkflowParams,
+        guide: Option<&RgbaImage>,
+    ) -> Result<Vec<RgbaImage>> {
+        if let Some(im) = guide {
+            if cfg.comfy.mode == ConnectionMode::Cloud {
+                let neg = params
+                    .negative_prompt
+                    .as_deref()
+                    .unwrap_or(&cfg.pipeline.negative_prompt);
+                return self
+                    .cloud
+                    .generate_images(
+                        &cfg.cloud,
+                        &params.prompt,
+                        neg,
+                        params.width,
+                        params.height,
+                        params.seed,
+                        params.steps,
+                        params.batch,
+                        Some(im),
+                    )
+                    .await;
+            }
+            if cfg.comfy.mode != ConnectionMode::Mock {
+                let name = self.comfy.upload_image(pipeline::encode(im)?, None).await?;
+                params.init_image = Some(name);
+            }
+        }
+        self.run_image_gen(cfg, params).await
+    }
+
     pub async fn generate_sprite(&self, req: GenerateReq) -> Result<Value> {
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
@@ -1068,7 +1170,7 @@ impl StudioService {
         } else if !req.custom_prompt.trim().is_empty() {
             req.custom_prompt.trim().to_string()
         } else {
-            prompt::apply_prompt_template(
+            let base = prompt::apply_prompt_template(
                 prompt::build_sprite_prompt(
                     &req.prompt,
                     &req.style,
@@ -1086,13 +1188,20 @@ impl StudioService {
                 ),
                 &s.prompt_prefix,
                 &s.prompt_suffix,
-            )
+            );
+            prompt::append_anchor_guides(&base, req.neutral_pose, req.grid_guide)
         };
         let (gw, gh) = gen_dims(w, h);
         let seed = random_seed(req.seed);
+        let grid_init = if req.grid_guide && cfg.comfy.mode != ConnectionMode::Mock {
+            Some(pipeline::make_pixel_grid_guide(gw, gh, (gw / w.clamp(16, 128)).clamp(8, 32)))
+        } else {
+            None
+        };
+        let grid_denoise = if grid_init.is_some() { 0.94 } else { 1.0 };
 
         let raws = self
-            .run_image_gen(
+            .run_image_gen_with_guide(
                 &cfg,
                 WorkflowParams {
                     prompt: p.clone(),
@@ -1104,7 +1213,7 @@ impl StudioService {
                     batch: count,
                     init_image: None,
                     mask_image: None,
-                    denoise: 1.0,
+                    denoise: grid_denoise,
                     unet: req.unet.clone(),
                     clip: None,
                     vae: None,
@@ -1115,6 +1224,7 @@ impl StudioService {
                     shift: None,
                     negative_prompt: req.negative_prompt.clone(),
                 },
+                grid_init.as_ref(),
             )
             .await?;
 
@@ -1177,6 +1287,7 @@ impl StudioService {
                     "majority_passes": req.majority_passes, "despeckle_strength": req.despeckle_strength,
                     "symmetry": req.symmetry, "backdrop": req.backdrop, "extra": req.extra,
                     "original_resolution": req.original_resolution, "raw_prompt": req.raw_prompt,
+                    "neutral_pose": req.neutral_pose, "grid_guide": req.grid_guide,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                 }),
             )?;
@@ -2272,6 +2383,31 @@ impl StudioService {
             .unwrap_or(if req.outline { "dark" } else { "none" });
         let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
 
+        let (grid_cols, grid_rows) = if req.layout_guide {
+            if frames <= 4 {
+                (frames.max(1), 1)
+            } else if frames <= 6 {
+                (3, 2)
+            } else if frames <= 8 {
+                (4, 2)
+            } else if frames <= 10 {
+                (5, 2)
+            } else {
+                (6, 2)
+            }
+        } else {
+            (frames.max(1), 1)
+        };
+        let eff_p = if req.layout_guide && !req.raw_prompt {
+            prompt::build_layout_sheet_prompt(&p, grid_cols, grid_rows, frames)
+        } else {
+            p.clone()
+        };
+        let ref_anchor_im = req
+            .ref_image_bytes
+            .as_ref()
+            .and_then(|b| pipeline::decode(b).ok());
+
         self.comfy.reset_cancel();
         let mut records = Vec::new();
         for idx in 0..count {
@@ -2285,23 +2421,46 @@ impl StudioService {
             }
             let take_seed = base_seed.wrapping_add(idx as u64);
 
+            let (raw_w, raw_h, layout_init, layout_denoise) = if req.layout_guide {
+                let lw = grid_cols * 256;
+                let lh = grid_rows * 256;
+                let guide = pipeline::make_sheet_layout_guide(
+                    grid_cols,
+                    grid_rows,
+                    256,
+                    256,
+                    ref_anchor_im.as_ref(),
+                    Rgba([255, 255, 255, 255]),
+                );
+                let den = if ref_anchor_im.is_some() { 0.88 } else { 0.94 };
+                (lw, lh, Some(guide), den)
+            } else {
+                (cw, 768, None, 1.0)
+            };
+
             let raw = if cfg.comfy.mode == ConnectionMode::Mock {
-                mock::generate_sheet(&p, frames, cw, 768, Some(take_seed))
+                if req.layout_guide {
+                    let row_raw = mock::generate_sheet(&eff_p, frames, frames * 128, 128, Some(take_seed));
+                    let row_cells = pipeline::slice_grid_cells(&row_raw, frames, 1);
+                    pipeline::compose_grid_plate(&row_cells, grid_cols, grid_rows, raw_w, raw_h, [255, 255, 255], 0.78, "bottom_center")
+                } else {
+                    mock::generate_sheet(&eff_p, frames, cw, 768, Some(take_seed))
+                }
             } else {
                 let raws = self
-                    .run_image_gen(
+                    .run_image_gen_with_guide(
                         &cfg,
                         WorkflowParams {
-                            prompt: p.clone(),
-                            width: cw,
-                            height: 768,
+                            prompt: eff_p.clone(),
+                            width: raw_w,
+                            height: raw_h,
                             seed: take_seed,
                             steps: req.steps,
                             cfg: req.cfg,
                             batch: 1,
                             init_image: None,
                             mask_image: None,
-                            denoise: 1.0,
+                            denoise: layout_denoise,
                             unet: None,
                             clip: None,
                             vae: None,
@@ -2312,6 +2471,7 @@ impl StudioService {
                             shift: None,
                             negative_prompt: eff_neg.clone(),
                         },
+                        layout_init.as_ref(),
                     )
                     .await?;
                 raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No sheet generated"))?
@@ -2321,7 +2481,15 @@ impl StudioService {
             let keyed = pipeline::chroma_key(&raw, None, use_tol, use_erode, "smart");
             let no_floor = pipeline::strip_floor_line(&keyed);
             let work = pipeline::defringe_matte(&no_floor, bg_key, 0.85);
-            let mut pieces_pos = pipeline::frames_from_sheet_positioned(&work, frames as usize);
+            let mut pieces_pos = if req.layout_guide {
+                pipeline::slice_grid_cells(&work, grid_cols, grid_rows)
+                    .into_iter()
+                    .take(frames as usize)
+                    .map(|c| (c, 0u32))
+                    .collect()
+            } else {
+                pipeline::frames_from_sheet_positioned(&work, frames as usize)
+            };
             let cleaned_pos: Vec<(RgbaImage, u32)> = pieces_pos
                 .iter()
                 .map(|(x, elev)| {
@@ -2395,6 +2563,7 @@ impl StudioService {
                     "color_space": use_cs, "dither_method": use_dm,
                     "outline": omode != "none", "outline_mode": omode, "outline_color": outline_col,
                     "anti_boil": req.anti_boil, "non_humanoid": req.non_humanoid,
+                    "layout_guide": req.layout_guide, "grid_cols": grid_cols, "grid_rows": grid_rows,
                     "seed": take_seed, "width": sheet_img.width(), "height": sheet_img.height(),
                     "frame_files": owned_names,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
@@ -6119,6 +6288,340 @@ impl StudioService {
         )
     }
 
+    pub async fn generate_character_pack(&self, req: CharacterPackReq) -> Result<Value> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::CompressionMethod;
+
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let assets_dir = cfg.assets_dir_path();
+        let size = req.size.clamp(16, 512);
+        let colors = req.colors.clamp(4, 64);
+        let base_seed = random_seed(req.seed);
+
+        // Stage 1: Neutral Base Anchor (or load existing anchor from canvas / asset)
+        let (anchor_rec, anchor_bytes, anchor_palette) = if req.image_bytes.is_some()
+            || req.source_asset_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+        {
+            let bytes = if let Some(ref b) = req.image_bytes {
+                b.clone()
+            } else if let Some(ref sid) = req.source_asset_id {
+                let sdir = assets_dir.join(sid.trim());
+                let sp = if sdir.join("sprite.png").is_file() {
+                    sdir.join("sprite.png")
+                } else {
+                    sdir.join("frame_00.png")
+                };
+                std::fs::read(&sp)?
+            } else {
+                bail!("No anchor image");
+            };
+            let im = pipeline::decode(&bytes)?;
+            let pal = palette_from_ref_image(&im, colors, &cfg.pipeline.color_space);
+            (Value::Null, bytes, pal)
+        } else {
+            let facing = if req.view == "side" { "right" } else { "south" };
+            let rec = self
+                .generate_sprite(GenerateReq {
+                    prompt: req.prompt.clone(),
+                    style: req.style.clone(),
+                    view: req.view.clone(),
+                    size,
+                    colors,
+                    palette: req.palette.clone(),
+                    seed: Some(base_seed),
+                    era: req.era.clone(),
+                    facing: facing.into(),
+                    backdrop: "chroma_auto".into(),
+                    neutral_pose: true,
+                    grid_guide: req.grid_guide,
+                    ..Default::default()
+                })
+                .await?;
+            let aid = rec["id"].as_str().unwrap_or("").to_string();
+            let bytes = std::fs::read(assets_dir.join(&aid).join("sprite.png"))?;
+            let pal: Option<Vec<String>> = rec
+                .get("palette")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect());
+            (rec, bytes, pal)
+        };
+
+        let anchor_id = anchor_rec
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| req.source_asset_id.clone());
+
+        // Stage 2: Directional Anchors (optional 4/8-dir turnaround)
+        let mut turnaround_rec = Value::Null;
+        let mut turnaround_bytes: Option<Vec<u8>> = None;
+        if req.directions >= 4 {
+            let mut tr = self
+                .turnaround(TurnaroundReq {
+                    prompt: req.prompt.clone(),
+                    directions: req.directions,
+                    size,
+                    colors,
+                    palette: req.palette.clone(),
+                    seed: Some(base_seed.wrapping_add(11)),
+                    style: req.style.clone(),
+                    era: req.era.clone(),
+                    image_bytes: Some(anchor_bytes.clone()),
+                    keep_palette: true,
+                    non_humanoid: req.non_humanoid,
+                    source_asset_id: anchor_id.clone(),
+                    iso_diagonals: req.iso_diagonals,
+                    mode: "image_grid".into(),
+                    ..Default::default()
+                })
+                .await?;
+
+            if req.directions == 4 && !req.iso_diagonals && req.flip_east {
+                if let Some(tid) = tr["id"].as_str() {
+                    let tdir = assets_dir.join(tid);
+                    if let (Ok(w_b), Ok(f0), Ok(f1), Ok(f2)) = (
+                        std::fs::read(tdir.join("frame_03.png")),
+                        std::fs::read(tdir.join("frame_00.png")),
+                        std::fs::read(tdir.join("frame_01.png")),
+                        std::fs::read(tdir.join("frame_02.png")),
+                    ) {
+                        if let (Ok(w_im), Ok(i0), Ok(i1), Ok(i2)) = (
+                            pipeline::decode(&w_b),
+                            pipeline::decode(&f0),
+                            pipeline::decode(&f1),
+                            pipeline::decode(&f2),
+                        ) {
+                            let east_im = imageops::flip_horizontal(&w_im);
+                            let _ = std::fs::write(tdir.join("frame_01.png"), pipeline::encode(&east_im)?);
+                            let _ = i1;
+                            let new_sheet = pipeline::strip(&[i0, east_im, i2, w_im], 0);
+                            let _ = std::fs::write(tdir.join("sheet.png"), pipeline::encode(&new_sheet)?);
+                            if let Some(obj) = tr.as_object_mut() {
+                                obj.insert("flip_east".into(), json!(true));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(tid) = tr["id"].as_str() {
+                if let Ok(sb) = std::fs::read(assets_dir.join(tid).join("sheet.png")) {
+                    turnaround_bytes = Some(sb);
+                }
+            }
+            turnaround_rec = tr;
+        }
+
+        // Stage 3: Hybrid Actions (Video for Walk/Run, Layout-Guide Sheet for Idle/Attack/etc.)
+        let actions: Vec<String> = if req.actions.is_empty() {
+            vec!["idle".into(), "walk".into(), "attack".into()]
+        } else {
+            req.actions
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+
+        let mut anim_map = serde_json::Map::new();
+        let mut first_anim_rec: Option<Value> = None;
+        let mut zip_entries: Vec<(String, Vec<u8>)> = Vec::new();
+        zip_entries.push(("anchor.png".into(), anchor_bytes.clone()));
+        if let Some(ref tb) = turnaround_bytes {
+            zip_entries.push(("turnaround.png".into(), tb.clone()));
+        }
+
+        for (a_idx, act) in actions.iter().enumerate() {
+            let act_seed = base_seed.wrapping_add(100 + a_idx as u64 * 17);
+            let is_walk = act == "walk" || act == "run";
+            let is_attack = act == "attack" || act == "cast" || act == "slash";
+            let motion = match act.as_str() {
+                "idle" => "breathing idle stance, subtle weapon/cloak sway, loop".to_string(),
+                "walk" => "walking cycle in place, smooth rhythmic stride, loop".to_string(),
+                "run" => "running cycle in place, energetic stride, loop".to_string(),
+                "attack" | "slash" => {
+                    if req.attack_prompt.trim().is_empty() {
+                        "melee weapon slash attack with anticipation, strike, and follow-through".to_string()
+                    } else {
+                        format!("attacking: {}", req.attack_prompt.trim())
+                    }
+                }
+                "cast" => {
+                    if req.attack_prompt.trim().is_empty() {
+                        "casting glowing spell with raised hands and magic burst".to_string()
+                    } else {
+                        format!("casting spell: {}", req.attack_prompt.trim())
+                    }
+                }
+                other => other.to_string(),
+            };
+            let frames = if is_walk {
+                req.frames_walk.clamp(4, 16)
+            } else if is_attack {
+                req.frames_attack.clamp(4, 12)
+            } else {
+                req.frames_idle.clamp(4, 12)
+            };
+
+            let (rec, method) = if is_walk && req.use_video_for_walk {
+                // Video models receive ONLY the clean neutral anchor (never grid guides).
+                let v = self
+                    .animate_video(VideoReq {
+                        prompt: req.prompt.clone(),
+                        motion,
+                        frames,
+                        fps: req.fps.clamp(4, 30),
+                        style: req.style.clone(),
+                        view: req.view.clone(),
+                        size,
+                        colors,
+                        palette: req.palette.clone(),
+                        seed: Some(act_seed),
+                        era: req.era.clone(),
+                        init_bytes: Some(anchor_bytes.clone()),
+                        source_asset_id: anchor_id.clone(),
+                        loop_anim: true,
+                        keep_palette: true,
+                        anti_boil: req.anti_boil,
+                        non_humanoid: req.non_humanoid,
+                        ..Default::default()
+                    })
+                    .await?;
+                (v, "video")
+            } else {
+                let a = self
+                    .animate(AnimateReq {
+                        prompt: req.prompt.clone(),
+                        motion,
+                        frames,
+                        fps: req.fps.clamp(4, 30),
+                        style: req.style.clone(),
+                        view: req.view.clone(),
+                        size,
+                        colors,
+                        palette: req.palette.clone(),
+                        seed: Some(act_seed),
+                        era: req.era.clone(),
+                        ref_image_bytes: Some(anchor_bytes.clone()),
+                        keep_palette: true,
+                        impact: is_attack,
+                        anti_boil: req.anti_boil,
+                        non_humanoid: req.non_humanoid,
+                        layout_guide: req.layout_guide,
+                        ..Default::default()
+                    })
+                    .await?;
+                (a, if req.layout_guide { "layout_sheet" } else { "sheet" })
+            };
+
+            let sub_id = rec["id"].as_str().unwrap_or("");
+            let sub_dir = assets_dir.join(sub_id);
+            if let Ok(sb) = std::fs::read(sub_dir.join("sheet.png")) {
+                zip_entries.push((format!("animations/{act}_sheet.png"), sb));
+            }
+            if let Ok(gb) = std::fs::read(sub_dir.join("anim.gif")) {
+                zip_entries.push((format!("animations/{act}.gif"), gb));
+            }
+            anim_map.insert(
+                act.clone(),
+                json!({
+                    "asset_id": sub_id,
+                    "method": method,
+                    "frames": rec["frames"],
+                    "fps": rec["fps"],
+                    "loop": !is_attack,
+                    "frame_size": { "w": rec["frame_width"], "h": rec["frame_height"] },
+                    "sheet_url": rec["sheet_url"],
+                    "gif_url": rec["gif_url"],
+                    "frame_urls": rec["frame_urls"],
+                }),
+            );
+            if first_anim_rec.is_none() || act == "walk" {
+                first_anim_rec = Some(rec);
+            }
+        }
+
+        // Stage 4: index.json + character_pack.zip + preview.png
+        let aid = new_id();
+        let index_manifest = json!({
+            "schema": "polypix64.character_pack.v1",
+            "id": aid,
+            "name": req.prompt.trim(),
+            "style": req.style,
+            "era": req.era,
+            "frame_size": { "w": size, "h": size },
+            "directions": req.directions,
+            "iso_diagonals": req.iso_diagonals,
+            "palette": anchor_palette.clone().unwrap_or_default(),
+            "anchor": {
+                "asset_id": anchor_id,
+                "url": anchor_rec.get("url").cloned().unwrap_or(Value::Null),
+            },
+            "turnaround": if turnaround_rec.is_null() {
+                Value::Null
+            } else {
+                json!({
+                    "asset_id": turnaround_rec["id"],
+                    "sheet_url": turnaround_rec["sheet_url"],
+                    "frame_urls": turnaround_rec["frame_urls"],
+                })
+            },
+            "animations": Value::Object(anim_map.clone()),
+        });
+        let index_bytes = serde_json::to_vec_pretty(&index_manifest)?;
+        zip_entries.push(("index.json".into(), index_bytes.clone()));
+
+        let mut zip_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut zip_buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for (name, data) in &zip_entries {
+                zw.start_file(name, opts)?;
+                zw.write_all(data)?;
+            }
+            zw.finish()?;
+        }
+        let zip_bytes = zip_buf.into_inner();
+
+        let anchor_im = pipeline::decode(&anchor_bytes)?;
+        let prev_scale = (192 / anchor_im.width().max(anchor_im.height()).max(1)).clamp(1, 6);
+        let preview_im = pipeline::checker_preview(&anchor_im, prev_scale);
+
+        let files = vec![
+            ("anchor.png", anchor_bytes),
+            ("preview.png", pipeline::encode(&preview_im)?),
+            ("index.json", index_bytes),
+            ("character_pack.zip", zip_bytes),
+        ];
+        let mut stored = self.store(
+            &cfg,
+            &aid,
+            "character_pack",
+            &req.prompt,
+            files,
+            json!({
+                "prompt": req.prompt,
+                "attack_prompt": req.attack_prompt,
+                "actions": actions,
+                "directions": req.directions,
+                "iso_diagonals": req.iso_diagonals,
+                "size": size,
+                "colors": colors,
+                "seed": base_seed,
+                "palette": anchor_palette.unwrap_or_default(),
+                "anchor_asset_id": anchor_id,
+                "turnaround_asset_id": turnaround_rec.get("id").cloned().unwrap_or(Value::Null),
+                "animations": Value::Object(anim_map),
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        )?;
+        if let (Some(obj), Some(first)) = (stored.as_object_mut(), first_anim_rec) {
+            obj.insert("primary_animation".into(), first);
+        }
+        Ok(stored)
+    }
+
     fn store(
         &self,
         cfg: &AppConfig,
@@ -6298,6 +6801,12 @@ pub fn to_public(assets_dir: &Path, mut meta: Value) -> Value {
         if has("iso_tileset.tres") {
             obj.insert("godot_tres_url".into(), json!(format!("/files/{aid}/iso_tileset.tres{q}")));
             obj.insert("godot_tileset_url".into(), json!(format!("/files/{aid}/iso_tileset.tres{q}")));
+        }
+        if has("index.json") {
+            obj.insert("index_json_url".into(), json!(format!("/files/{aid}/index.json{q}")));
+        }
+        if has("character_pack.zip") {
+            obj.insert("zip_url".into(), json!(format!("/files/{aid}/character_pack.zip{q}")));
         }
         let frame_urls: Vec<String> = frame_files.iter().map(|f| format!("/files/{aid}/{f}{q}")).collect();
         obj.insert("frame_urls".into(), json!(frame_urls));
@@ -7724,6 +8233,28 @@ mod tests {
         assert!(vfx_rec["gif_url"].as_str().unwrap().contains("anim.gif"));
         assert!(vfx_rec["preview_url"].as_str().unwrap().contains("preview.png"));
         assert_eq!(vfx_rec["frame_urls"].as_array().unwrap().len(), 2);
+
+        let cp = studio
+            .generate_character_pack(CharacterPackReq {
+                prompt: "arcane ranger".into(),
+                attack_prompt: "fires glowing emerald arrow".into(),
+                actions: vec!["idle".into(), "walk".into(), "attack".into()],
+                directions: 4,
+                flip_east: true,
+                size: 32,
+                use_video_for_walk: false,
+                layout_guide: true,
+                grid_guide: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(cp["kind"], "character_pack");
+        assert!(cp["index_json_url"].as_str().unwrap().contains("index.json"));
+        assert!(cp["zip_url"].as_str().unwrap().contains("character_pack.zip"));
+        assert!(cp["animations"]["idle"]["asset_id"].as_str().is_some());
+        assert!(cp["animations"]["walk"]["asset_id"].as_str().is_some());
+        assert!(cp["animations"]["attack"]["asset_id"].as_str().is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

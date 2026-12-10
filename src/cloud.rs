@@ -180,6 +180,24 @@ impl CloudClient {
         batch: u32,
         init_image: Option<&RgbaImage>,
     ) -> Result<Vec<RgbaImage>> {
+        self.generate_images_with_refs(cfg, prompt, neg, w, h, seed, steps, batch, init_image, &[])
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_images_with_refs(
+        &self,
+        cfg: &CloudConfig,
+        prompt: &str,
+        neg: &str,
+        w: u32,
+        h: u32,
+        seed: u64,
+        steps: Option<u32>,
+        batch: u32,
+        init_image: Option<&RgbaImage>,
+        extra_refs: &[&RgbaImage],
+    ) -> Result<Vec<RgbaImage>> {
         let base = cfg.base_url.trim().trim_end_matches('/');
         if base.is_empty() {
             bail!("Cloud base URL is empty");
@@ -189,16 +207,24 @@ impl CloudClient {
         }
 
         let headers = self.build_headers(cfg);
+        let encode_img = |img: &RgbaImage| -> Result<String> {
+            let bytes = pipeline::encode(img)?;
+            Ok(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            ))
+        };
         let init_b64 = match init_image {
-            Some(img) => {
-                let bytes = pipeline::encode(img)?;
-                Some(format!(
-                    "data:image/png;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(bytes)
-                ))
-            }
+            Some(img) => Some(encode_img(img)?),
             None => None,
         };
+        let mut all_refs: Vec<String> = Vec::new();
+        if let Some(ref b) = init_b64 {
+            all_refs.push(b.clone());
+        }
+        for r in extra_refs {
+            all_refs.push(encode_img(r)?);
+        }
 
         let resp_val = match cfg.provider.as_str() {
             "fal" => {
@@ -215,7 +241,9 @@ impl CloudClient {
                 if !neg.trim().is_empty() {
                     body["negative_prompt"] = json!(neg);
                 }
-                if let Some(ref b64) = init_b64 {
+                if all_refs.len() > 1 {
+                    body["image_urls"] = json!(all_refs);
+                } else if let Some(ref b64) = init_b64 {
                     body["image_url"] = json!(b64);
                 }
                 self.post_json(&endpoint, &headers, &body).await?
@@ -231,6 +259,9 @@ impl CloudClient {
                 });
                 if let Some(ref b64) = init_b64 {
                     input["image"] = json!(b64);
+                }
+                if !extra_refs.is_empty() {
+                    input["reference_images"] = json!(all_refs);
                 }
                 let mut h2 = headers.clone();
                 h2.insert(HeaderName::from_static("prefer"), HeaderValue::from_static("wait"));
@@ -248,6 +279,9 @@ impl CloudClient {
                 });
                 if let Some(ref b64) = init_b64 {
                     body["image"] = json!(b64);
+                }
+                if !extra_refs.is_empty() {
+                    body["reference_images"] = json!(all_refs);
                 }
                 self.post_json(&endpoint, &headers, &body).await?
             }

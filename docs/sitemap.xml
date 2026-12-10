@@ -3,7 +3,7 @@
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://ilyassyaf.github.io/polypix64/</loc>
-    <lastmod>2026-12-09</lastmod>
+    <lastmod>2026-12-10</lastmod>
     <image:image>
       <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/og-card.png</image:loc>
     </image:image>
@@ -40,7 +40,7 @@
   </url>
   <url>
     <loc>https://ilyassyaf.github.io/polypix64/guide.html</loc>
-    <lastmod>2026-12-08</lastmod>
+    <lastmod>2026-12-10</lastmod>
     <image:image>
       <image:loc>https://ilyassyaf.github.io/polypix64/screenshots/wizard-setup.png</image:loc>
     </image:image>

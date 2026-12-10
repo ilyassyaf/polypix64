@@ -1,15 +1,15 @@
 # PolyPix64
 
-> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 28-tool MCP server with a self-aware 1990s bootleg console aesthetic, Zero-GPU Procedural VFX Studio, and decoupled ComfyUI / Cloud BYOK backends.
+> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 29-tool MCP server with a self-aware 1990s bootleg console aesthetic, Zero-GPU Procedural VFX Studio, One-Prompt Character Packs, and decoupled ComfyUI / Cloud BYOK backends.
 
-[![Release v1.8.0](https://img.shields.io/badge/release-v1.8.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.9.0](https://img.shields.io/badge/release-v1.9.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Landing Page](https://img.shields.io/badge/site-GitHub%20Pages-38d958?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/)
 [![Docs](https://img.shields.io/badge/docs-Guide-2980ff?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/guide.html)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v1.8.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~15 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
+**[Download `polypix64-v1.9.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~15 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
 
 ![PolyPix64 Studio — Isometric 2:1 Extruded Terrain Block](docs/screenshots/studio-iso.png)
 
@@ -72,6 +72,7 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 - **Wan 2.2 I2V-A14B MoE 4-Step Video Animation**: Default dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step distilled LoRAs + `Wan2-2-pixel-animate` LoRA with **First+Last Frame Loop Lock** (`WanFirstLastFrameToVideo`), cyclic loop period locking (`21f`), stepped pixel-grid cadence, **1-click `✨ Enhance` motion prompt expansion**, 1–4 multi-take batch animation, and full custom video model / ComfyUI Video Workflow JSON support in **Settings → Models & Defaults**.
 - **360° Wan 2.2 Turntable Orbit & Interactive Direction Frame Picker (`v1.7.1`)**: Rotate characters, creatures, buildings (`49f`), vehicles, props, or items 360° clockwise (`mode: "video_360"`) preserving asymmetric weapons and true rear views, then pick/nudge each direction (`S/SE/E/NE/N/NW/W/SW` or `SE/SW/NW/NE`) inside **`🧭 Pick Dirs`** or chain passes with **`+ Continue Spin`** (`POST /api/assets/{id}/continue-spin`).
 - **Zero-GPU Procedural VFX Studio (`v1.8.0`, MIT `pixelfx`)**: Instant 60fps browser-rendered particle & shader VFX with 24 curated starter effects across 14 categories (fire, explosions, melee slashes, impacts, ice, lightning, water, arcane, holy, shadow, status, pickups, weather, nature), drag-to-offset sprite overlay, **Match Sprite** palette extraction, non-destructive **`VFX Back` / `VFX Front` layer compositing**, Vault saving, and an interactive **JS VFX Code Editor + Linter** (`data/vfx/`).
+- **One-Prompt Full Character Pack, Neutral Anchor & Pixel/Layout Guides (`v1.9.0`)**: Generate a clean **Neutral Anchor** (`neutral_pose` + B&W `grid_guide` to eliminate mixels), optional `4/8-dir` turnaround (`flip_east`), and hybrid **Idle / Walk / Attack** animations (`layout_guide` cell templates for sheets + clean-anchor Wan 2.2 / Seedance video for walks), bundled with `index.json` + `character_pack.zip` (`POST /api/character-pack`, `generate_character_pack`, `polypix64 character-pack`).
 - **Turnaround-Seeded 4-Dir / 8-Dir Packs & 1-Pass Grid Mode**: Generate consistent 4- or 8-direction packs in a single `2×2` / `4×2` Wan 2.2 pass (`grid_mode: true`) or Per-Dir HD (`--per-dir`) onto a shared locked palette with auto-populated timeline tags.
 - **Character Turnarounds & Masked Edit**: Reference-locked 4-direction and 8-direction RPG character turnarounds, plus in-place masked img2img editing (`blend new colours` option) from brush masks or selections.
 
@@ -110,15 +111,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v1.8.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.9.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.8.0-windows-x86_64.exe serve
+.\polypix64-v1.9.0-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v1.8.0-windows-x86_64.exe serve --mock
+.\polypix64-v1.9.0-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source
@@ -147,6 +148,7 @@ polypix64 tileset "mossy stone" --biome --size 32 -o biome.png
 polypix64 pixelate ./raw/*.png --out-dir ./out --size 48 --palette pico8 --dither-method floyd
 polypix64 repalette sprite.png --palette gameboy -o gb.png
 polypix64 export frame_00.png frame_01.png --format ase --fps 10 -o hero.ase
+polypix64 character-pack "arcane ranger" --attack-prompt "fires emerald arrow" --dirs 4 --flip-east -o ranger_pack.zip
 polypix64 vfx list | save <id> --file <path> | delete <id>
 polypix64 palettes | styles | models | settings | gallery | health
 polypix64 mcp [--mock]
@@ -154,7 +156,7 @@ polypix64 mcp [--mock]
 
 ---
 
-## MCP Server (28 Tools + `polypix64://guide`)
+## MCP Server (29 Tools + `polypix64://guide` + `skills/polypix64`)
 
 Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) at the binary:
 
@@ -169,7 +171,7 @@ Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) 
 }
 ```
 
-Exposed tools: `generate_sprite`, `make_tileset`, `make_isometric_tile`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `animate_directional_pack`, `enhance_motion`, `reprocess_asset`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, `list_vfx_scripts`, `get_vfx_script`, `save_vfx_script`, `delete_vfx_script`, plus resource `polypix64://guide`.
+Exposed tools: `generate_sprite`, `make_tileset`, `make_isometric_tile`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `animate_directional_pack`, `generate_character_pack`, `enhance_motion`, `reprocess_asset`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, `list_vfx_scripts`, `get_vfx_script`, `save_vfx_script`, `delete_vfx_script`, plus resource `polypix64://guide` and ready-to-install agent skill [`skills/polypix64/SKILL.md`](skills/polypix64/SKILL.md).
 
 ---
 
@@ -193,8 +195,9 @@ src/
   studio.rs      Shared Studio service, video repack & asset storage
   vfx.rs         Built-in pixelfx catalog, JS meta extractor & custom script CRUD
   server.rs      Axum REST API + embedded web/ static assets
-  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (28 tools)
+  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (29 tools)
 web/             Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas + ben3.js WebGPU ONNX)
+skills/          Official agent skill (skills/polypix64/SKILL.md + Phaser/Godot loaders)
 docs/            GitHub Pages landing page (index.html), progress log & screenshots
 Cargo.toml       Rust crate manifest
 ```

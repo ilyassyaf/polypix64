@@ -91,7 +91,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.8.0"
+                    "version": "1.9.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -207,6 +207,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 anchor: s_opt(&args, "anchor").unwrap_or_else(|| "bottom_center".into()),
                 count: u_opt(&args, "count").unwrap_or(1),
                 negative_prompt: s_opt(&args, "negative_prompt"),
+                neutral_pose: b_opt(&args, "neutral_pose").unwrap_or(false),
+                grid_guide: b_opt(&args, "grid_guide").unwrap_or(false),
                 ..Default::default()
             };
             let rec = ctx.studio.generate_sprite(req).await?;
@@ -353,12 +355,62 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 count: u_opt(&args, "count").unwrap_or(1),
                 anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
+                layout_guide: b_opt(&args, "layout_guide").unwrap_or(false),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or("")))?;
             Ok(vec![
                 img_block(&sheet),
+                text_block(serde_json::to_string_pretty(&rec)?),
+            ])
+        }
+        "generate_character_pack" => {
+            let prompt = s_opt(&args, "prompt").unwrap_or_default();
+            let image_bytes = match s_opt(&args, "image_path") {
+                Some(p) if !p.trim().is_empty() => Some(std::fs::read(p)?),
+                _ => None,
+            };
+            if prompt.trim().is_empty() && image_bytes.is_none() {
+                anyhow::bail!("missing prompt or image_path");
+            }
+            let actions: Vec<String> = args
+                .get("actions")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_else(|| vec!["idle".into(), "walk".into(), "attack".into()]);
+            let rec = ctx
+                .studio
+                .generate_character_pack(crate::studio::CharacterPackReq {
+                    prompt,
+                    attack_prompt: s_opt(&args, "attack_prompt").unwrap_or_default(),
+                    actions,
+                    directions: u_opt(&args, "directions").unwrap_or(4),
+                    iso_diagonals: b_opt(&args, "iso_diagonals").unwrap_or(false),
+                    flip_east: b_opt(&args, "flip_east").unwrap_or(false),
+                    frames_idle: u_opt(&args, "frames_idle").unwrap_or(6),
+                    frames_walk: u_opt(&args, "frames_walk").unwrap_or(8),
+                    frames_attack: u_opt(&args, "frames_attack").unwrap_or(6),
+                    fps: u_opt(&args, "fps").unwrap_or(10),
+                    size: u_opt(&args, "size").unwrap_or(64),
+                    colors: u_opt(&args, "colors").unwrap_or(24) as usize,
+                    palette: Some(s_opt(&args, "palette").unwrap_or_else(|| "auto".into())),
+                    style: s_opt(&args, "style").unwrap_or_else(|| "character".into()),
+                    view: s_opt(&args, "view").unwrap_or_else(|| "front".into()),
+                    era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
+                    seed: args.get("seed").and_then(|v| v.as_u64()),
+                    use_video_for_walk: b_opt(&args, "use_video_for_walk").unwrap_or(true),
+                    layout_guide: b_opt(&args, "layout_guide").unwrap_or(true),
+                    grid_guide: b_opt(&args, "grid_guide").unwrap_or(true),
+                    source_asset_id: s_opt(&args, "source_asset_id"),
+                    image_bytes,
+                    non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
+                    anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.25) as f32,
+                })
+                .await?;
+            let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or("")))?;
+            Ok(vec![
+                img_block(&preview),
                 text_block(serde_json::to_string_pretty(&rec)?),
             ])
         }
@@ -789,7 +841,9 @@ fn tool_schemas() -> Value {
                 "palette": { "type": "string" },
                 "era": { "type": "string" },
                 "count": { "type": "integer" },
-                "seed": { "type": "integer" }
+                "seed": { "type": "integer" },
+                "neutral_pose": { "type": "boolean" },
+                "grid_guide": { "type": "boolean" }
             },
             "required": ["prompt"]
         })),
@@ -885,6 +939,7 @@ fn tool_schemas() -> Value {
                 "stabilize": { "type": "boolean" },
                 "anti_boil": { "type": "number" },
                 "non_humanoid": { "type": "boolean" },
+                "layout_guide": { "type": "boolean" },
                 "count": { "type": "integer" }
             },
             "required": ["prompt"]
@@ -1046,6 +1101,34 @@ fn tool_schemas() -> Value {
             "properties": { "id": { "type": "string" } },
             "required": ["id"]
         })),
+        ("generate_character_pack", "One-prompt full character pack: neutral anchor + directional turnaround + hybrid idle/walk/attack animations + index.json & zip.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string" },
+                "attack_prompt": { "type": "string" },
+                "actions": { "type": "array", "items": { "type": "string" } },
+                "directions": { "type": "integer" },
+                "iso_diagonals": { "type": "boolean" },
+                "flip_east": { "type": "boolean" },
+                "frames_idle": { "type": "integer" },
+                "frames_walk": { "type": "integer" },
+                "frames_attack": { "type": "integer" },
+                "fps": { "type": "integer" },
+                "size": { "type": "integer" },
+                "colors": { "type": "integer" },
+                "palette": { "type": "string" },
+                "style": { "type": "string" },
+                "view": { "type": "string" },
+                "era": { "type": "string" },
+                "seed": { "type": "integer" },
+                "use_video_for_walk": { "type": "boolean" },
+                "layout_guide": { "type": "boolean" },
+                "grid_guide": { "type": "boolean" },
+                "image_path": { "type": "string" },
+                "non_humanoid": { "type": "boolean" }
+            },
+            "required": ["prompt"]
+        })),
     ];
 
     Value::Array(
@@ -1094,7 +1177,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 28);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 29);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),
@@ -1204,5 +1287,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(vfx_del["result"]["isError"], false);
+
+        let cp = handle_rpc(
+            json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"generate_character_pack","arguments":{"prompt":"arcane ranger","attack_prompt":"fires emerald arrow","size":32,"directions":4,"flip_east":true,"use_video_for_walk":false}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cp["result"]["isError"], false);
     }
 }

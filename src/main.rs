@@ -32,7 +32,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.8.0",
+    version = "1.9.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -74,7 +74,9 @@ enum Commands {
     Health,
     /// Manage built-in and custom procedural VFX scripts
     Vfx(VfxArgs),
-    /// Start the stdio MCP JSON-RPC server (28 tools + polypix64://guide)
+    /// One-prompt full character pack: neutral anchor + turnaround + idle/walk/attack + index.json & zip
+    CharacterPack(CharacterPackArgs),
+    /// Start the stdio MCP JSON-RPC server (29 tools + polypix64://guide)
     Mcp(McpArgs),
 }
 
@@ -113,6 +115,10 @@ struct GenerateArgs {
     era: String,
     #[arg(long, default_value_t = 1)]
     count: u32,
+    #[arg(long)]
+    neutral_pose: bool,
+    #[arg(long)]
+    grid_guide: bool,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -158,6 +164,49 @@ struct AnimateArgs {
     pack_dirs: Option<u32>,
     #[arg(long)]
     per_dir: bool,
+    #[arg(long)]
+    layout_guide: bool,
+    #[arg(long)]
+    mock: bool,
+    #[arg(short = 'o', long = "out")]
+    out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct CharacterPackArgs {
+    prompt: String,
+    #[arg(long, default_value = "")]
+    attack_prompt: String,
+    #[arg(long, default_value = "idle,walk,attack")]
+    actions: String,
+    #[arg(long, default_value_t = 4)]
+    dirs: u32,
+    #[arg(long)]
+    iso: bool,
+    #[arg(long)]
+    flip_east: bool,
+    #[arg(long, default_value_t = 64)]
+    size: u32,
+    #[arg(long, default_value_t = 24)]
+    colors: usize,
+    #[arg(long, default_value = "auto")]
+    palette: String,
+    #[arg(long, default_value = "character")]
+    style: String,
+    #[arg(long, default_value = "front")]
+    view: String,
+    #[arg(long, default_value = "16bit")]
+    era: String,
+    #[arg(long)]
+    seed: Option<u64>,
+    #[arg(long)]
+    no_video_walk: bool,
+    #[arg(long)]
+    no_layout_guide: bool,
+    #[arg(long)]
+    no_grid_guide: bool,
+    #[arg(long)]
+    non_humanoid: bool,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -509,6 +558,8 @@ async fn main() -> anyhow::Result<()> {
                     seed: args.seed,
                     era: args.era,
                     count: args.count,
+                    neutral_pose: args.neutral_pose,
+                    grid_guide: args.grid_guide,
                     ..Default::default()
                 })
                 .await?;
@@ -579,6 +630,7 @@ async fn main() -> anyhow::Result<()> {
                         stabilize: !args.no_stabilize,
                         anti_boil: args.anti_boil,
                         non_humanoid: args.non_humanoid,
+                        layout_guide: args.layout_guide,
                         count: args.count,
                         ..Default::default()
                     })
@@ -597,6 +649,38 @@ async fn main() -> anyhow::Result<()> {
                 if is_png { "sheet.png" } else { "anim.gif" },
                 args.out.as_deref(),
             )
+        }
+        Commands::CharacterPack(args) => {
+            let (studio, assets_dir) = make_studio(cfg, args.mock);
+            let actions: Vec<String> = args
+                .actions
+                .split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let rec = studio
+                .generate_character_pack(crate::studio::CharacterPackReq {
+                    prompt: args.prompt,
+                    attack_prompt: args.attack_prompt,
+                    actions,
+                    directions: args.dirs,
+                    iso_diagonals: args.iso,
+                    flip_east: args.flip_east,
+                    size: args.size,
+                    colors: args.colors,
+                    palette: Some(args.palette),
+                    style: args.style,
+                    view: args.view,
+                    era: args.era,
+                    seed: args.seed,
+                    use_video_for_walk: !args.no_video_walk,
+                    layout_guide: !args.no_layout_guide,
+                    grid_guide: !args.no_grid_guide,
+                    non_humanoid: args.non_humanoid,
+                    ..Default::default()
+                })
+                .await?;
+            finish_file_op(&rec, &assets_dir, "character_pack.zip", args.out.as_deref())
         }
         Commands::Edit(args) => {
             let (studio, assets_dir) = make_studio(cfg, args.mock);

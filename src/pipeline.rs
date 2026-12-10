@@ -3169,6 +3169,73 @@ fn place_sprite_in_slot(
     imageops::overlay(canvas, &scaled, ox as i64, oy as i64);
 }
 
+/// Generate an alternating B&W checkerboard pixel-grid guide (`width × height`) to help image models
+/// snap shapes onto uniform pixel blocks without mixels.
+pub fn make_pixel_grid_guide(width: u32, height: u32, cell_px: u32) -> RgbaImage {
+    let w = width.max(16);
+    let h = height.max(16);
+    let cell = cell_px.clamp(4, 32);
+    let light = Rgba([255, 255, 255, 255]);
+    let dark = Rgba([216, 216, 216, 255]);
+    let mut img = RgbaImage::new(w, h);
+    for y in 0..h {
+        let cy = y / cell;
+        for x in 0..w {
+            let cx = x / cell;
+            img.put_pixel(x, y, if (cx + cy) % 2 == 0 { light } else { dark });
+        }
+    }
+    img
+}
+
+/// Generate a `(cols * cell_w) × (rows * cell_h)` layout canvas guide with subtle 1px corner
+/// registration ticks per cell and optional `anchor` sprite placed cleanly in cell `(0, 0)`.
+pub fn make_sheet_layout_guide(
+    cols: u32,
+    rows: u32,
+    cell_w: u32,
+    cell_h: u32,
+    anchor: Option<&RgbaImage>,
+    bg: Rgba<u8>,
+) -> RgbaImage {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let cw = cell_w.max(32);
+    let ch = cell_h.max(32);
+    let total_w = cols * cw;
+    let total_h = rows * ch;
+    let mut canvas = RgbaImage::from_pixel(total_w, total_h, bg);
+    let tick_col = Rgba([
+        bg[0].saturating_sub(32),
+        bg[1].saturating_sub(32),
+        bg[2].saturating_sub(32),
+        255,
+    ]);
+    let tick = (cw.min(ch) / 24).clamp(4, 10);
+    for r in 0..rows {
+        for c in 0..cols {
+            let x0 = c * cw;
+            let y0 = r * ch;
+            let x1 = x0 + cw - 1;
+            let y1 = y0 + ch - 1;
+            for d in 0..tick {
+                canvas.put_pixel(x0 + d, y0, tick_col);
+                canvas.put_pixel(x0, y0 + d, tick_col);
+                canvas.put_pixel(x1 - d, y0, tick_col);
+                canvas.put_pixel(x1, y0 + d, tick_col);
+                canvas.put_pixel(x0 + d, y1, tick_col);
+                canvas.put_pixel(x0, y1 - d, tick_col);
+                canvas.put_pixel(x1 - d, y1, tick_col);
+                canvas.put_pixel(x1, y1 - d, tick_col);
+            }
+        }
+    }
+    if let Some(a) = anchor {
+        place_sprite_in_slot(&mut canvas, a, 0, 0, cw, ch, 0.72, "bottom_center");
+    }
+    canvas
+}
+
 /// Compose `cells` into a uniform `cols x rows` plate of size `(out_w, out_h)` on solid `bg`.
 pub fn compose_grid_plate(
     cells: &[RgbaImage],
@@ -3871,5 +3938,28 @@ mod tests {
 
         let prev = iso_tile_preview(&block, 64, 32, 5, 5);
         assert!(prev.width() >= 320 && prev.height() >= 170);
+    }
+
+    #[test]
+    fn pixel_grid_and_sheet_layout_guides() {
+        let grid = make_pixel_grid_guide(64, 64, 8);
+        assert_eq!(grid.dimensions(), (64, 64));
+        assert_ne!(grid.get_pixel(0, 0), grid.get_pixel(8, 0));
+        assert_eq!(grid.get_pixel(0, 0), grid.get_pixel(8, 8));
+
+        let mut anchor = RgbaImage::new(16, 16);
+        anchor.put_pixel(8, 8, Rgba([220, 40, 40, 255]));
+        let sheet = make_sheet_layout_guide(5, 2, 64, 64, Some(&anchor), Rgba([255, 255, 255, 255]));
+        assert_eq!(sheet.dimensions(), (320, 128));
+        let mut cell0_red = false;
+        for y in 0..64 {
+            for x in 0..64 {
+                let p = sheet.get_pixel(x, y);
+                if p[0] > 180 && p[1] < 80 {
+                    cell0_red = true;
+                }
+            }
+        }
+        assert!(cell0_red, "anchor should be placed inside cell (0, 0)");
     }
 }

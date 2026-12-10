@@ -118,6 +118,8 @@
         <label class="field"><span class="label">Seed</span><input id="genSeed" placeholder="random" inputmode="numeric" /></label>
       </div>
       <div class="toggles">
+        <label class="check" title="Keep character in a relaxed neutral standing pose (no weapons/spells in hand) so walk &amp; idle animations stay clean"><input type="checkbox" id="genNeutralPose" /> neutral anchor</label>
+        <label class="check" title="Feed a B&amp;W pixel-grid guide to enforce crisp pixel blocks and reduce mixels"><input type="checkbox" id="genGridGuide" /> pixel grid guide</label>
         <label class="check"><input type="checkbox" id="genAdvanced" /> AI options</label>
         <label class="check" title="Send prompt verbatim with no automatic pixel-art clauses or prefix/suffix"><input type="checkbox" id="genRawPrompt" /> raw prompt</label>
         <button class="link pixel-lab-link" type="button" data-open-pixel-lab>Tune size &amp; palette → ⚡ Pixel Lab</button>
@@ -191,6 +193,7 @@
         <label class="field"><span class="label">Seed</span><input id="animSeed" placeholder="random" inputmode="numeric" /></label>
       </div>
       <div class="toggles">
+        <label class="check" title="Generate a 4×2 / 5×2 cell layout canvas guide for crisp Idle &amp; Attack image sheets"><input type="checkbox" id="animLayoutGuide" /> layout guide (sheet)</label>
         <label class="check" title="Lock non-humanoid creature/object anatomy to prevent bipedal human morphing"><input type="checkbox" id="animNonHumanoid" /> non-humanoid</label>
         <label class="check"><input type="checkbox" id="animAdvanced" /> AI options</label>
         <label class="check" title="Send prompt verbatim with no automatic clauses"><input type="checkbox" id="animRawPrompt" /> raw prompt</label>
@@ -249,6 +252,37 @@
         <label class="check"><input type="checkbox" id="animPackFromCanvas" /> start from active canvas sprite</label>
         <label class="check"><input type="checkbox" id="animPackUseTurn" /> animate current timeline turnaround frames</label>
         <button class="btn ghost tiny" id="btnPackPreviewTurn" type="button" title="Generate 4/8-dir turnaround plates first so you can inspect or edit them before animating">1. Preview Turnaround Plates</button>
+      </div>
+      <label class="check"><input type="checkbox" id="animCharPack" /> ⚔ Full Character Pack (Anchor + Dirs + Idle/Walk/Attack + index.json)</label>
+      <div class="video-opts" id="charPackOpts" hidden>
+        <div class="toggles">
+          <label class="check"><input type="checkbox" id="cpActIdle" checked /> Idle</label>
+          <label class="check"><input type="checkbox" id="cpActWalk" checked /> Walk</label>
+          <label class="check"><input type="checkbox" id="cpActAttack" checked /> Attack</label>
+        </div>
+        <label class="field"><span class="label">Attack Weapon / Spell</span>
+          <input id="cpAttackPrompt" placeholder="swings glowing sword / casts fireball" />
+        </label>
+        <div class="row2">
+          <label class="field"><span class="label">Directions</span>
+            <select id="cpDirs">
+              <option value="1">1-dir (Anchor only)</option>
+              <option value="4" selected>4-dir (NEWS)</option>
+              <option value="4_iso">4-dir Iso (SE/SW/NW/NE)</option>
+              <option value="8">8-dir (RPG)</option>
+            </select>
+          </label>
+          <label class="check" style="align-self:end;padding-bottom:6px"><input type="checkbox" id="cpFlipEast" /> flip W→E</label>
+        </div>
+        <div class="toggles">
+          <label class="check"><input type="checkbox" id="cpVideoWalk" checked /> Video for Walk</label>
+          <label class="check"><input type="checkbox" id="cpLayoutGuide" checked /> Layout Guide (Idle/Attack)</label>
+          <label class="check"><input type="checkbox" id="cpFromCanvas" /> From Canvas Anchor</label>
+        </div>
+        <div id="charPackExportLinks" class="row2" style="margin-top:4px" hidden>
+          <a class="btn ghost tiny" id="dlCharPackJson" download="index.json" target="_blank">index.json</a>
+          <a class="btn ghost tiny" id="dlCharPackZip" download="character_pack.zip" target="_blank">character_pack.zip</a>
+        </div>
       </div>
       <label class="check"><input type="checkbox" id="animVideo" /> Wan 2.2 Video (real continuous 12-principles motion)</label>
       <div class="video-opts" id="videoOpts" hidden>

@@ -53,6 +53,7 @@ export const api = {
   animateVideo: (body) => req('/api/animate-video', { method: 'POST', body: JSON.stringify(body) }),
   animatePack: (body) => req('/api/animate-pack', { method: 'POST', body: JSON.stringify(body) }),
   turnaround: (body) => req('/api/turnaround', { method: 'POST', body: JSON.stringify(body) }),
+  characterPack: (body) => req('/api/character-pack', { method: 'POST', body: JSON.stringify(body) }),
   downloads: (dir = '') => req('/api/downloads' + (dir ? `?comfy_dir=${encodeURIComponent(dir)}` : '')),
   startDownload: (body) => req('/api/downloads/start', { method: 'POST', body: JSON.stringify(body) }),
   cancelDownload: (body) => req('/api/downloads/cancel', { method: 'POST', body: JSON.stringify(body) }),

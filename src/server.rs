@@ -167,6 +167,8 @@ pub struct PromptPreviewIn {
     pub anchor: String,
     pub raw_prompt: bool,
     pub custom_prompt: String,
+    pub neutral_pose: bool,
+    pub grid_guide: bool,
 }
 
 impl Default for PromptPreviewIn {
@@ -191,6 +193,8 @@ impl Default for PromptPreviewIn {
             anchor: "auto".into(),
             raw_prompt: false,
             custom_prompt: String::new(),
+            neutral_pose: false,
+            grid_guide: false,
         }
     }
 }
@@ -448,6 +452,7 @@ pub struct AnimateIn {
     pub count: u32,
     pub anti_boil: f32,
     pub non_humanoid: bool,
+    pub layout_guide: bool,
     pub image_b64: Option<String>,
 }
 
@@ -488,7 +493,68 @@ impl Default for AnimateIn {
             count: 1,
             anti_boil: 0.0,
             non_humanoid: false,
+            layout_guide: false,
             image_b64: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct CharacterPackIn {
+    pub prompt: String,
+    pub attack_prompt: String,
+    pub actions: Vec<String>,
+    pub directions: u32,
+    pub iso_diagonals: bool,
+    pub flip_east: bool,
+    pub frames_idle: u32,
+    pub frames_walk: u32,
+    pub frames_attack: u32,
+    pub fps: u32,
+    pub size: u32,
+    pub colors: usize,
+    pub palette: Option<String>,
+    pub style: String,
+    pub view: String,
+    pub era: String,
+    pub seed: Option<u64>,
+    pub use_video_for_walk: bool,
+    pub layout_guide: bool,
+    pub grid_guide: bool,
+    pub source_asset_id: Option<String>,
+    pub image_b64: Option<String>,
+    pub non_humanoid: bool,
+    pub anti_boil: f32,
+}
+
+impl Default for CharacterPackIn {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            attack_prompt: String::new(),
+            actions: vec!["idle".into(), "walk".into(), "attack".into()],
+            directions: 4,
+            iso_diagonals: false,
+            flip_east: false,
+            frames_idle: 6,
+            frames_walk: 8,
+            frames_attack: 6,
+            fps: 10,
+            size: 64,
+            colors: 24,
+            palette: Some("auto".into()),
+            style: "character".into(),
+            view: "front".into(),
+            era: "16bit".into(),
+            seed: None,
+            use_video_for_walk: true,
+            layout_guide: true,
+            grid_guide: true,
+            source_asset_id: None,
+            image_b64: None,
+            non_humanoid: false,
+            anti_boil: 0.25,
         }
     }
 }
@@ -746,6 +812,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/animate-video", post(api_animate_video))
         .route("/api/animate-pack", post(api_animate_pack))
         .route("/api/turnaround", post(api_turnaround))
+        .route("/api/character-pack", post(api_character_pack))
         .route("/api/downloads", get(api_list_downloads))
         .route("/api/downloads/start", post(api_start_download))
         .route("/api/downloads/cancel", post(api_cancel_download))
@@ -1056,6 +1123,11 @@ async fn api_prompt_preview(State(st): State<AppState>, Json(body): Json<PromptP
         _ => prompt::build_sprite_prompt(&body.prompt, &body.style, &body.view, body.colors, body.size, &body.extra, &body.backdrop, &body.era, &body.shading, &body.lighting, &body.facing, body.height, ""),
     };
     let p = prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix);
+    let p = if body.kind == "sprite" {
+        prompt::append_anchor_guides(&p, body.neutral_pose, body.grid_guide)
+    } else {
+        p
+    };
     Json(json!({ "prompt": p }))
 }
 
@@ -1201,7 +1273,51 @@ async fn api_animate(
             count: body.count,
             anti_boil: body.anti_boil,
             non_humanoid: body.non_humanoid,
+            layout_guide: body.layout_guide,
             ref_image_bytes,
+        })
+        .await
+        .map(Json)
+        .map_err(err500)
+}
+
+async fn api_character_pack(
+    State(st): State<AppState>,
+    Json(body): Json<CharacterPackIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if body.prompt.trim().is_empty() && body.image_b64.as_deref().unwrap_or("").trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "prompt or image_b64 is required" }))));
+    }
+    let image_bytes = match &body.image_b64 {
+        Some(s) if !s.trim().is_empty() => Some(decode_b64(s)?),
+        _ => None,
+    };
+    st.studio
+        .generate_character_pack(crate::studio::CharacterPackReq {
+            prompt: body.prompt,
+            attack_prompt: body.attack_prompt,
+            actions: body.actions,
+            directions: body.directions,
+            iso_diagonals: body.iso_diagonals,
+            flip_east: body.flip_east,
+            frames_idle: body.frames_idle,
+            frames_walk: body.frames_walk,
+            frames_attack: body.frames_attack,
+            fps: body.fps,
+            size: body.size,
+            colors: body.colors,
+            palette: body.palette,
+            style: body.style,
+            view: body.view,
+            era: body.era,
+            seed: body.seed,
+            use_video_for_walk: body.use_video_for_walk,
+            layout_guide: body.layout_guide,
+            grid_guide: body.grid_guide,
+            source_asset_id: body.source_asset_id,
+            image_bytes,
+            non_humanoid: body.non_humanoid,
+            anti_boil: body.anti_boil,
         })
         .await
         .map(Json)

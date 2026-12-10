@@ -1,3 +1,4 @@
+mod asset_paths;
 mod autotile;
 mod cloud;
 mod comfy;
@@ -324,6 +325,9 @@ struct RepaletteArgs {
 #[derive(Args, Debug)]
 struct ReprocessArgs {
     asset_id: String,
+    /// Reject if the gallery has changed since this revision was read.
+    #[arg(long)]
+    base_rev: Option<u64>,
     #[arg(long)]
     size: Option<u32>,
     #[arg(long)]
@@ -838,7 +842,7 @@ async fn main() -> anyhow::Result<()> {
                     })
                     .await?;
                 let aid = rec["id"].as_str().unwrap_or("");
-                let src = assets_dir.join(aid).join("sprite.png");
+                let src = studio::revision_view::resolve_file(&assets_dir, aid, "sprite.png", Some(studio::revisions::active(&rec)))?;
                 let stem = path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -888,6 +892,7 @@ async fn main() -> anyhow::Result<()> {
                 .reprocess_asset(
                     &args.asset_id,
                     crate::studio::ReprocessReq {
+                        base_rev: args.base_rev,
                         size: args.size,
                         colors: args.colors,
                         palette: args.palette,
@@ -912,8 +917,7 @@ async fn main() -> anyhow::Result<()> {
             for f in &args.frames {
                 frames.push(std::fs::read(f)?);
             }
-            let fmt = args.format.clone();
-            let name = args.name.clone();
+            let fmt = args.format;
             let rec = studio
                 .export_animation(ExportReq {
                     frames,
@@ -926,7 +930,7 @@ async fn main() -> anyhow::Result<()> {
                     power_of_two: false,
                     ping_pong: false,
                     atlas_format: "generic".into(),
-                    name: name.clone(),
+                    name: args.name,
                     palette: None,
                     frame_durations: None,
                     tags: vec![],
@@ -934,15 +938,22 @@ async fn main() -> anyhow::Result<()> {
                     sync_dir: args.sync_dir.map(|p| p.display().to_string()),
                 })
                 .await?;
-            let target_file = match fmt.as_str() {
-                "ase" => format!("{name}.ase"),
-                "zip" => "bundle.zip".into(),
-                "webp" => "anim.webp".into(),
-                "apng" => "anim.apng".into(),
-                "sheet" => "sheet.png".into(),
-                _ => "anim.gif".into(),
+            let url_key = match fmt.as_str() {
+                "ase" => "ase_url",
+                "godot" => "godot_url",
+                "zip" => "zip_url",
+                "webp" => "webp_url",
+                "apng" => "apng_url",
+                "sheet" => "sheet_url",
+                _ => "gif_url",
             };
-            finish_file_op(&rec, &assets_dir, &target_file, args.out.as_deref())
+            let id = rec["id"].as_str().ok_or_else(|| anyhow::anyhow!("missing export id"))?;
+            let prefix = format!("/files/{id}/");
+            let url = rec[url_key].as_str().filter(|url| url.starts_with(&prefix))
+                .ok_or_else(|| anyhow::anyhow!("missing local {url_key} on export"))?;
+            // This is a media URL, not a disk filename: it may specify a pinned
+            // version and percent-encoded characters in the leaf.
+            finish_output(&rec, args.out.as_deref(), || studio::revision_view::resolve_url(&assets_dir, url))
         }
     }
 }
@@ -959,8 +970,12 @@ fn make_studio(mut cfg: AppConfig, mock: bool) -> (StudioService, PathBuf) {
 
 fn finish_file_op(rec: &Value, assets_dir: &Path, default_file: &str, out: Option<&Path>) -> anyhow::Result<()> {
     let aid = rec["id"].as_str().unwrap_or("");
-    let src = assets_dir.join(aid).join(default_file);
+    finish_output(rec, out, || studio::revision_view::resolve_file(assets_dir, aid, default_file, Some(studio::revisions::active(rec))))
+}
+
+fn finish_output(rec: &Value, out: Option<&Path>, resolve: impl FnOnce() -> anyhow::Result<PathBuf>) -> anyhow::Result<()> {
     if let Some(dest) = out {
+        let src = resolve()?;
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;

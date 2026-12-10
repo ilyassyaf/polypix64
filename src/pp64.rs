@@ -1,13 +1,37 @@
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
-use image::RgbaImage;
+use image::{codecs::png::PngDecoder, DynamicImage, ImageDecoder, RgbaImage};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::pipeline;
+
+mod limits;
+pub(crate) use limits::{check_file_size, LimitExceeded, MAX_ARCHIVE_BYTES};
+use limits::{
+    check, layer_bytes, read_member, write_json, Budgets, BUDGETS, MAX_LAYERS, MAX_LAYER_PNG,
+    MAX_SIDE,
+};
+
+// Matches the editor's portable Undo v1 budget, measured before ZIP compression.
+const MAX_FILE_STEPS: usize = 8;
+const MAX_UNDO_BYTES: usize = 8 * 1024 * 1024;
+
+fn supported_undo(section: &Value) -> bool {
+    section["version"].as_u64() == Some(1)
+        && section["snapshots"]
+            .as_array()
+            .is_some_and(|s| (1..=MAX_FILE_STEPS).contains(&s.len()))
+}
+
+fn read_undo(za: &mut ZipArchive<Cursor<&[u8]>>) -> Option<Value> {
+    let file = za.by_name("undo.json").ok()?;
+    let data = read_member(file, MAX_UNDO_BYTES, "Undo bytes").ok()?;
+    serde_json::from_slice(&data).ok().filter(supported_undo)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pp64Manifest {
@@ -17,6 +41,10 @@ struct Pp64Manifest {
     width: u32,
     height: u32,
     fps: u32,
+    #[serde(default)]
+    current: usize,
+    #[serde(default)]
+    layer: usize,
     palette: Vec<String>,
     #[serde(default)]
     tags: Vec<Value>,
@@ -29,6 +57,8 @@ struct Pp64Manifest {
 struct Pp64Frame {
     #[serde(default)]
     duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direction_label: Option<String>,
     layers: Vec<Pp64Layer>,
 }
 
@@ -82,6 +112,10 @@ fn composite_preview(width: u32, height: u32, layers: &[(bool, f32, RgbaImage)])
 }
 
 pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
+    encode_with_budgets(project, BUDGETS)
+}
+
+fn encode_with_budgets(project: &Value, budgets: Budgets) -> Result<Vec<u8>> {
     let name = project
         .get("name")
         .and_then(|v| v.as_str())
@@ -90,14 +124,11 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
     let width = project
         .get("width")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| anyhow!("project missing width"))? as u32;
+        .ok_or_else(|| anyhow!("project missing width"))?;
     let height = project
         .get("height")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| anyhow!("project missing height"))? as u32;
-    if width == 0 || height == 0 || width > 2048 || height > 2048 {
-        bail!("invalid project dimensions {width}x{height}");
-    }
+        .ok_or_else(|| anyhow!("project missing height"))?;
     let fps = project.get("fps").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
     let palette: Vec<String> = project
         .get("palette")
@@ -122,12 +153,14 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
         .get("frames")
         .and_then(|v| v.as_array())
         .ok_or_else(|| anyhow!("project missing frames array"))?;
-    if frames_val.is_empty() {
-        bail!("project has no frames");
-    }
-
-    let expected_len = (width as usize) * (height as usize) * 4;
+    let expected_len = layer_bytes(
+        width, height,
+        frames_val.iter().map(|f| f["layers"].as_array().map(Vec::len).context("frame missing layers")),
+        budgets.rgba,
+    )?;
+    let (width, height) = (width as u32, height as u32);
     let b64 = base64::engine::general_purpose::STANDARD;
+    let mut pngs_left = budgets.layer_pngs;
 
     let mut buf = Cursor::new(Vec::new());
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -159,6 +192,9 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
                 .get("pixels")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("frame {fi} layer {li} missing pixels"))?;
+            if Some(pixels_b64.len()) != base64::encoded_len(expected_len, true) {
+                bail!("frame {fi} layer {li} base64 length does not match the canvas");
+            }
             let raw = b64
                 .decode(pixels_b64)
                 .with_context(|| format!("invalid base64 pixels at frame {fi} layer {li}"))?;
@@ -172,6 +208,8 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
             let img = RgbaImage::from_raw(width, height, raw)
                 .ok_or_else(|| anyhow!("failed to construct RGBA image at frame {fi} layer {li}"))?;
             let png_bytes = pipeline::encode(&img)?;
+            check(png_bytes.len(), pngs_left.min(MAX_LAYER_PNG), "layer PNG bytes")?;
+            pngs_left -= png_bytes.len();
             let rel_path = format!("frames/f{fi:03}_l{li:03}.png");
             zw.start_file(&rel_path, opts)?;
             zw.write_all(&png_bytes)?;
@@ -189,6 +227,7 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
 
         manifest_frames.push(Pp64Frame {
             duration_ms,
+            direction_label: fval.get("direction_label").and_then(Value::as_str).map(str::to_owned),
             layers: manifest_layers,
         });
     }
@@ -198,6 +237,14 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
     zw.start_file("preview.png", opts)?;
     zw.write_all(&preview_png)?;
 
+    if let Some(undo) = project.get("undo").filter(|v| !v.is_null()) {
+        if !supported_undo(undo) {
+            bail!("invalid portable Undo version or snapshot count");
+        }
+        zw.start_file("undo.json", opts)?;
+        write_json(&mut zw, undo, MAX_UNDO_BYTES, "Undo bytes", false)?;
+    }
+
     let manifest = Pp64Manifest {
         format: "pp64".into(),
         version: 1,
@@ -205,92 +252,143 @@ pub fn encode_pp64(project: &Value) -> Result<Vec<u8>> {
         width,
         height,
         fps,
+        current: project["current"].as_u64().unwrap_or(0) as usize,
+        layer: project["layer"].as_u64().unwrap_or(0) as usize,
         palette,
         tags,
         history,
         frames: manifest_frames,
     };
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     zw.start_file("manifest.json", opts)?;
-    zw.write_all(&manifest_bytes)?;
+    write_json(&mut zw, &manifest, budgets.manifest, "manifest.json bytes", true)?;
     zw.finish()?;
 
+    // Include the preview, Undo, central directory and ZIP framing in the file cap.
+    check_file_size(buf.get_ref().len(), budgets.file)?;
     Ok(buf.into_inner())
 }
 
 pub fn decode_pp64(bytes: &[u8]) -> Result<Value> {
+    decode_with_budgets(bytes, BUDGETS)
+}
+
+fn decode_with_budgets(bytes: &[u8], budgets: Budgets) -> Result<Value> {
+    check_file_size(bytes.len(), budgets.file)?;
     let reader = Cursor::new(bytes);
     let mut za = ZipArchive::new(reader).context("invalid .pp64 archive (expected ZIP)")?;
+    check(za.len(), MAX_LAYERS + 3, "ZIP member count")?;
 
     let manifest: Pp64Manifest = {
-        let mut mf = za
+        let mf = za
             .by_name("manifest.json")
             .context(".pp64 archive missing manifest.json")?;
-        let mut s = String::new();
-        mf.read_to_string(&mut s)?;
-        serde_json::from_str(&s).context("invalid manifest.json in .pp64 archive")?
+        let data = read_member(mf, budgets.manifest, "manifest.json bytes")?;
+        serde_json::from_slice(&data).context("invalid manifest.json in .pp64 archive")?
     };
 
     if manifest.format != "pp64" {
         bail!("unsupported manifest format '{}'", manifest.format);
     }
-    if manifest.width == 0 || manifest.height == 0 {
-        bail!("invalid dimensions in manifest.json");
-    }
+    layer_bytes(
+        manifest.width.into(), manifest.height.into(),
+        manifest.frames.iter().map(|f| Ok(f.layers.len())), budgets.rgba,
+    )?;
 
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut out_frames = Vec::with_capacity(manifest.frames.len());
+    let mut pngs_left = budgets.layer_pngs;
 
     for f in &manifest.frames {
         let mut out_layers = Vec::with_capacity(f.layers.len());
         for l in &f.layers {
-            let mut lf = za
+            let lf = za
                 .by_name(&l.file)
                 .with_context(|| format!(".pp64 archive missing layer file '{}'", l.file))?;
-            let mut png_bytes = Vec::new();
-            lf.read_to_end(&mut png_bytes)?;
-            let img = pipeline::decode(&png_bytes)?;
-            if img.width() != manifest.width || img.height() != manifest.height {
-                bail!(
-                    "layer '{}' dimensions {}x{} != manifest {}x{}",
-                    l.file,
-                    img.width(),
-                    img.height(),
-                    manifest.width,
-                    manifest.height
-                );
-            }
-            let pixels = b64.encode(img.as_raw());
-            out_layers.push(json!({
+            let png = read_member(lf, pngs_left.min(MAX_LAYER_PNG), "layer PNG bytes")?;
+            pngs_left -= png.len();
+            let img = decode_layer(png, manifest.width, manifest.height)
+                .with_context(|| format!("layer '{}'", l.file))?;
+            let mut layer = json!({
                 "name": l.name,
                 "visible": l.visible,
                 "opacity": l.opacity,
-                "pixels": pixels,
-            }));
+            });
+            layer["pixels"] = Value::String(b64.encode(img.as_raw()));
+            out_layers.push(layer);
         }
-        out_frames.push(json!({
-            "duration_ms": f.duration_ms,
-            "layers": out_layers,
-        }));
+        let mut frame = json!({ "duration_ms": f.duration_ms });
+        frame["layers"] = Value::Array(out_layers);
+        if let Some(label) = &f.direction_label { frame["direction_label"] = json!(label); }
+        out_frames.push(frame);
     }
 
-    Ok(json!({
+    let mut project = json!({
         "format": "polypix64-project",
         "version": manifest.version,
         "name": manifest.name,
         "width": manifest.width,
         "height": manifest.height,
         "fps": manifest.fps,
+        "current": manifest.current,
+        "layer": manifest.layer,
         "palette": manifest.palette,
         "tags": manifest.tags,
         "history": manifest.history,
-        "frames": out_frames,
-    }))
+    });
+    project["frames"] = Value::Array(out_frames);
+    // Old readers ignore this member. An unknown, truncated or over-budget
+    // optional section must not prevent opening the artist's current pixels.
+    if let Some(undo) = read_undo(&mut za) {
+        project["undo"] = undo;
+    }
+    Ok(project)
+}
+
+fn decode_layer(png: Vec<u8>, width: u32, height: u32) -> Result<RgbaImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    let png_error = |e: image::ImageError| -> anyhow::Error {
+        match e {
+            image::ImageError::Limits(_) => LimitExceeded(format!("PNG exceeds decoder limits: {e}")).into(),
+            other => other.into(),
+        }
+    };
+    let decoder = PngDecoder::with_limits(Cursor::new(png), limits).map_err(png_error)?;
+    let (w, h) = decoder.dimensions();
+    if (w, h) != (width, height) {
+        bail!("PNG dimensions {w}x{h} != manifest {width}x{height}");
+    }
+    Ok(DynamicImage::from_decoder(decoder).map_err(png_error)?.into_rgba8())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // No browser cache or live server: send real editor output through the ZIP
+    // codec, then give only the decoded file to a second editor process.
+    #[test]
+    fn pp64_roundtrip_restores_edit_in_a_fresh_editor() {
+        use std::process::{Command, Stdio};
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/editor-archive.mjs");
+        let export = Command::new("node")
+            .args([script, "export"])
+            .output()
+            .expect("Node.js 22+ for editor fixture");
+        assert!(export.status.success(), "{}", String::from_utf8_lossy(&export.stderr));
+        let project = serde_json::from_slice(&export.stdout).unwrap();
+        let archive = encode_pp64(&project).unwrap();
+        let reopened = decode_pp64(&archive).unwrap();
+        let mut node = Command::new("node")
+            .args([script, "reopen"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(node.stdin.take().unwrap(), &reopened).unwrap();
+        assert!(node.wait().unwrap().success(), "fresh editor could not Undo the saved edit");
+    }
 
     #[test]
     fn pp64_roundtrip_multiframe_multilayer_tags_palette() {
@@ -361,6 +459,53 @@ mod tests {
     }
 
     #[test]
+    fn pp64_file_member_and_pixel_budgets_are_symmetric() {
+        // Move small budgets around one ordinary archive, not the other way round.
+        let frame = json!({"layers": [{"name": "Ink", "pixels": "AQIDBA=="}]});
+        let p = json!({"width": 1, "height": 1, "frames": [&frame, &frame]});
+        let bytes = encode_pp64(&p).unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut size = |name| zip.by_name(name).unwrap().size() as usize;
+        let exact = Budgets {
+            file: bytes.len(),
+            manifest: size("manifest.json"),
+            layer_pngs: size("frames/f000_l000.png") + size("frames/f001_l000.png"),
+            rgba: 8,
+        };
+        let accepted = encode_with_budgets(&p, exact).unwrap();
+        assert_eq!(decode_with_budgets(&accepted, exact).unwrap()["frames"][1]["layers"][0]["pixels"], "AQIDBA==");
+        for smaller in [
+            Budgets { file: exact.file - 1, ..exact },
+            Budgets { manifest: exact.manifest - 1, ..exact },
+            Budgets { layer_pngs: exact.layer_pngs - 1, ..exact },
+            Budgets { rgba: exact.rgba - 1, ..exact },
+        ] {
+            assert!(encode_with_budgets(&p, smaller).unwrap_err().is::<LimitExceeded>());
+            assert!(decode_with_budgets(&bytes, smaller).unwrap_err().is::<LimitExceeded>());
+        }
+    }
+
+    #[test]
+    fn pp64_layout_checks_dimensions_and_counts_without_decoding_images() {
+        let check_layout = |width, counts: &[usize]| {
+            layer_bytes(width, 1, counts.iter().copied().map(Ok), BUDGETS.rgba)
+        };
+        assert_eq!(check_layout(MAX_SIDE.into(), &[1]).unwrap(), MAX_SIDE as usize * 4);
+        assert!(check_layout(u64::from(MAX_SIDE) + 1, &[1]).unwrap_err().is::<LimitExceeded>());
+        assert!(check_layout(1, &[MAX_LAYERS - 1, 1]).is_ok());
+        assert!(check_layout(1, &[MAX_LAYERS, 1]).unwrap_err().is::<LimitExceeded>());
+        assert!(!check_layout(0, &[1]).unwrap_err().is::<LimitExceeded>());
+    }
+
+    #[test]
+    fn pp64_layer_must_match_the_manifest_canvas() {
+        let png = pipeline::encode(&RgbaImage::new(2, 1)).unwrap();
+        let err = decode_layer(png, 1, 1).unwrap_err();
+        assert!(!err.is::<LimitExceeded>());
+        assert!(err.to_string().contains("2x1 != manifest 1x1"));
+    }
+
+    #[test]
     fn pp64_rejects_invalid_archive() {
         assert!(decode_pp64(b"not a zip").is_err());
 
@@ -373,5 +518,41 @@ mod tests {
             zw.finish().unwrap();
         }
         assert!(decode_pp64(buf.get_ref()).is_err());
+    }
+
+    #[test]
+    fn pp64_bounds_optional_undo_independently_of_active_pixels() {
+        let mut p = json!({"width": 1, "height": 1, "frames": [{"layers": [{"pixels": "AQIDBA=="}]}]});
+        let legacy = encode_pp64(&p).unwrap();
+        assert!(decode_pp64(&legacy).unwrap().get("undo").is_none());
+
+        let snapshot = p.clone();
+        p["undo"] = json!({"version": 1, "snapshots": vec![&snapshot; 9]});
+        assert!(encode_pp64(&p).is_err(), "too many Undo states");
+        p["undo"] = json!({"version": 1, "snapshots": [snapshot], "padding": "x".repeat(8 * 1024 * 1024)});
+        assert!(encode_pp64(&p).is_err(), "oversized Undo payload");
+
+        // A third-party archive's optional member cannot prevent recovering a valid canvas.
+        let mut zip = ZipWriter::new_append(Cursor::new(legacy)).unwrap();
+        zip.start_file("undo.json", SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).unwrap();
+        serde_json::to_writer(&mut zip, &p["undo"]).unwrap();
+        let decoded = decode_pp64(zip.finish().unwrap().get_ref()).unwrap();
+        assert!(decoded.get("undo").is_none());
+        assert_eq!(decoded["frames"][0]["layers"][0]["pixels"], "AQIDBA==");
+    }
+
+    #[test]
+    fn pp64_reads_original_v1_manifest_without_selection_or_snapshots() {
+        // Deliberately independent of today's manifest serializer.
+        let mut file = ZipWriter::new(Cursor::new(Vec::new()));
+        file.start_file("manifest.json", SimpleFileOptions::default()).unwrap();
+        file.write_all(br#"{"format":"pp64","version":1,"name":"v1","width":1,"height":1,"fps":10,"palette":[],"history":[{"step":1,"tool":"pencil"}],"frames":[{"layers":[{"name":"ink","file":"ink.png"}]}]}"#).unwrap();
+        file.start_file("ink.png", SimpleFileOptions::default()).unwrap();
+        let ink = RgbaImage::from_raw(1, 1, vec![1, 2, 3, 4]).unwrap();
+        file.write_all(&pipeline::encode(&ink).unwrap()).unwrap();
+        let p = decode_pp64(file.finish().unwrap().get_ref()).unwrap();
+        assert_eq!(p["frames"][0]["layers"][0]["pixels"], "AQIDBA==");
+        assert_eq!(p["history"], json!([{"step": 1, "tool": "pencil"}]));
+        assert!(p.get("undo").is_none());
     }
 }

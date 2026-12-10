@@ -74,6 +74,8 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 - **Zero-GPU Procedural VFX Studio (`v1.8.0`, MIT `pixelfx`)**: Instant 60fps browser-rendered particle & shader VFX with 24 curated starter effects across 14 categories (fire, explosions, melee slashes, impacts, ice, lightning, water, arcane, holy, shadow, status, pickups, weather, nature), drag-to-offset sprite overlay, **Match Sprite** palette extraction, non-destructive **`VFX Back` / `VFX Front` layer compositing**, Vault saving, and an interactive **JS VFX Code Editor + Linter** (`data/vfx/`).
 - **One-Prompt Full Character Pack, Neutral Anchor & Pixel/Layout Guides (`v1.9.0`)**: Generate a clean **Neutral Anchor** (`neutral_pose` + B&W `grid_guide` to eliminate mixels), optional `4/8-dir` turnaround (`flip_east`), and hybrid **Idle / Walk / Attack** animations (`layout_guide` cell templates for sheets + clean-anchor Wan 2.2 / Seedance video for walks), bundled with `index.json` + `character_pack.zip` (`POST /api/character-pack`, `generate_character_pack`, `polypix64 character-pack`).
 - **Turnaround-Seeded 4-Dir / 8-Dir Packs & 1-Pass Grid Mode**: Generate consistent 4- or 8-direction packs in a single `2×2` / `4×2` Wan 2.2 pass (`grid_mode: true`) or Per-Dir HD (`--per-dir`) onto a shared locked palette with auto-populated timeline tags.
+- **Directional pack sources:** With **animate current turnaround timeline** checked, edited timeline pixels take precedence over the raw asset. `POST /api/animate-pack` requires matching `turnaround_labels` alongside `turnaround_frames_b64`: `south,east,north,west` (also `front,right,back,left`), `south,south_east,east,north_east,north,north_west,west,south_west`, or isometric `south_east,south_west,north_west,north_east`. Incompatible timelines are rejected, not regenerated.
+- Grid clips, individual direction clips or sheets, and their selected samples are saved for CPU reprocessing. `frames` on a pack reprocess means **frames per direction**. Legacy packs without temporal sources can still be opened and exported; their reprocess API accepts only `size`, `fps` and `label` on the saved frames. Continue Spin adds raw poses to a new version without applying new picks. **Auto Even (first turn)** is explicit; earlier versions keep their own available poses.
 - **Character Turnarounds & Masked Edit**: Reference-locked 4-direction and 8-direction RPG character turnarounds, plus in-place masked img2img editing (`blend new colours` option) from brush masks or selections.
 
 ### ⚡ Pixel Lab (Zero-GPU Post-Processing), Playtest & Clip Picker
@@ -98,7 +100,12 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 - **Quantization, Dithering & Grids**: Perceptual Oklab & RGB k-means++ quantization, Bayer 2×2/4×4/8×8 + Floyd-Steinberg + Atkinson dithering, autocorrelation grid snapping, 5 outline modes (`dark`, `selective`, `custom`, `inline`, `none`), and 25+ built-in palettes + `.gpl`/`.hex` import/export.
 
 ### Game-Engine & Project Exports
-- **Portable `.pp64` Projects**: Single-file `.pp64` archives storing lossless per-layer PNGs, palette, animation tags, per-frame durations, and undo history, alongside shareable `.json` settings profiles (with cloud API keys stripped).
+- **Gallery history:** Studio, CLI and MCP use the same per-asset revision check. If a second editor changes the asset, reopen it before retrying; a conflict does not discard the saved revision. Before upgrading an existing gallery, stop older writers and back up its data. See [gallery revisions and recovery](docs/ASSET_REVISIONS.md).
+- **Save and recovery**: Save reports the browser and server copies separately. If both fail, keep the editor open, choose **Download recovery JSON (offline)**, and reopen that file with **Open → Import**. No server is needed for that recovery path. Large Save and `.pp64` export requests use gzip where supported (32 MiB wire limit, 64 MiB decoded); above those limits use the recovery download.
+- **Undo belongs to the open document.** New `.pp64` files can carry the most recent eight undo snapshots within an 8 MiB aggregate budget. Older files still load their pixels and history log; missing undo snapshots cannot be reconstructed. Imported documents do not inherit the last gallery asset's raw source.
+- **Portable `.pp64` projects** store lossless per-layer PNGs, palette, animation tags, frame timing, and history. Export and Open share a **64 MiB archive-file limit** (including the preview and Undo); only the Open endpoint allows another **64 KiB** for multipart framing and other form fields. The 32 MiB request limit on other endpoints is unchanged.
+  - The canvas can be up to 2048×2048, with at most 4096 layers across all frames and 48 MiB of active RGBA pixels in total. Inside the ZIP, `manifest.json` is limited to 2 MiB and the directory to 4099 members. Referenced layer PNGs are limited to 20 MiB each and 64 MiB combined before image decoding. Files outside these budgets are rejected, not truncated. If an export is too large, use the offline recovery JSON above.
+- Shareable `.json` settings profiles omit cloud API keys.
 - **Engine-Ready Exports & Live Project Sync**: Binary Aseprite (`.ase` with `0x2018` Tags chunk), **Godot 4** `SpriteFrames` & `TileSet` `.tres` (`terrains_peering_bit/*`), **RPG Maker MV/MZ (48px) & VX Ace (32px)** `$character.png` (`3×4` grids), **Tiled** `.tsx` (`<wangsets>`), Phaser JSON, Unity Slices, animated GIF, lossless animated WebP, APNG, `.zip` game bundles, and **1-click Live Game-Engine Folder Sync** (`sync_dir`, CLI `--sync-dir`).
 
 ### Flexible Engine Backends
@@ -129,6 +136,8 @@ git clone https://github.com/ilyassyaf/polypix64.git
 cd polypix64
 
 cargo test
+# Optional: exercise a real >32 MiB archive and print the RGBA readback hash.
+cargo test --locked grain_archive_over_32_mib_reopens_unchanged -- --ignored --nocapture
 cargo build --release
 .\target\release\polypix64.exe serve
 ```

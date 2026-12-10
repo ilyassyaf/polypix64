@@ -2491,6 +2491,14 @@ pub fn pick_video_keyframes_ex(
         .collect()
 }
 
+/// Evenly sample one revolution, excluding the repeated endpoint. The caller supplies
+/// one turn's frame count, not the length of an extended orbit.
+pub fn orbit_direction_indices(turn_frames: usize, directions: usize) -> anyhow::Result<Vec<usize>> {
+    anyhow::ensure!(directions > 0 && turn_frames >= directions, "Not enough orbit samples for one revolution");
+    if turn_frames == directions { return Ok((0..directions).collect()); }
+    Ok((0..directions).map(|slot| (slot * (turn_frames - 1) + directions / 2) / directions).collect())
+}
+
 pub fn pick_video_keyframe_indices(
     raw_frames: &[RgbaImage],
     target_n: usize,
@@ -2730,37 +2738,76 @@ pub fn strip(frames: &[RgbaImage], pad: u32) -> RgbaImage {
     out
 }
 
-pub fn make_gif_with_durations(
-    frames: &[RgbaImage],
-    fps: u32,
-    durations_ms: Option<&[u32]>,
-    scale: u32,
-) -> Result<Vec<u8>> {
-    if frames.is_empty() {
-        return Ok(vec![]);
+#[derive(Clone, Copy)]
+pub(crate) enum FrameDelay {
+    Nominal(u32),
+    Authored(u32),
+}
+
+impl FrameDelay {
+    pub(crate) fn nominal(fps: u32) -> Self {
+        Self::Nominal(1000 / fps.max(1))
     }
+
+    pub(crate) fn for_frame(fps: u32, durations_ms: Option<&[u32]>, index: usize) -> Self {
+        match durations_ms.and_then(|d| d.get(index)) {
+            Some(&ms) if ms > 0 => Self::Authored(ms),
+            _ => Self::nominal(fps),
+        }
+    }
+
+    pub(crate) fn ms(self) -> u32 {
+        let (Self::Nominal(ms) | Self::Authored(ms)) = self;
+        ms.max(20)
+    }
+
+    fn gif_centiseconds(self) -> u16 {
+        // Legacy FPS playback truncates; only an explicit hold rounds to the nearest tick.
+        let ticks = match self {
+            Self::Nominal(_) => self.ms() / 10,
+            Self::Authored(_) => self.ms().saturating_add(5) / 10,
+        };
+        ticks.min(u32::from(u16::MAX)) as u16
+    }
+}
+
+/// Pair each original frame with its own delay before adding the return leg.
+pub(crate) fn playback_frames<'a>(
+    frames: &'a [RgbaImage], fps: u32, durations_ms: Option<&[u32]>, ping_pong: bool,
+) -> Vec<(&'a RgbaImage, FrameDelay)> {
+    let mut seq: Vec<_> = frames.iter().enumerate()
+        .map(|(i, img)| (img, FrameDelay::for_frame(fps, durations_ms, i)))
+        .collect();
+    if ping_pong && frames.len() > 2 {
+        for i in (1..frames.len() - 1).rev() { seq.push(seq[i]); }
+    }
+    seq
+}
+
+pub fn make_gif_with_durations(
+    frames: &[RgbaImage], fps: u32, durations_ms: Option<&[u32]>, scale: u32,
+) -> Result<Vec<u8>> {
+    encode_timed_gif(&playback_frames(frames, fps, durations_ms, false), scale)
+}
+
+pub(crate) fn encode_timed_gif(frames: &[(&RgbaImage, FrameDelay)], scale: u32) -> Result<Vec<u8>> {
+    let Some((first, _)) = frames.first() else { return Ok(vec![]); };
     let s = scale.max(1);
-    let w = (frames[0].width() * s) as u16;
-    let h = (frames[0].height() * s) as u16;
-    let default_delay = ((100 / fps.max(1)).max(2)) as u16;
+    let w = u16::try_from(first.width().saturating_mul(s))?;
+    let h = u16::try_from(first.height().saturating_mul(s))?;
     let mut out = Vec::new();
     {
         let mut encoder = gif::Encoder::new(&mut out, w, h, &[])?;
         encoder.set_repeat(gif::Repeat::Infinite)?;
-        for (idx, f) in frames.iter().enumerate() {
+        for &(f, delay) in frames {
             let scaled = if s > 1 {
-                imageops::resize(f, w as u32, h as u32, FilterType::Nearest)
+                imageops::resize(f, u32::from(w), u32::from(h), FilterType::Nearest)
             } else {
                 f.clone()
             };
-            let delay = durations_ms
-                .and_then(|d| d.get(idx).copied())
-                .filter(|&ms| ms > 0)
-                .map(|ms| ((ms + 5) / 10).max(2) as u16)
-                .unwrap_or(default_delay);
             let mut raw = scaled.into_raw();
             let mut frame = gif::Frame::from_rgba_speed(w, h, &mut raw, 10);
-            frame.delay = delay;
+            frame.delay = delay.gif_centiseconds();
             frame.dispose = gif::DisposalMethod::Background;
             encoder.write_frame(&frame)?;
         }

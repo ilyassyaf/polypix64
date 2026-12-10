@@ -1295,6 +1295,7 @@ dependencies = [
  "image",
  "mime_guess",
  "open",
+ "percent-encoding",
  "png 0.17.16",
  "rand 0.8.8",
  "reqwest",
@@ -1310,6 +1311,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

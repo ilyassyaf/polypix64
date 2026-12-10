@@ -17,9 +17,13 @@ use base64::Engine;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+mod archive_upload;
+mod project_json;
+use project_json::ProjectJson;
 
 #[derive(RustEmbed)]
 #[folder = "web/"]
@@ -645,6 +649,7 @@ pub struct DirectionalPackIn {
     pub use_video: bool,
     pub image_b64: Option<String>,
     pub turnaround_frames_b64: Vec<String>,
+    pub turnaround_labels: Vec<String>,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
     pub grid_mode: bool,
@@ -691,6 +696,7 @@ impl Default for DirectionalPackIn {
             use_video: true,
             image_b64: None,
             turnaround_frames_b64: vec![],
+            turnaround_labels: vec![],
             source_asset_id: None,
             iso_diagonals: false,
             grid_mode: true,
@@ -774,7 +780,15 @@ fn decode_b64(s: &str) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
 }
 
 fn err500(e: anyhow::Error) -> (StatusCode, Json<Value>) {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "detail": e.to_string() })))
+    if let Some(c) = e.downcast_ref::<crate::studio::revisions::RevisionConflict>() {
+        return (StatusCode::CONFLICT, Json(json!({"code":"revision_conflict","detail":c.to_string(),"expected_rev":c.expected,"actual_rev":c.actual})));
+    }
+    let status = if e.is::<crate::asset_paths::PathPolicyError>() {
+        StatusCode::BAD_REQUEST
+    } else if e.is::<crate::asset_paths::AssetNotFound>() {
+        StatusCode::NOT_FOUND
+    } else { StatusCode::INTERNAL_SERVER_ERROR };
+    (status, Json(json!({ "detail": e.to_string() })))
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -837,13 +851,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/ben3/model", get(api_ben3_model))
         .route("/api/projects", get(api_list_projects).post(api_save_project))
         .route("/api/projects/export-pp64", post(api_export_pp64))
-        .route("/api/projects/import-pp64", post(api_import_pp64))
         .route("/api/projects/{pid}", get(api_get_project))
         .route("/api/vfx/catalog", get(api_vfx_catalog))
         .route("/api/vfx/scripts", get(api_vfx_list_scripts).post(api_vfx_save_script))
         .route("/api/vfx/scripts/{id}", get(api_vfx_get_script).delete(api_vfx_delete_script))
         .route("/api/vfx/save", post(api_vfx_save))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        .route(
+            "/api/projects/import-pp64",
+            archive_upload::route(crate::pp64::MAX_ARCHIVE_BYTES, archive_upload::MULTIPART_OVERHEAD),
+        )
         .with_state(state)
 }
 
@@ -878,22 +895,32 @@ fn load_web_bytes(web_dir: &Option<PathBuf>, rel: &str) -> Option<Vec<u8>> {
     WebAssets::get(rel).map(|f| f.data.into_owned())
 }
 
-async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>) -> Response {
-    let rel = Path::new(&path);
-    if rel
-        .components()
-        .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
-    {
-        return (StatusCode::BAD_REQUEST, "invalid path").into_response();
-    }
-    let cfg = st.config.read().await;
-    let target = cfg.assets_dir_path().join(rel);
+#[derive(Deserialize)]
+struct FileQuery { version: Option<u64> }
+
+async fn serve_file(State(st): State<AppState>, AxumPath(path): AxumPath<String>, Query(q): Query<FileQuery>) -> Response {
+    let parts: Vec<_> = path.split('/').collect();
+    let (aid, name, version) = match parts.as_slice() {
+        [aid, name] => (*aid, *name, q.version),
+        [aid, "versions", v, name] if q.version.is_none() => {
+            let Some(n) = v.strip_prefix('v').and_then(|n| n.parse().ok()) else { return StatusCode::NOT_FOUND.into_response(); };
+            (*aid, *name, Some(n))
+        }
+        _ => return (StatusCode::BAD_REQUEST, "invalid file path").into_response(),
+    };
+    let assets = st.config.read().await.assets_dir_path();
+    let target = match crate::studio::revision_view::resolve_file(&assets, aid, name, version) {
+        Ok(path) => path,
+        Err(e) if e.is::<crate::asset_paths::PathPolicyError>() => return err500(e).into_response(),
+        Err(_) => return (StatusCode::NOT_FOUND, "file not found").into_response(),
+    };
     match tokio::fs::read(&target).await {
         Ok(bytes) => {
             let mime = mime_guess::from_path(&target).first_or_octet_stream().to_string();
             ([(header::CONTENT_TYPE, mime)], bytes).into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, "file not found").into_response(),
+
     }
 }
 
@@ -990,7 +1017,7 @@ async fn api_config(State(st): State<AppState>) -> Json<Value> {
     let engine = if cfg.comfy.mode == ConnectionMode::Mock {
         json!({"running": true, "model": "procedural (mock)"})
     } else if cfg.comfy.mode == ConnectionMode::Cloud {
-        let ok = !cfg.cloud.api_key.trim().is_empty() || cfg.cloud.provider == "custom_http";
+        let ok = !cfg.cloud.active_key().trim().is_empty() || cfg.cloud.provider == "custom_http";
         json!({"running": ok, "url": cfg.cloud.base_url, "model": cfg.cloud.image_model, "cloud_provider": cfg.cloud.provider})
     } else {
         json!({
@@ -1386,6 +1413,7 @@ async fn api_animate_pack(
         && body.custom_prompt.trim().is_empty()
         && body.image_b64.as_deref().unwrap_or("").trim().is_empty()
         && body.turnaround_frames_b64.is_empty()
+        && body.source_asset_id.is_none()
     {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1398,9 +1426,7 @@ async fn api_animate_pack(
     };
     let mut turnaround_frames = Vec::with_capacity(body.turnaround_frames_b64.len());
     for f in &body.turnaround_frames_b64 {
-        if !f.trim().is_empty() {
-            turnaround_frames.push(decode_b64(f)?);
-        }
+        turnaround_frames.push(decode_b64(f)?);
     }
     st.studio
         .animate_directional_pack(crate::studio::DirectionalPackReq {
@@ -1442,6 +1468,7 @@ async fn api_animate_pack(
             use_video: body.use_video,
             init_bytes,
             turnaround_frames,
+            turnaround_labels: body.turnaround_labels,
             source_asset_id: body.source_asset_id,
             iso_diagonals: body.iso_diagonals,
             grid_mode: body.grid_mode,
@@ -2032,8 +2059,9 @@ async fn api_get_asset(
 async fn api_delete_asset(
     State(st): State<AppState>,
     AxumPath(aid): AxumPath<String>,
+    Query(q): Query<VersionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if !st.studio.delete_asset(&aid).await {
+    if !st.studio.delete_asset(&aid, q.base_rev).await.map_err(err500)? {
         return Err((StatusCode::NOT_FOUND, Json(json!({ "detail": "no such asset" }))));
     }
     Ok(Json(json!({ "ok": true })))
@@ -2055,6 +2083,7 @@ async fn api_repack_asset(
 #[serde(default)]
 pub struct ContinueSpinIn {
     pub seed: Option<u64>,
+    pub base_rev: Option<u64>,
 }
 
 async fn api_continue_spin(
@@ -2062,12 +2091,11 @@ async fn api_continue_spin(
     AxumPath(aid): AxumPath<String>,
     body: Option<Json<ContinueSpinIn>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let seed = body.and_then(|b| b.0.seed);
-    st.studio
-        .continue_turntable_spin(&aid, seed)
-        .await
-        .map(Json)
-        .map_err(err500)
+    let body = body.map(|b| b.0).unwrap_or_default();
+    match body.base_rev {
+        Some(rev) => st.studio.continue_turntable_spin_at(&aid, body.seed, Some(rev)).await,
+        None => st.studio.continue_turntable_spin(&aid, body.seed).await,
+    }.map(Json).map_err(err500)
 }
 
 async fn api_reprocess_asset(
@@ -2082,12 +2110,16 @@ async fn api_reprocess_asset(
         .map_err(err500)
 }
 
+#[derive(Deserialize)]
+struct VersionQuery { base_rev: Option<u64> }
+
 async fn api_activate_asset_version(
     State(st): State<AppState>,
     AxumPath((aid, v)): AxumPath<(String, u32)>,
+    Query(q): Query<VersionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     st.studio
-        .activate_asset_version(&aid, v)
+        .activate_asset_version(&aid, v, q.base_rev)
         .await
         .map(Json)
         .map_err(err500)
@@ -2096,9 +2128,10 @@ async fn api_activate_asset_version(
 async fn api_delete_asset_version(
     State(st): State<AppState>,
     AxumPath((aid, v)): AxumPath<(String, u32)>,
+    Query(q): Query<VersionQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     st.studio
-        .delete_asset_version(&aid, v)
+        .delete_asset_version(&aid, v, q.base_rev)
         .await
         .map(Json)
         .map_err(err500)
@@ -2106,10 +2139,9 @@ async fn api_delete_asset_version(
 
 async fn api_save_project(
     State(st): State<AppState>,
-    Json(body): Json<ProjectIn>,
+    ProjectJson(body): ProjectJson<ProjectIn>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let dir = st.config.read().await.projects_dir_path();
-    std::fs::create_dir_all(&dir).map_err(|e| err500(e.into()))?;
     let pid = body.id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
         format!(
             "{}-{}",
@@ -2117,17 +2149,29 @@ async fn api_save_project(
             &uuid::Uuid::new_v4().simple().to_string()[..4]
         )
     });
-    if pid.contains("..") || pid.contains('/') || pid.contains('\\') {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({ "detail": "invalid project id" }))));
-    }
+    let _ = crate::asset_paths::AssetId::parse(&pid).map_err(err500)?;
     let payload = json!({
         "id": pid,
         "name": body.name.unwrap_or_else(|| "untitled_rom".into()),
         "data": body.data,
         "saved": chrono::Utc::now().timestamp_millis() as f64 / 1000.0
     });
-    std::fs::write(dir.join(format!("{pid}.json")), serde_json::to_string(&payload).unwrap())
-        .map_err(|e| err500(e.into()))?;
+    let dest = dir.join(format!("{pid}.json"));
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(&dir)?;
+        let encoded = serde_json::to_vec(&payload)?;
+        let mut tmp = tempfile::Builder::new().prefix(".proj-").tempfile_in(&dir)?;
+        tmp.write_all(&encoded)?;
+        tmp.flush()?;
+        tmp.as_file().sync_all()?;
+        let path = tmp.into_temp_path();
+        crate::studio::revision_io::durable_rename(&path, &dest, true)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| err500(e.into()))?
+    .map_err(err500)?;
     Ok(Json(json!({ "ok": true, "id": pid })))
 }
 
@@ -2150,14 +2194,12 @@ fn safe_pp64_slug(raw: &str) -> String {
     }
 }
 
-async fn api_export_pp64(Json(body): Json<Value>) -> Result<Response, (StatusCode, Json<Value>)> {
-    let bytes = crate::pp64::encode_pp64(&body).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "detail": e.to_string() })),
-        )
-    })?;
+async fn api_export_pp64(ProjectJson(body): ProjectJson<Value>) -> Result<Response, (StatusCode, Json<Value>)> {
     let slug = safe_pp64_slug(body.get("name").and_then(|v| v.as_str()).unwrap_or("project"));
+    let bytes = tokio::task::spawn_blocking(move || crate::pp64::encode_pp64(&body))
+        .await
+        .map_err(|e| err500(e.into()))?
+        .map_err(archive_upload::archive_error)?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
@@ -2169,33 +2211,6 @@ async fn api_export_pp64(Json(body): Json<Value>) -> Result<Response, (StatusCod
         bytes,
     )
         .into_response())
-}
-
-async fn api_import_pp64(mut mp: Multipart) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mut file_bytes: Option<Vec<u8>> = None;
-    while let Ok(Some(field)) = mp.next_field().await {
-        if field.name() == Some("file") || file_bytes.is_none() {
-            if let Ok(b) = field.bytes().await {
-                if !b.is_empty() {
-                    file_bytes = Some(b.to_vec());
-                    break;
-                }
-            }
-        }
-    }
-    let bytes = file_bytes.ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "detail": "missing .pp64 file upload" })),
-        )
-    })?;
-    let decoded = crate::pp64::decode_pp64(&bytes).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "detail": e.to_string() })),
-        )
-    })?;
-    Ok(Json(json!({ "ok": true, "data": decoded })))
 }
 
 async fn api_list_projects(State(st): State<AppState>, Query(q): Query<ProjectsQuery>) -> Json<Value> {
@@ -2326,6 +2341,9 @@ mod tests {
     use tempfile::tempdir;
     use tower::ServiceExt;
 
+    mod revision_http;
+    mod directional_revisions;
+
     fn test_state(mode: ConnectionMode) -> (AppState, tempfile::TempDir) {
         let dir = tempdir().unwrap();
         let cfg_path = dir.path().join("polypix64.json");
@@ -2363,6 +2381,27 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let val: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
         (status, val)
+    }
+
+    #[tokio::test]
+    async fn gallery_routes_respect_stored_identity() {
+        let (st, _temp) = test_state(ConnectionMode::Mock);
+        let assets = st.config.read().await.assets_dir_path();
+        let dir = assets.join("PaperFox");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.json"), br#"{"id":"PaperFox"}"#).unwrap();
+        std::fs::write(dir.join("source.png"), b"fixture").unwrap();
+        std::fs::write(dir.join("Paper Fox (青).ase"), b"legacy").unwrap();
+        let app = build_router(st);
+        let get = |path| app.clone().oneshot(Request::builder().uri(path).body(Body::empty()).unwrap());
+        assert_eq!(get("/files/PaperFox/source.png").await.unwrap().status(), StatusCode::OK);
+        let historical = get("/files/PaperFox/Paper%20Fox%20(%E9%9D%92).ase").await.unwrap();
+        assert_eq!(historical.status(), StatusCode::OK);
+        assert_eq!(axum::body::to_bytes(historical.into_body(), 32).await.unwrap().as_ref(), b"legacy");
+        if !assets.join("paperfox").exists() { std::fs::rename(dir, assets.join("paperfox")).unwrap(); }
+        assert_eq!(get("/files/paperfox/source.png").await.unwrap().status(), StatusCode::NOT_FOUND);
+        let (status, _) = post_json(&app, "/api/assets/paperfox/versions/1/activate", json!({})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -2481,38 +2520,38 @@ mod tests {
         let archive = axum::body::to_bytes(exp_resp.into_body(), usize::MAX).await.unwrap();
         assert!(!archive.is_empty());
 
-        let boundary = "----pp64boundary";
-        let mut mp_body = Vec::new();
-        mp_body.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dungeon_hero.pp64\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-            )
-            .as_bytes(),
-        );
-        mp_body.extend_from_slice(&archive);
-        mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-
-        let imp_resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/projects/import-pp64")
-                    .header(
-                        "content-type",
-                        format!("multipart/form-data; boundary={boundary}"),
-                    )
-                    .body(Body::from(mp_body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(imp_resp.status(), StatusCode::OK);
-        let imp_bytes = axum::body::to_bytes(imp_resp.into_body(), usize::MAX).await.unwrap();
-        let imp_val: Value = serde_json::from_slice(&imp_bytes).unwrap();
+        let imp_val = import_archive(app, &archive).await;
         assert_eq!(imp_val["data"]["name"], "dungeon_hero");
         assert_eq!(imp_val["data"]["frames"][0]["duration_ms"], 150);
         assert_eq!(imp_val["data"]["tags"][0]["name"], "run");
     }
+
+    fn archive_request(archive: &[u8], field: &str) -> Request<Body> {
+        let boundary = "----pp64boundary";
+        let mut mp_body = Vec::new();
+        mp_body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"dungeon_hero.pp64\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        mp_body.extend_from_slice(archive);
+        mp_body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        Request::post("/api/projects/import-pp64")
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(Body::from(mp_body))
+            .unwrap()
+    }
+
+    async fn import_archive(app: Router, archive: &[u8]) -> Value {
+        let imp_resp = app.oneshot(archive_request(archive, "file")).await.unwrap();
+        assert_eq!(imp_resp.status(), StatusCode::OK);
+        let imp_bytes = axum::body::to_bytes(imp_resp.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&imp_bytes).unwrap()
+    }
+
+    mod project_upload;
 
     #[tokio::test]
     async fn settings_wizard_managed_patch_persists_and_probes_dir() {
@@ -2900,6 +2939,209 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn export_encoded_animation_retains_authored_durations() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let colors = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+        let inputs: Vec<_> = colors.iter().map(|rgba| {
+            let im = RgbaImage::from_pixel(4, 4, Rgba(*rgba));
+            base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&im).unwrap())
+        }).collect();
+        for ping_pong in [false, true] {
+            let (status, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": inputs, "frame_durations": [60, 180, 360], "fps": 10,
+                "scale": 1, "format": "all", "ping_pong": ping_pong,
+            })).await;
+            assert_eq!(status, StatusCode::OK, "{rec}");
+            let base = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
+            let expected = if ping_pong { vec![(60, 0), (180, 1), (360, 2), (180, 1)] }
+                           else { vec![(60, 0), (180, 1), (360, 2)] };
+            for name in ["anim.gif", "anim.apng", "anim.webp"] {
+                let actual: Vec<_> = decoded_animation(&base, name).into_iter().map(|(ms, pix)| {
+                    (ms, colors.iter().position(|col| *col == pix).unwrap())
+                }).collect();
+                assert_eq!(actual, expected, "{name}, ping_pong={ping_pong}");
+            }
+        }
+    }
+
+    fn decoded_animation(base: &std::path::Path, name: &str) -> Vec<(u32, [u8; 4])> {
+        use image::AnimationDecoder;
+        use std::io::Cursor;
+        let file = Cursor::new(std::fs::read(base.join(name)).unwrap());
+        let frames = match name {
+            "anim.gif" => image::codecs::gif::GifDecoder::new(file).unwrap().into_frames(),
+            "anim.apng" => image::codecs::png::PngDecoder::new(file).unwrap().apng().unwrap().into_frames(),
+            "anim.webp" => image::codecs::webp::WebPDecoder::new(file).unwrap().into_frames(),
+            _ => panic!("unknown test format {name}"),
+        };
+        frames.map(|f| {
+            let f = f.unwrap();
+            let (n, d) = f.delay().numer_denom_ms();
+            assert_eq!(n % d, 0, "expected whole milliseconds in {name}");
+            (n / d, f.buffer().get_pixel(0, 0).0)
+        }).collect()
+    }
+
+    #[tokio::test]
+    async fn export_mixed_delays_obey_floor_and_legacy_gif_fps() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let img = RgbaImage::from_pixel(2, 2, Rgba([22, 80, 255, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        // Zero and omitted entries inherit FPS. An authored 66 ms and the 15 fps
+        // fallback are equal in milliseconds but historically distinct in GIF.
+        for (fps, authored, ms, gif_ms) in [
+            (100, [0, 7], [20, 20, 20], [20, 20, 20]),
+            (15, [0, 66], [66, 66, 66], [60, 70, 60]),
+        ] {
+            let (status, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64, b64, b64], "frame_durations": authored, "fps": fps,
+                "scale": 1, "format": "all", "ping_pong": true,
+            })).await;
+            assert_eq!(status, StatusCode::OK, "{rec}");
+            let base = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
+            let atlas: Value = serde_json::from_slice(&std::fs::read(base.join("atlas.json")).unwrap()).unwrap();
+            let atlas_ms: Vec<_> = atlas["frames"].as_array().unwrap().iter().map(|f| f["duration"].as_u64().unwrap() as u32).collect();
+            assert_eq!(atlas_ms, ms, "atlas at {fps} fps");
+            let ase = std::fs::read(base.join("sprite.ase")).unwrap();
+            let mut p = 128; // frame size and duration fields in each Aseprite frame header
+            let mut ase_ms = Vec::new();
+            while p < ase.len() {
+                ase_ms.push(u32::from(u16::from_le_bytes(ase[p + 8..p + 10].try_into().unwrap())));
+                p += u32::from_le_bytes(ase[p..p + 4].try_into().unwrap()) as usize;
+            }
+            assert_eq!(ase_ms, ms, "Aseprite at {fps} fps");
+            for (file, [a, b, c]) in [("anim.gif", gif_ms), ("anim.webp", ms), ("anim.apng", ms)] {
+                let actual: Vec<_> = decoded_animation(&base, file).into_iter().map(|(ms, _)| ms).collect();
+                assert_eq!(actual, [a, b, c, b], "{file} at {fps} fps");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn export_unicode_title_keeps_portable_names_and_gallery_links() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let img = RgbaImage::from_pixel(4, 4, Rgba([22, 80, 255, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        let title = "月の Knight 💫";
+        for kind in ["phaser", "unity"] {
+            let sync = dir.path().join(format!("game-{kind}"));
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64], "format": "all", "name": title, "atlas_format": kind,
+                "sync_dir": sync, "palette": ["#1650ff"],
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            assert_eq!(rec["title"], title);
+            let root = dir.path().join("data/assets").join(rec["id"].as_str().unwrap());
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(root.join("bundle.zip")).unwrap()).unwrap();
+            for (key, ext) in [("ase_url", ".ase"), ("godot_url", ".tres")] {
+                let url = rec[key].as_str().unwrap();
+                let leaf = url.rsplit('/').next().unwrap();
+                assert!(leaf.ends_with(ext));
+                assert!(leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)), "non-portable file: {leaf}");
+                let reply = app.clone().oneshot(Request::get(url).body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(reply.status(), StatusCode::OK, "{url}");
+                let served = axum::body::to_bytes(reply.into_body(), 64 * 1024).await.unwrap();
+                let mut packed = Vec::new();
+                std::io::Read::read_to_end(&mut zip.by_name(leaf).unwrap(), &mut packed).unwrap();
+                assert_eq!(served.as_ref(), packed);
+                assert_eq!(served.as_ref(), std::fs::read(root.join(leaf)).unwrap());
+                if ext == ".tres" {
+                    assert!(std::str::from_utf8(&served).unwrap().contains(&format!("\"name\": &\"{title}\"")));
+                }
+            }
+            let sync_atlas = rec["synced_files"].as_array().unwrap().iter()
+                .filter_map(Value::as_str).find(|f| f.ends_with("_atlas.json")).unwrap();
+            let synced: Value = serde_json::from_slice(&std::fs::read(sync_atlas).unwrap()).unwrap();
+            for atlas in [&rec["atlas"], &synced] {
+                if kind == "phaser" {
+                    assert!(atlas["frames"].get(format!("{title}_00.png")).is_some());
+                } else {
+                    assert_eq!(atlas["name"], title);
+                    assert_eq!(atlas["sprites"][0]["name"], format!("{title}_00"));
+                }
+            }
+            let mut palette = String::new();
+            std::io::Read::read_to_string(&mut zip.by_name("palette.gpl").unwrap(), &mut palette).unwrap();
+            assert!(palette.lines().any(|line| line == format!("Name: {title}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn synced_atlas_references_actual_texture_without_changing_bundle() {
+        use std::io::Read;
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let img = RgbaImage::from_pixel(4, 4, Rgba([22, 80, 255, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        for (kind, ptr) in [("phaser", "/meta/image"), ("unity", "/image"), ("godot", "/texture"), ("generic", "/image")] {
+            let sync = dir.path().join(format!("game-{kind}"));
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "name":"hero", "frames_b64":[b64], "format":"all", "scale":1,
+                "sync_dir":sync, "atlas_format":kind,
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            let disk: Value = serde_json::from_slice(&std::fs::read(sync.join("hero_atlas.json")).unwrap()).unwrap();
+            let texture = disk.pointer(ptr).unwrap().as_str().unwrap();
+            assert_eq!(texture, "hero_sheet.png", "wrong synced texture for {kind}");
+            assert_eq!(pipeline::decode(&std::fs::read(sync.join(texture)).unwrap()).unwrap().get_pixel(0, 0), img.get_pixel(0, 0));
+            let bundle = dir.path().join("data/assets").join(rec["id"].as_str().unwrap()).join("bundle.zip");
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(bundle).unwrap()).unwrap();
+            let mut bytes = Vec::new(); zip.by_name("atlas.json").unwrap().read_to_end(&mut bytes).unwrap();
+            let packed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(packed.pointer(ptr).unwrap(), "sheet.png");
+            assert!(zip.by_name("sheet.png").is_ok());
+            let tres = std::fs::read_to_string(sync.join("hero.tres")).unwrap();
+            assert!(tres.contains("hero_sheet.png"));
+        }
+    }
+
+    #[tokio::test]
+    async fn live_sync_reuses_a_unicode_titles_own_legacy_atlas() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let game = dir.path().join("game");
+        std::fs::create_dir(&game).unwrap();
+        // v1.7.1 mapped either of these titles to `_`; only the first owns these paths.
+        let legacy = game.join("__atlas.json");
+        std::fs::write(&legacy, json!({"frames": {"月_00.png": {}}, "meta": {"image": "sheet.png"}}).to_string()).unwrap();
+        let img = RgbaImage::from_pixel(2, 2, Rgba([20, 80, 160, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        for title in ["月", "雨"] {
+            let (sc, rec) = post_json(&app, "/api/export", json!({
+                "frames_b64": [b64], "format": "godot", "name": title,
+                "atlas_format": "generic", "sync_dir": game,
+            })).await;
+            assert_eq!(sc, StatusCode::OK, "{rec}");
+            let atlas: Value = serde_json::from_slice(&std::fs::read(&legacy).unwrap()).unwrap();
+            assert_eq!(atlas["name"], "月");
+            assert_eq!(atlas["image"], "__sheet.png");
+            let written = rec["synced_files"].as_array().unwrap();
+            assert_eq!(written.iter().filter_map(Value::as_str).any(|f| std::path::Path::new(f) == legacy), title == "月");
+        }
+        assert!(std::fs::read_to_string(game.join("_.tres")).unwrap().contains("res://__sheet.png"));
+    }
+
+    #[tokio::test]
+    async fn live_sync_never_replaces_a_different_titles_dotted_alias() {
+        let (st, dir) = test_state(ConnectionMode::Mock);
+        let app = build_router(st);
+        let game = dir.path().join("game");
+        let img = RgbaImage::from_pixel(2, 2, Rgba([20, 80, 160, 255]));
+        let b64 = base64::engine::general_purpose::STANDARD.encode(pipeline::encode(&img).unwrap());
+        let request = |title| json!({"frames_b64": [b64], "name": title, "format": "godot", "sync_dir": game});
+        let (status, _) = post_json(&app, "/api/export", request("walk.v2")).await;
+        assert_eq!(status, StatusCode::OK);
+        let old_atlas = game.join("walk_v2_atlas.json");
+        let before = std::fs::read(&old_atlas).unwrap();
+        let (status, error) = post_json(&app, "/api/export", request("walk_v2")).await;
+        assert!(!status.is_success(), "{error}");
+        assert_eq!(std::fs::read(old_atlas).unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn export_live_sync_writes_to_target_dir() {
         let (st, _dir) = test_state(ConnectionMode::Mock);
         let app = build_router(st);
@@ -2977,8 +3219,8 @@ mod tests {
         assert_eq!(sc, StatusCode::OK);
         assert_eq!(rep["key_mode"], "ai_ben3");
         assert_eq!(rep["has_ai_mask"], true);
-        assert!(dir.path().join("data").join("assets").join(sid).join("ai_mask.png").exists()
-            || dir.path().join("assets").join(sid).join("ai_mask.png").exists());
+        let mask_file = crate::studio::revision_view::resolve_file(&dir.path().join("data/assets"), sid, "ai_mask.png", Some(2)).unwrap();
+        assert_eq!(pipeline::decode(&std::fs::read(mask_file).unwrap()).unwrap(), mask);
 
         // Subsequent reprocess without resending ai_mask_b64 reuses cached ai_mask.png
         let (sc, rep2) = post_json(

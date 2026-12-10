@@ -1,7 +1,8 @@
 // UI wiring: panels, timeline, gallery, modals, export, shortcuts.
 import { api, loadImage, fileToDataURL } from './api.js';
 import {
-  state, newProject, newLayer, resizeProject, addFrame, deleteFrame, moveFrame, frame, layer,
+  state, newProject, newLayer, resizeProject, addFrame, deleteFrame, moveFrame, selectFrame, frame, layer,
+  switchDocument, setDocumentSource,
   pushUndo, markDirty, saveLocal, loadLocal, loadLocalAsync, exportProjectJSON, importProjectJSON,
   composite, undo as undoState, redo as redoState, setPixel, getPixel, rgbaToHex,
   moveLayer, mergeLayerDown, setLayerOpacity, flipLayerH, flipLayerV, rotateLayer90,
@@ -122,6 +123,7 @@ let playDir = 1;
 let saveTimer = null;
 let galleryKind = '';
 let galleryQuery = '';
+let documentRequest = 0;
 let lastBeforeUrl = '';
 let comparing = false;
 let peekingRaw = false;
@@ -184,13 +186,14 @@ function setSelectOrCustom(selId, customRowId, customInputId, val, originalFlag 
 
 // ---------------------------------------------------------------- boot
 async function boot() {
-  const savedTheme = localStorage.getItem(THEME_KEY) || 'polypix64';
+  let savedTheme = 'polypix64';
+  try { savedTheme = localStorage.getItem(THEME_KEY) || savedTheme; } catch { /* storage may be disabled */ }
   document.documentElement.dataset.theme = savedTheme;
   if ($('themeSelect')) {
     $('themeSelect').value = savedTheme;
     $('themeSelect').onchange = (e) => {
       document.documentElement.dataset.theme = e.target.value;
-      localStorage.setItem(THEME_KEY, e.target.value);
+      try { localStorage.setItem(THEME_KEY, e.target.value); } catch { /* session-only theme */ }
     };
   }
   initEditor();
@@ -200,9 +203,7 @@ async function boot() {
   if ($('btnPlaytest')) $('btnPlaytest').onclick = openPlaytest;
   loadPrefs();
   const saved = await loadLocalAsync();
-  state.project = saved || newProject(64, 64, 10);
-  state.project.current = 0;
-  state.project.layer = 0;
+  openDocument(saved || newProject(64, 64, 10));
 
   hooks.onChange = () => { scheduleSave(); renderPanels(); };
   hooks.onColor = (hex) => {
@@ -420,6 +421,7 @@ async function refreshHealth() {
 }
 
 function scheduleSave() {
+  markDirty(); // Includes metadata-only edits (name, palette, fps and frame delays).
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => { saveLocal(); }, 500);
 }
@@ -501,7 +503,7 @@ function renderLayers() {
     };
     row.ondblclick = () => {
       const n = prompt('Layer name', l.name);
-      if (n) { l.name = n; renderLayers(); }
+      if (n) { l.name = n; renderLayers(); scheduleSave(); }
     };
     row.oncontextmenu = (e) => {
       e.preventDefault();
@@ -549,16 +551,15 @@ function renderFrames() {
       dm.textContent = `${f.duration_ms}ms`;
       d.appendChild(dm);
     }
-    d.onclick = () => { state.project.current = i; render(); renderFrames(); };
+    d.onclick = () => showFrame(i);
     d.oncontextmenu = (e) => {
       e.preventDefault();
-      state.project.current = i;
-      render(); renderFrames();
+      showFrame(i);
       openContextMenu(e.clientX, e.clientY, [
-        { label: 'Duplicate frame', action: () => { pushUndo(); addFrame(true); afterFrameEdit(); } },
-        { label: 'Move left', action: () => { pushUndo(); moveFrame(-1); afterFrameEdit(); } },
-        { label: 'Move right', action: () => { pushUndo(); moveFrame(1); afterFrameEdit(); } },
-        { label: 'Delete frame', action: () => { pushUndo(); deleteFrame(); afterFrameEdit(); } },
+        { label: 'Duplicate frame', action: () => { addFrame(true); afterFrameEdit(); } },
+        { label: 'Move left', action: () => { if (moveFrame(-1)) afterFrameEdit(); } },
+        { label: 'Move right', action: () => { if (moveFrame(1)) afterFrameEdit(); } },
+        { label: 'Delete frame', action: () => { if (deleteFrame()) afterFrameEdit(); } },
       ]);
     };
     box.appendChild(d);
@@ -571,7 +572,7 @@ function renderFrames() {
   add.className = 'frame add';
   add.textContent = '+';
   add.title = 'Add frame';
-  add.onclick = () => { pushUndo(); addFrame(false); afterFrameEdit(); };
+  add.onclick = () => { addFrame(false); afterFrameEdit(); };
   box.appendChild(add);
 }
 
@@ -587,9 +588,7 @@ function renderTags() {
     pill.innerHTML = `<b>${t.name}</b> <span>${t.from + 1}–${t.to + 1}</span>`;
     pill.onclick = (e) => {
       if (e.target.classList.contains('tag-x')) return;
-      state.project.current = Math.max(0, Math.min(state.project.frames.length - 1, t.from));
-      render();
-      renderFrames();
+      showFrame(t.from);
     };
     const x = document.createElement('button');
     x.type = 'button';
@@ -610,7 +609,7 @@ function renderTags() {
             if (ver.v === activeV || busy) return;
             try {
               busy = true;
-              const updated = await api.activateAssetVersion(a.id, ver.v);
+              const updated = await api.activateAssetVersion(a.id, ver.v, a.rev ?? 1);
               await applyAssetResult(updated, { pushUndoFirst: true });
               loadHistory();
               toast(`Switched to v${ver.v}`);
@@ -626,9 +625,9 @@ function renderTags() {
             if (busy) return;
             try {
               busy = true;
-              const updated = await api.deleteAssetVersion(a.id, ver.v);
+              const updated = await api.deleteAssetVersion(a.id, ver.v, a.rev ?? 1);
               if (ver.v === activeV) await applyAssetResult(updated, { pushUndoFirst: true });
-              else setActiveAsset(updated);
+              else updateAssetMetadata(updated);
               loadHistory();
               toast(`Removed v${ver.v}`);
             } catch (err) { toast(err.message || String(err), true); }
@@ -640,6 +639,11 @@ function renderTags() {
     };
     bar.appendChild(pill);
   });
+}
+
+function showFrame(index) {
+  selectFrame(index);
+  render(); renderLayers(); renderFrames();
 }
 
 function afterFrameEdit() {
@@ -1268,6 +1272,8 @@ async function editSprite() {
   const instruction = $('editPrompt').value.trim();
   if (!instruction) { toast('Describe the change first', true); return; }
   await withBusy($('btnEdit'), 'Editing', async () => {
+    const owner = state.project, target = layer();
+    const stillEditing = () => state.project === owner && layer() === target;
     clearCompare();
     comparing = false;
     $('btnCompareBefore').classList.remove('active');
@@ -1291,8 +1297,7 @@ async function editSprite() {
     };
     if (masked) payload.mask_b64 = maskDataURL();
     const rec = await api.edit(payload);
-    lastBeforeUrl = `/files/${rec.id}/before.png`;
-    $('btnCompareBefore').hidden = false;
+    if (!stillEditing()) { loadHistory(); return; }
 
     if (rec.width === state.project.w && rec.height === state.project.h) {
       const img = await loadImage(cacheBust(rec.url));
@@ -1302,14 +1307,15 @@ async function editSprite() {
       x.imageSmoothingEnabled = false;
       x.drawImage(img, 0, 0);
       const data = x.getImageData(0, 0, c.width, c.height).data;
+      if (!stillEditing()) { loadHistory(); return; }
       pushUndo();
-      layer().data.set(data);
+      target.data.set(data);
       if (rec.palette && rec.palette.length) {
         state.project.palette = [...new Set([...rec.palette, ...state.project.palette])].slice(0, 48);
       }
       render(); renderPanels(); scheduleSave();
-      setActiveAsset(rec);
-      syncControlsFromAsset(rec);
+      setDocumentSource(rec);
+      refreshSourceUI();
       toast('Edited · Ctrl+Z to revert');
     } else {
       await useSprite(rec);
@@ -1864,10 +1870,18 @@ async function animate() {
       const packRaw = $('animPackDirs')?.value || '4';
       const isIsoPack = packRaw === '4_iso';
       const dirs = isIsoPack ? 4 : (parseInt(packRaw, 10) || 4);
-      let turnaround_frames_b64 = [];
-      if ($('animPackUseTurn')?.checked && state.project?.frames?.length === dirs) {
-        turnaround_frames_b64 = state.project.frames.map((_, i) => frameDataURL(i, 1));
+      const timeline = $('animPackUseTurn')?.checked;
+      const turnaround_labels = timeline ? state.project.frames.map(f => f.direction_label) : [];
+      if (timeline) {
+        const expected = dirs === 8 ? ['south','south_east','east','north_east','north','north_west','west','south_west']
+          : isIsoPack ? ['south_east','south_west','north_west','north_east'] : ['south','east','north','west'];
+        const aliases = { front: 'south', right: 'east', back: 'north', left: 'west' };
+        if (state.activeAsset?.kind !== 'turnaround' || turnaround_labels.length !== dirs ||
+            !turnaround_labels.every((v, i) => (aliases[v] || v) === expected[i])) {
+          throw new Error(`Timeline must be a turnaround ordered ${expected.join(', ')}. Load a matching turnaround or uncheck timeline.`);
+        }
       }
+      const fromCanvas = !timeline && $('animPackFromCanvas')?.checked;
       const rec = await api.animatePack({
         ...body,
         directions: dirs,
@@ -1875,14 +1889,15 @@ async function animate() {
         grid_mode: ($('animPackMode')?.value || 'grid') !== 'per_dir',
         frames_per_dir: parseInt($('animFrames').value, 10) || 6,
         use_video: packUseVid,
-        image_b64: $('animPackFromCanvas')?.checked ? frameDataURL() : null,
-        turnaround_frames_b64,
+        image_b64: fromCanvas ? frameDataURL() : null,
+        turnaround_frames_b64: timeline ? state.project.frames.map((_, i) => frameDataURL(i, 1)) : [],
+        turnaround_labels,
         loop: loopOn,
         loop_lock: loopOn && ($('animLoopLock')?.checked ?? true),
         motion_gain: parseFloat($('animGain').value),
         video_size: parseInt($('animVideoSize').value, 10),
         steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
-        source_asset_id: (($('animPackFromCanvas')?.checked || $('animPackUseTurn')?.checked) && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
+        source_asset_id: (fromCanvas && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
       });
       await useAnimation(rec);
       toast(`${rec.directions}-dir pack ready (${rec.frames} frames · ${(rec.tags || []).length} tags)`);
@@ -2013,10 +2028,8 @@ async function syncTileUiFromAsset(rec) {
   }
 }
 
-async function useSprite(rec) {
-  clearCompare();
-  setActiveAsset(rec);
-  syncControlsFromAsset(rec);
+async function useSprite(rec, revise = false) {
+  const request = ++documentRequest;
   const img = await loadImage(cacheBust(rec.url));
   const w = rec.width, h = rec.height;
   const p = newProject(w, h, 10);
@@ -2029,7 +2042,7 @@ async function useSprite(rec) {
   const id = x.getImageData(0, 0, w, h);
   p.frames[0].layers[0].data.set(id.data);
   if (rec.palette && rec.palette.length) p.palette = [...new Set([...rec.palette, ...p.palette])].slice(0, 64);
-  state.project = p;
+  if (!openDocument(p, { source: rec, revise, request })) return;
   resetView();
   fitZoom();
   renderPanels();
@@ -2038,10 +2051,8 @@ async function useSprite(rec) {
   await syncTileUiFromAsset(rec);
 }
 
-async function useAnimation(rec) {
-  clearCompare();
-  setActiveAsset(rec);
-  syncControlsFromAsset(rec);
+async function useAnimation(rec, revise = false) {
+  const request = ++documentRequest;
   const urls = rec.frame_urls || [];
   if (!urls.length) throw new Error('no frames returned');
   const first = await loadImage(cacheBust(urls[0]));
@@ -2063,6 +2074,7 @@ async function useAnimation(rec) {
     x.imageSmoothingEnabled = false;
     x.drawImage(img, 0, 0, w, h);
     p.frames.push({
+      direction_label: rec.kind === 'turnaround' ? rec.direction_labels?.[idx] : undefined,
       duration_ms: hasBeat ? durs[idx] : null,
       layers: [{ name: 'Layer 1', visible: true, opacity: 1, data: x.getImageData(0, 0, w, h).data }],
     });
@@ -2076,8 +2088,7 @@ async function useAnimation(rec) {
       direction: t.direction || 'forward',
     }));
   }
-  p.current = 0; p.layer = 0;
-  state.project = p;
+  if (!openDocument(p, { source: rec, revise, request })) return;
   resetView();
   fitZoom();
   renderPanels();
@@ -2085,9 +2096,42 @@ async function useAnimation(rec) {
   saveLocal();
 }
 
-function setActiveAsset(rec) {
-  state.activeAsset = rec || null;
-  state.activeAnimAsset = (rec && Array.isArray(rec.raw_frame_urls) && rec.raw_frame_urls.length) ? rec : null;
+function openDocument(p, { source = null, revise = false, request = ++documentRequest } = {}) {
+  if (request !== documentRequest || !switchDocument(p, source, revise)) return false;
+  if (state.playing) togglePlay();
+  refreshSourceUI();
+  return true;
+}
+
+async function openProjectFile(file) {
+  const request = ++documentRequest;
+  const data = file.name.toLowerCase().endsWith('.pp64')
+    ? (await api.importPp64(file)).data : JSON.parse(await file.text());
+  return request === documentRequest && openDocument(importProjectJSON(data), { request });
+}
+
+function updateAssetMetadata(rec) {
+  if (!rec?.id || rec.id !== state.activeAsset?.id) return;
+  setDocumentSource(rec);
+  refreshSourceUI(false);
+}
+
+function refreshSourceUI(resetTools = true) {
+  const rec = state.activeAsset;
+  if (resetTools) {
+    pendingClearMatte = false;
+    forceRerunBen3 = false;
+    cancelKeyColorPick();
+    exitMatteBrush();
+    if (hasMatteBrush()) clearMatteBrush();
+  }
+  clearCompare();
+  comparing = false;
+  lastBeforeUrl = rec?.kind === 'edit' ? `/files/${rec.id}/before.png` : '';
+  if ($('btnCompareBefore')) {
+    $('btnCompareBefore').hidden = !lastBeforeUrl;
+    $('btnCompareBefore').classList.remove('active');
+  }
   peekingRaw = false;
   if ($('btnPeekRaw')) {
     const rawUrl = rec?.source_url || (Array.isArray(rec?.raw_frame_urls) && rec.raw_frame_urls[0]) || '';
@@ -2095,6 +2139,7 @@ function setActiveAsset(rec) {
     $('btnPeekRaw').classList.remove('active');
   }
   syncClipPickerBtn();
+  syncControlsFromAsset(rec);
   syncReprocessButtons();
   renderVersionBar();
 }
@@ -2108,6 +2153,7 @@ function syncReprocessButtons() {
     $('btnReprocessPost').disabled = !can;
     $('btnReprocessPost').title = can
       ? `Re-process saved raw ${kind} (instant, no GPU)`
+      : a?.directional_pack ? 'Legacy pack: raw motion was not saved. Existing frames and versions can still be opened and exported.'
       : 'Generate or load a raw-backed asset first';
   }
   const rawUrl = a?.source_url || (Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls[0]) || '';
@@ -2228,7 +2274,8 @@ function syncControlsFromAsset(rec) {
 
   if (k === 'animation' || k === 'turnaround') {
     if (rec.fps != null && $('animFps') && [...$('animFps').options].some((o) => +o.value === rec.fps)) $('animFps').value = String(rec.fps);
-    if (rec.frames != null && $('animFrames') && [...$('animFrames').options].some((o) => +o.value === rec.frames)) $('animFrames').value = String(rec.frames);
+    const n = rec.directional_pack ? rec.frames_per_dir : rec.frames;
+    if (n != null && $('animFrames') && [...$('animFrames').options].some((o) => +o.value === n)) $('animFrames').value = String(n);
     if (rec.stabilize != null && $('postStabilize')) $('postStabilize').checked = !!rec.stabilize;
     if (rec.impact != null && $('postImpact')) $('postImpact').checked = !!rec.impact;
     if (rec.anti_boil != null && $('postAntiBoil')) {
@@ -2278,15 +2325,10 @@ function syncControlsFromAsset(rec) {
 }
 
 async function applyAssetResult(rec, { pushUndoFirst = false } = {}) {
-  if (pushUndoFirst && state.project) pushUndo();
   if (rec.kind === 'animation' || rec.kind === 'turnaround') {
-    await useAnimation(rec);
+    await useAnimation(rec, pushUndoFirst);
   } else {
-    await useSprite(rec);
-    if (rec.kind === 'edit') {
-      lastBeforeUrl = `/files/${rec.id}/before.png`;
-      if ($('btnCompareBefore')) $('btnCompareBefore').hidden = false;
-    }
+    await useSprite(rec, pushUndoFirst);
   }
 }
 
@@ -2322,7 +2364,7 @@ function renderVersionBar() {
       if (e.target.classList.contains('ver-x') || ver.v === activeV || busy) return;
       try {
         busy = true;
-        const updated = await api.activateAssetVersion(a.id, ver.v);
+        const updated = await api.activateAssetVersion(a.id, ver.v, a.rev ?? 1);
         await applyAssetResult(updated, { pushUndoFirst: true });
         loadHistory();
         toast(`Switched to v${ver.v}`);
@@ -2343,11 +2385,11 @@ function renderVersionBar() {
         if (busy) return;
         try {
           busy = true;
-          const updated = await api.deleteAssetVersion(a.id, ver.v);
+          const updated = await api.deleteAssetVersion(a.id, ver.v, a.rev ?? 1);
           if (ver.v === activeV) {
             await applyAssetResult(updated, { pushUndoFirst: true });
           } else {
-            setActiveAsset(updated);
+            updateAssetMetadata(updated);
           }
           loadHistory();
           toast(`Removed v${ver.v}`);
@@ -2368,7 +2410,7 @@ function renderVersionBar() {
             if (ver.v === activeV || busy) return;
             try {
               busy = true;
-              const updated = await api.activateAssetVersion(a.id, ver.v);
+              const updated = await api.activateAssetVersion(a.id, ver.v, a.rev ?? 1);
               await applyAssetResult(updated, { pushUndoFirst: true });
               loadHistory();
               toast(`Switched to v${ver.v}`);
@@ -2384,9 +2426,9 @@ function renderVersionBar() {
             if (busy) return;
             try {
               busy = true;
-              const updated = await api.deleteAssetVersion(a.id, ver.v);
+              const updated = await api.deleteAssetVersion(a.id, ver.v, a.rev ?? 1);
               if (ver.v === activeV) await applyAssetResult(updated, { pushUndoFirst: true });
-              else setActiveAsset(updated);
+              else updateAssetMetadata(updated);
               loadHistory();
               toast(`Removed v${ver.v}`);
             } catch (err) { toast(err.message || String(err), true); }
@@ -2505,6 +2547,8 @@ function buildPixelReprocessPayload() {
 async function runReprocess(btn, buildPayload) {
   const a = state.activeAsset;
   if (!a || !a.can_reprocess || busy) return;
+  const owner = state.project;
+  const stillCurrent = () => state.project === owner && state.activeAsset === a;
   busy = true;
   btn.disabled = true;
   const origTxt = btn.textContent;
@@ -2536,8 +2580,10 @@ async function runReprocess(btn, buildPayload) {
         return;
       }
     }
+    if (!stillCurrent()) return;
     forceRerunBen3 = false;
-    const updated = await api.reprocessAsset(a.id, payload);
+    const updated = await api.reprocessAsset(a.id, { ...payload, base_rev: a.rev ?? 1 });
+    if (!stillCurrent()) { loadHistory(); return; }
     pendingClearMatte = false;
     exitMatteBrush();
     clearMatteBrush();
@@ -2549,7 +2595,7 @@ async function runReprocess(btn, buildPayload) {
     toast(e.message || String(e), true);
   } finally {
     busy = false;
-    btn.disabled = false;
+    btn.disabled = !state.activeAsset?.can_reprocess;
     btn.textContent = origTxt;
   }
 }
@@ -2699,9 +2745,9 @@ function openClipPicker() {
   clipDraftIndices = [...(rec.selected_indices || [])];
   if (dirMode) {
     const dirs = rec.direction_labels.length;
-    const nRaw = rec.raw_frame_urls.length;
     if (clipDraftIndices.length !== dirs) {
-      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+      // Missing legacy choices are not evidence of a full revolution.
+      clipDraftIndices = [];
     }
     clipActiveDirSlot = 0;
   }
@@ -2711,7 +2757,7 @@ function openClipPicker() {
       : 'Pick Clip Frames & Timing';
   }
   document.querySelectorAll('[data-auto-frames]').forEach((b) => { b.hidden = dirMode; });
-  if ($('clipDirAutoEven')) $('clipDirAutoEven').hidden = !dirMode;
+  if ($('clipDirAutoEven')) $('clipDirAutoEven').hidden = !dirMode || !rec.orbit_revolution_frames;
   if ($('clipContinueSpin')) $('clipContinueSpin').hidden = !dirMode;
   if ($('clipClear')) $('clipClear').hidden = dirMode;
   if ($('clipLoop')?.closest('label')) $('clipLoop').closest('label').hidden = dirMode;
@@ -2780,7 +2826,7 @@ async function loadHistory() {
         items.push({
           label: 'Delete Asset',
           action: async () => {
-            await api.deleteAsset(it.id);
+            if (!await deleteGalleryItem(it)) return;
             loadHistory();
             toast('Asset deleted');
           },
@@ -2790,6 +2836,13 @@ async function loadHistory() {
       box.appendChild(d);
     });
   } catch (e) { /* ignore */ }
+}
+
+async function deleteGalleryItem(it) {
+  try {
+    await api.deleteAsset(it.id, it.rev ?? 1);
+    return true;
+  } catch (error) { toast(error.message, true); return false; }
 }
 
 function remixAsset(it) {
@@ -2858,7 +2911,7 @@ async function openGallery() {
     c.querySelector('.g-remix').onclick = (e) => { e.stopPropagation(); remixAsset(it); };
     c.querySelector('.g-del').onclick = async (e) => {
       e.stopPropagation();
-      await api.deleteAsset(it.id);
+      if (!await deleteGalleryItem(it)) return;
       openGallery();
       loadHistory();
     };
@@ -2875,7 +2928,7 @@ async function openGallery() {
       items.push({
         label: 'Delete Asset',
         action: async () => {
-          await api.deleteAsset(it.id);
+          if (!await deleteGalleryItem(it)) return;
           openGallery();
           loadHistory();
         },
@@ -3019,11 +3072,30 @@ function wireTopbar() {
   $('gallerySearch').oninput = (e) => { galleryQuery = e.target.value; openGallery(); };
 
   $('btnSave').onclick = async () => {
-    saveLocal();
-    try {
-      const r = await api.saveProject({ name: state.project.name, data: JSON.parse(JSON.stringify(exportProjectJSON())) });
-      toast(`Saved · ${r.id}`);
-    } catch (e) { toast('Saved locally, server save failed: ' + e.message, true); }
+    const project = state.project, generation = state.editGeneration;
+    // Both writers capture this click's document before either yields. A failed
+    // write (including a synchronous serialization error) cannot skip its peer.
+    const localWrite = saveLocal().catch(e => ({ ok: false, error: e.message }));
+    const serverWrite = (async () => {
+      try {
+        const r = await api.saveProject({ name: project.name, data: exportProjectJSON() });
+        if (r?.ok !== true || typeof r.id !== 'string' || !r.id) throw new Error('No project receipt');
+        return { ok: true, id: r.id };
+      } catch (e) { return { ok: false, error: e.message }; }
+    })();
+    const [local, server] = await Promise.all([localWrite, serverWrite]);
+    const current = state.project === project && state.editGeneration === generation;
+    if (current && (local.ok || server.ok)) state.dirty = 0;
+    const localText = local.ok ? `Local: saved (${local.store})` : `Local: failed (${local.error})`;
+    const serverText = server.ok ? `Server: saved (${server.id})` : `Server: failed (${server.error})`;
+    const offerRecovery = !local.ok && !server.ok && state.project === project;
+    if (offerRecovery) {
+      $('exportModal').classList.add('open');
+      $('expJson').focus();
+    }
+    toast(`${current ? '' : 'Earlier snapshot · '}${localText} · ${serverText}` +
+      (offerRecovery ? ' · Download a recovery JSON, then reopen it with Open → Import.' : ''), !local.ok || !server.ok);
+    return { local, server, current };
   };
   $('btnExport').onclick = () => { $('exportModal').classList.add('open'); };
   $('btnImport').onclick = () => {
@@ -3071,16 +3143,8 @@ function wireTopbar() {
       e.preventDefault();
       const low = f.name.toLowerCase();
       try {
-        if (low.endsWith('.pp64')) {
-          const res = await api.importPp64(f);
-          state.project = importProjectJSON(res.data);
-          setActiveAsset(null);
-          resetView(); fitZoom(); render(); renderPanels(); saveLocal();
-          toast(`Imported ${f.name} (.pp64)`);
-        } else if (low.endsWith('.json')) {
-          const txt = await f.text();
-          state.project = importProjectJSON(JSON.parse(txt));
-          setActiveAsset(null);
+        if (low.endsWith('.pp64') || low.endsWith('.json')) {
+          if (!await openProjectFile(f)) return;
           resetView(); fitZoom(); render(); renderPanels(); saveLocal();
           toast(`Imported ${f.name}`);
         } else if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(low)) {
@@ -3148,8 +3212,7 @@ function wireModals() {
   $('cvNewBlank').onclick = () => {
     const w = Math.max(8, Math.min(1024, parseInt($('cvWidth').value, 10) || 64));
     const h = Math.max(8, Math.min(1024, parseInt($('cvHeight').value, 10) || 64));
-    state.project = newProject(w, h, 10);
-    setActiveAsset(null);
+    openDocument(newProject(w, h, 10));
     resetView(); fitZoom(); render(); renderPanels(); saveLocal();
     $('canvasModal').classList.remove('open');
   };
@@ -3175,9 +3238,10 @@ function wireModals() {
         d.className = 'proj-item';
         d.innerHTML = `<span><b>${it.name || it.id}</b></span><span class="dim">${it.frames}f</span>`;
         d.onclick = async () => {
+          const request = ++documentRequest;
           const full = await api.project(it.id);
-          state.project = importProjectJSON(full.data);
-          setActiveAsset(null);
+          if (request !== documentRequest) return;
+          openDocument(importProjectJSON(full.data), { request });
           resetView(); fitZoom(); render(); renderPanels(); saveLocal();
           $('projectsModal').classList.remove('open');
           toast(`Opened ${it.name || it.id}`);
@@ -3193,20 +3257,10 @@ function wireModals() {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      if (f.name.toLowerCase().endsWith('.pp64')) {
-        const res = await api.importPp64(f);
-        state.project = importProjectJSON(res.data);
-        setActiveAsset(null);
+      if (await openProjectFile(f)) {
         resetView(); fitZoom(); render(); renderPanels(); saveLocal();
         $('projectsModal').classList.remove('open');
-        toast(`Imported ${f.name} (.pp64)`);
-      } else {
-        const txt = await f.text();
-        state.project = importProjectJSON(JSON.parse(txt));
-        setActiveAsset(null);
-        resetView(); fitZoom(); render(); renderPanels(); saveLocal();
-        $('projectsModal').classList.remove('open');
-        toast('Project imported');
+        toast(`Imported ${f.name}`);
       }
     } catch (err) { toast('Invalid project file: ' + err.message, true); }
     e.target.value = '';
@@ -3955,11 +4009,11 @@ async function openWizard() {
 
 // ---------------------------------------------------------------- timeline
 function wireTimeline() {
-  $('btnAddFrame').onclick = () => { pushUndo(); addFrame(false); afterFrameEdit(); };
-  $('btnDupFrame').onclick = () => { pushUndo(); addFrame(true); afterFrameEdit(); };
-  $('btnMoveFrameL').onclick = () => { pushUndo(); moveFrame(-1); afterFrameEdit(); };
-  $('btnMoveFrameR').onclick = () => { pushUndo(); moveFrame(1); afterFrameEdit(); };
-  $('btnDelFrame').onclick = () => { pushUndo(); deleteFrame(); afterFrameEdit(); };
+  $('btnAddFrame').onclick = () => { addFrame(false); afterFrameEdit(); };
+  $('btnDupFrame').onclick = () => { addFrame(true); afterFrameEdit(); };
+  $('btnMoveFrameL').onclick = () => { if (moveFrame(-1)) afterFrameEdit(); };
+  $('btnMoveFrameR').onclick = () => { if (moveFrame(1)) afterFrameEdit(); };
+  $('btnDelFrame').onclick = () => { if (deleteFrame()) afterFrameEdit(); };
   if ($('btnClipPicker')) $('btnClipPicker').onclick = openClipPicker;
   if ($('clipClose')) $('clipClose').onclick = () => $('clipPickerModal')?.classList.remove('open');
   if ($('clipPickerModal')) {
@@ -3973,8 +4027,9 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!isDirPickerMode(rec)) return;
       const dirs = rec.direction_labels.length;
-      const nRaw = rec.raw_frame_urls.length;
-      clipDraftIndices = Array.from({ length: dirs }, (_, i) => Math.round((i * (nRaw - 1)) / dirs));
+      const nRaw = rec.orbit_revolution_frames;
+      if (!nRaw || nRaw > rec.raw_frame_urls.length) return toast('Original revolution length unknown; pick directions manually', true);
+      clipDraftIndices = Array.from({ length: dirs }, (_, i) => nRaw === dirs ? i : Math.round((i * (nRaw - 1)) / dirs));
       renderClipGrid();
     };
   }
@@ -3983,8 +4038,9 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!rec || !isDirPickerMode(rec)) return;
       await withBusy($('clipContinueSpin'), 'Spinning…', async () => {
-        const updated = await api.continueSpin(rec.id, {});
-        clipDraftIndices = [...(updated.selected_indices || [])];
+        const updated = await api.continueSpin(rec.id, { base_rev: rec.rev ?? 1 });
+        if (state.activeAnimAsset !== rec) { loadHistory(); return; }
+        // Appending never applies or discards the artist's pending slot edits.
         await useAnimation(updated);
         renderClipGrid();
         loadHistory();
@@ -4000,7 +4056,8 @@ function wireTimeline() {
       const fps = parseInt($('clipFps')?.value, 10) || 10;
       const loop = $('clipLoop')?.checked ?? true;
       const impact = $('clipImpact')?.checked ?? true;
-      const updated = await api.repackAsset(rec.id, { frames: n, fps, loop, impact });
+      const updated = await repackDisplayedClip(rec, { frames: n, fps, loop, impact });
+      if (!updated) return;
       clipDraftIndices = [...(updated.selected_indices || [])];
       await useAnimation(updated);
       renderClipGrid();
@@ -4013,10 +4070,12 @@ function wireTimeline() {
       const rec = state.activeAnimAsset;
       if (!rec) return;
       if (!clipDraftIndices.length) return toast('Select at least 2 frames (or click an Auto count)');
+      if (isDirPickerMode(rec) && !rec.direction_labels.every((_, i) => Number.isInteger(clipDraftIndices[i]))) return toast('Pick a frame for every direction', true);
       const fps = parseInt($('clipFps')?.value, 10) || 10;
       const loop = $('clipLoop')?.checked ?? true;
       const impact = $('clipImpact')?.checked ?? true;
-      const updated = await api.repackAsset(rec.id, { selected_indices: clipDraftIndices, fps, loop, impact });
+      const updated = await repackDisplayedClip(rec, { selected_indices: clipDraftIndices, fps, loop, impact });
+      if (!updated) return;
       await useAnimation(updated);
       loadHistory();
       $('clipPickerModal')?.classList.remove('open');
@@ -4058,6 +4117,15 @@ function wireTimeline() {
   $('btnExportGif').onclick = () => exportFormat('gif');
 }
 
+async function repackDisplayedClip(rec, options) {
+  try {
+    const updated = await api.repackAsset(rec.id, { ...options, base_rev: rec.rev ?? 1 });
+    if (state.activeAnimAsset === rec) return updated;
+    loadHistory();
+  } catch (error) { toast(error.message, true); }
+  return null;
+}
+
 function togglePlay() {
   if (state.playing) {
     state.playing = false;
@@ -4076,12 +4144,10 @@ function togglePlay() {
       let nxt = state.project.current + playDir;
       if (nxt >= n) { playDir = -1; nxt = Math.max(0, n - 2); }
       else if (nxt < 0) { playDir = 1; nxt = Math.min(n - 1, 1); }
-      state.project.current = nxt;
+      showFrame(nxt);
     } else {
-      state.project.current = (state.project.current + 1) % n;
+      showFrame((state.project.current + 1) % n);
     }
-    render();
-    renderFrames();
     const ms = frame()?.duration_ms || Math.round(1000 / Math.max(1, state.project.fps));
     playTimer = setTimeout(stepPlay, Math.max(20, ms));
   };
@@ -4120,18 +4186,24 @@ function wireExport() {
   }
   if ($('expPp64')) $('expPp64').onclick = downloadPp64;
   $('expZip').onclick = () => exportFormat('zip');
+  $('expJson').textContent = 'Download recovery JSON (offline)';
   $('expJson').onclick = () => {
-    const blob = new Blob([JSON.stringify(exportProjectJSON(), null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    download(url, `${state.project.name.replace(/\s+/g, '-')}.json`);
+    try {
+      const blob = new Blob([JSON.stringify(exportProjectJSON())], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      try { download(url, `${(state.project.name || 'project').replace(/\s+/g, '-')}.json`); }
+      finally { setTimeout(() => URL.revokeObjectURL(url), 5000); }
+      toast('Download requested. Reopen the JSON with Open → Import, even offline.');
+    } catch (e) { toast('Recovery download failed: ' + e.message, true); }
   };
 }
 
 async function downloadPp64() {
   try {
-    const blob = await api.exportPp64(exportProjectJSON());
+    const project = exportProjectJSON();
+    const slug = (project.name || 'project').replace(/\s+/g, '-');
+    const blob = await api.exportPp64(project);
     const url = URL.createObjectURL(blob);
-    const slug = (state.project.name || 'project').replace(/\s+/g, '-');
     download(url, `${slug}.pp64`);
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast(`Exported ${slug}.pp64`);
@@ -4150,8 +4222,8 @@ async function exportFormat(fmt, syncDir = null) {
   const pp = $('expPingPong')?.checked || false;
   const atlasFmt = $('expAtlasFmt')?.value || 'generic';
   const frames = state.project.frames.map((f) => frameCanvas(f, 1).toDataURL('image/png'));
-  const defaultMs = Math.round(1000 / Math.max(1, fps));
-  const frame_durations = state.project.frames.map((f) => f.duration_ms || defaultMs);
+  // A zero entry delegates to the selected FPS; don't turn it into an authored hold.
+  const frame_durations = state.project.frames.map((f) => f.duration_ms ?? 0);
   const tags = state.project.tags || [];
   const slug = (state.project.name || 'sprite').replace(/\s+/g, '-');
   const p0 = $('expRpgmP0')?.value?.trim();
@@ -4509,8 +4581,8 @@ function wireKeys() {
     if (k === hotkeys.brushUp) { state.brush = Math.min(8, state.brush + 1); $('brushSize').textContent = state.brush; render(); }
     if (k === hotkeys.zoomIn || (hotkeys.zoomIn === '=' && k === '+')) setZoom(state.zoom < 1 ? state.zoom + 0.25 : state.zoom + 1);
     if (k === hotkeys.zoomOut) setZoom(state.zoom <= 1 ? state.zoom - 0.25 : state.zoom - 1);
-    if (k === hotkeys.nextFrame) { state.project.current = Math.min(state.project.frames.length - 1, state.project.current + 1); render(); renderFrames(); }
-    if (k === hotkeys.prevFrame) { state.project.current = Math.max(0, state.project.current - 1); render(); renderFrames(); }
+    if (k === hotkeys.nextFrame) showFrame(state.project.current + 1);
+    if (k === hotkeys.prevFrame) showFrame(state.project.current - 1);
     if (k === 'delete' || k === 'backspace') {
       if (deleteSelection()) {
         renderPanels();
@@ -4572,14 +4644,18 @@ function wireKeys() {
 
 function undo() {
   const pw = state.project?.w, ph = state.project?.h;
+  const source = state.activeAsset;
   if (undoState()) {
+    if (source !== state.activeAsset) refreshSourceUI();
     if (state.project.w !== pw || state.project.h !== ph) fitZoom();
     render(); renderPanels();
   }
 }
 function redo() {
   const pw = state.project?.w, ph = state.project?.h;
+  const source = state.activeAsset;
   if (redoState()) {
+    if (source !== state.activeAsset) refreshSourceUI();
     if (state.project.w !== pw || state.project.h !== ph) fitZoom();
     render(); renderPanels();
   }

@@ -1,6 +1,41 @@
 // Thin API client. Every call surfaces the server's error text: generation
 // failures are usually actionable (model missing, engine not booted).
 const BASE = '';
+const revisionQuery = rev => Number.isSafeInteger(rev) && rev > 0 ? `?base_rev=${rev}` : '';
+
+// Small requests stay compatible with older servers/browsers. Only the two
+// project writers opt into gzip; never send an oversized ordinary JSON body.
+const MAX_PROJECT_WIRE = 32 * 1024 * 1024;
+const MAX_PROJECT_JSON = 64 * 1024 * 1024;
+
+async function projectPost(value) {
+  const headers = { 'Content-Type': 'application/json' };
+  const text = JSON.stringify(value);
+  // At most three UTF-8 bytes per UTF-16 code unit: ordinary saves do not
+  // need a second byte buffer just to measure their length.
+  if (text.length <= MAX_PROJECT_WIRE / 3) return { method: 'POST', headers, body: text };
+  const json = new Blob([text]);
+  if (json.size <= MAX_PROJECT_WIRE) return { method: 'POST', headers, body: text };
+  if (json.size > MAX_PROJECT_JSON) throw new Error('Project JSON exceeds 64 MiB; use a recovery JSON download');
+  if (typeof CompressionStream === 'undefined') throw new Error('Large project needs gzip support; use a recovery JSON download');
+  const reader = json.stream().pipeThrough(new CompressionStream('gzip')).getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_PROJECT_WIRE) {
+        await reader.cancel();
+        throw new Error('Compressed project exceeds 32 MiB; use a recovery JSON download');
+      }
+      chunks.push(value);
+    }
+  } finally { reader.releaseLock(); }
+  headers['Content-Encoding'] = 'gzip';
+  return { method: 'POST', headers, body: new Blob(chunks) };
+}
 
 async function req(path, opts = {}) {
   const res = await fetch(BASE + path, {
@@ -14,7 +49,12 @@ async function req(path, opts = {}) {
     let msg = data && (data.detail || data.message);
     if (Array.isArray(msg)) msg = msg.map((d) => `${(d.loc || []).slice(1).join('.')}: ${d.msg}`).join('; ');
     if (msg && typeof msg === 'object') msg = JSON.stringify(msg);
-    throw new Error(msg || `HTTP ${res.status}`);
+    const conflict = res.status === 409 && data?.code === 'revision_conflict';
+    const err = new Error(conflict
+      ? `${msg || 'Asset changed'}. Reopen the asset to review the latest revision before retrying.`
+      : (msg || `HTTP ${res.status}`));
+    err.status = res.status; err.code = data?.code;
+    throw err;
   }
   return data;
 }
@@ -64,14 +104,10 @@ export const api = {
   importPalette: (body) => req('/api/palettes/import', { method: 'POST', body: JSON.stringify(body) }),
   assets: (limit = 60, kind = '') => req(`/api/assets?limit=${limit}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}`),
   asset: (id) => req(`/api/assets/${id}`),
-  deleteAsset: (id) => req(`/api/assets/${id}`, { method: 'DELETE' }),
-  saveProject: (body) => req('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+  deleteAsset: (id, rev) => req(`/api/assets/${id}${revisionQuery(rev)}`, { method: 'DELETE' }),
+  saveProject: async (body) => req('/api/projects', await projectPost(body)),
   exportPp64: async (project) => {
-    const res = await fetch('/api/projects/export-pp64', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(project),
-    });
+    const res = await fetch('/api/projects/export-pp64', await projectPost(project));
     if (!res.ok) {
       let msg = res.statusText;
       try { const j = await res.json(); msg = j.detail || msg; } catch {}
@@ -92,8 +128,8 @@ export const api = {
   repackAsset: (id, body) => req(`/api/assets/${id}/repack`, { method: 'POST', body: JSON.stringify(body) }),
   continueSpin: (id, body = {}) => req(`/api/assets/${id}/continue-spin`, { method: 'POST', body: JSON.stringify(body) }),
   reprocessAsset: (id, body) => req(`/api/assets/${id}/reprocess`, { method: 'POST', body: JSON.stringify(body) }),
-  activateAssetVersion: (id, v) => req(`/api/assets/${id}/versions/${v}/activate`, { method: 'POST' }),
-  deleteAssetVersion: (id, v) => req(`/api/assets/${id}/versions/${v}`, { method: 'DELETE' }),
+  activateAssetVersion: (id, v, rev) => req(`/api/assets/${id}/versions/${v}/activate${revisionQuery(rev)}`, { method: 'POST' }),
+  deleteAssetVersion: (id, v, rev) => req(`/api/assets/${id}/versions/${v}${revisionQuery(rev)}`, { method: 'DELETE' }),
   ben3Status: () => req('/api/ben3/status'),
   ben3Download: () => req('/api/ben3/download', { method: 'POST', body: '{}' }),
   exportAnim: (body) => req('/api/export', { method: 'POST', body: JSON.stringify(body) }),

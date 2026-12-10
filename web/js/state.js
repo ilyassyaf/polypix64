@@ -16,19 +16,48 @@ export const state = {
   onionNext: false,
   playing: false,
   dirty: 0,
+  editGeneration: 0,
   symmetry: 'none', // none | h | v | hv
   shapeFill: false,
   pingPong: false,
   maskErase: false,
   maskShape: 'brush', // brush | rect
   rightClickMode: 'erase', // erase | eyedropper | menu
-  activeAsset: null,
-  activeAnimAsset: null,
+  get activeAsset() { return sessions.get(this.project)?.source || null; },
+  get activeAnimAsset() {
+    const a = this.activeAsset;
+    return Array.isArray(a?.raw_frame_urls) && a.raw_frame_urls.length ? a : null;
+  },
 };
 
-const undoStack = [];
-const redoStack = [];
+// Never serialize a verified local source (or mistake a file-supplied ID for one).
+// Opening a project selects its own history, not the last canvas's stacks.
+const sessions = new WeakMap();
 const MAX_UNDO = 40;
+
+function session(p = state.project) {
+  if (!sessions.has(p)) sessions.set(p, { undo: [], redo: [], log: [], source: null });
+  return sessions.get(p);
+}
+
+export function setDocumentSource(source) {
+  session().source = source?.id ? source : null;
+}
+
+export function switchDocument(p, source = null, revise = false) {
+  if (!p.frames.length || p.frames.some(f => !f.layers.length)) throw new Error('Project needs a layer in every frame');
+  selectFrame(p.current, p);
+  if (revise) {
+    // A reprocess is undoable, but only inside the document that requested it.
+    if (!source?.id || state.activeAsset?.id !== source.id) return false;
+    pushUndo();
+    Object.assign(state.project, p);
+  } else {
+    state.project = p;
+  }
+  setDocumentSource(source);
+  return true;
+}
 
 export function newLayer(w, h, name) {
   return { name, visible: true, opacity: 1, data: new Uint8ClampedArray(w * h * 4) };
@@ -51,7 +80,7 @@ export function newProject(w = 64, h = 64, fps = 10) {
 export function resizeProject(p, w, h, mode = 'crop') {
   const ow = p.w, oh = p.h;
   p.frames = p.frames.map((f) => ({
-    duration_ms: f.duration_ms ?? null,
+    duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
     layers: f.layers.map((old) => {
       const nl = newLayer(w, h, old.name);
       nl.visible = old.visible;
@@ -89,10 +118,10 @@ export function resizeProject(p, w, h, mode = 'crop') {
 function snap(p) {
   return {
     w: p.w, h: p.h, fps: p.fps, name: p.name,
-    palette: [...p.palette], current: p.current, layer: p.layer,
+    palette: [...p.palette], current: p.current, layer: p.layer, source: session(p).source,
     tags: (p.tags || []).map((t) => ({ ...t })),
     frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         data: new Uint8ClampedArray(l.data),
@@ -103,47 +132,57 @@ function snap(p) {
 
 export function pushUndo() {
   if (!state.project) return;
-  undoStack.push(snap(state.project));
-  if (undoStack.length > MAX_UNDO) undoStack.shift();
-  redoStack.length = 0;
+  const h = session();
+  h.undo.push(snap(state.project));
+  if (h.undo.length > MAX_UNDO) h.undo.shift();
+  h.redo.length = 0;
+  const last = h.log.at(-1)?.step;
+  h.log.push({ step: Number.isSafeInteger(last) ? last + 1 : h.log.length + 1,
+    name: state.project.name, frames: state.project.frames.length });
+  if (h.log.length > MAX_UNDO) h.log.shift();
   markDirty();
 }
 
 function restore(s) {
-  const p = state.project;
-  p.w = s.w; p.h = s.h; p.fps = s.fps; p.name = s.name;
-  p.palette = [...s.palette]; p.current = s.current; p.layer = s.layer;
-  p.tags = (s.tags || []).map((t) => ({ ...t }));
-  p.frames = s.frames.map((f) => ({
-    duration_ms: f.duration_ms ?? null,
-    layers: f.layers.map((l) => ({
-      name: l.name, visible: l.visible, opacity: l.opacity,
-      data: new Uint8ClampedArray(l.data),
-    })),
-  }));
+  // Popped snapshots already own their pixel buffers.
+  const { source, ...pixelsAndMetadata } = s;
+  Object.assign(state.project, pixelsAndMetadata);
+  selectFrame(s.current);
+  setDocumentSource(source);
   markDirty();
 }
 
 export function undo() {
-  if (!undoStack.length) return false;
-  redoStack.push(snap(state.project));
-  restore(undoStack.pop());
+  if (!canUndo()) return false;
+  const h = session();
+  h.redo.push(snap(state.project));
+  restore(h.undo.pop());
   return true;
 }
 
 export function redo() {
-  if (!redoStack.length) return false;
-  undoStack.push(snap(state.project));
-  restore(redoStack.pop());
+  if (!canRedo()) return false;
+  const h = session();
+  h.undo.push(snap(state.project));
+  restore(h.redo.pop());
   return true;
 }
 
-export function canUndo() { return undoStack.length > 0; }
-export function canRedo() { return redoStack.length > 0; }
+export function canUndo() { return !!sessions.get(state.project)?.undo.length; }
+export function canRedo() { return !!sessions.get(state.project)?.redo.length; }
 
 // ---------------------------------------------------------------- frames
 export function frame() { return state.project.frames[state.project.current]; }
 export function layer() { return frame().layers[state.project.layer] || frame().layers[0]; }
+
+function clampIndex(index, length) {
+  return Number.isInteger(index) ? Math.max(0, Math.min(index, length - 1)) : 0;
+}
+
+export function selectFrame(index, p = state.project) {
+  p.current = clampIndex(index, p.frames.length);
+  p.layer = clampIndex(p.layer, p.frames[p.current].layers.length);
+}
 
 export function addFrame(copy = false) {
   const p = state.project;
@@ -151,32 +190,35 @@ export function addFrame(copy = false) {
   const f = copy
     ? { duration_ms: src.duration_ms ?? null, layers: src.layers.map((l) => ({ ...l, data: new Uint8ClampedArray(l.data) })) }
     : newFrame(p.w, p.h, src.layers[0].name);
+  pushUndo();
   p.frames.splice(p.current + 1, 0, f);
-  p.current += 1;
-  markDirty();
+  selectFrame(p.current + 1);
 }
 
 export function deleteFrame() {
   const p = state.project;
-  if (p.frames.length <= 1) return;
+  if (p.frames.length <= 1) return false;
+  pushUndo();
   p.frames.splice(p.current, 1);
-  p.current = Math.min(p.current, p.frames.length - 1);
-  markDirty();
+  selectFrame(p.current);
+  return true;
 }
 
 export function moveFrame(dir) {
   const p = state.project;
   const i = p.current, j = i + dir;
-  if (j < 0 || j >= p.frames.length) return;
+  if (!p.frames[i] || (dir !== 1 && dir !== -1) || j < 0 || j >= p.frames.length) return false;
+  pushUndo();
   [p.frames[i], p.frames[j]] = [p.frames[j], p.frames[i]];
-  p.current = j;
-  markDirty();
+  selectFrame(j);
+  return true;
 }
 
 // ---------------------------------------------------------------- layer & canvas ops
 export function moveLayer(dir) {
   const f = frame(), i = state.project.layer, j = i + dir;
-  if (j < 0 || j >= f.layers.length) return false;
+  if (!f || !Number.isInteger(i) || i < 0 || i >= f.layers.length ||
+      (dir !== 1 && dir !== -1) || j < 0 || j >= f.layers.length) return false;
   pushUndo();
   [f.layers[i], f.layers[j]] = [f.layers[j], f.layers[i]];
   state.project.layer = j;
@@ -319,18 +361,25 @@ const LS_KEY = 'polypix64.project.v1';
 const IDB_NAME = 'polypix64_db';
 const IDB_STORE = 'kv';
 const IDB_KEY = 'current_project';
+// Keep the legacy localStorage format readable by older clients, but never
+// expand more than this much RGBA into JSON number arrays across all layers.
+const MAX_FALLBACK_RGBA = 1024 * 1024;
+let lastSnapshot = 0;
+let lastFallbackWrite = 0;
 
-export function markDirty() { state.dirty++; }
+export function markDirty() { state.dirty = ++state.editGeneration; }
 
 function openDB() {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') return reject(new Error('no indexedDB'));
     const req = indexedDB.open(IDB_NAME, 1);
+    let blocked = false;
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => { blocked = true; reject(new Error('IndexedDB open blocked')); };
+    req.onsuccess = () => { if (blocked) req.result.close(); else resolve(req.result); };
     req.onerror = () => reject(req.error || new Error('idb open failed'));
   });
 }
@@ -340,9 +389,9 @@ async function idbSave(key, val) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
     tx.objectStore(IDB_STORE).put(val, key);
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
-  });
+    tx.oncomplete = () => resolve();
+    tx.onabort = tx.onerror = () => reject(tx.error || new Error('IndexedDB write aborted'));
+  }).finally(() => db.close());
 }
 
 async function idbLoad(key) {
@@ -350,71 +399,82 @@ async function idbLoad(key) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readonly');
     const req = tx.objectStore(IDB_STORE).get(key);
-    req.onsuccess = () => { db.close(); resolve(req.result || null); };
-    req.onerror = () => { db.close(); reject(req.error); };
-  });
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
+  }).finally(() => db.close());
 }
 
-function deserializeProject(d) {
+function copyLocalProject(d) {
   if (!d || !Array.isArray(d.frames)) return null;
   return {
-    name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: d.palette || [...DEFAULT_PALETTE],
-    tags: Array.isArray(d.tags) ? d.tags : [],
+    name: d.name, w: d.w, h: d.h, fps: d.fps || 10, palette: [...(d.palette || DEFAULT_PALETTE)],
+    tags: Array.isArray(d.tags) ? d.tags.map(t => ({ ...t })) : [],
     frames: d.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
-        data: l.data instanceof Uint8ClampedArray ? new Uint8ClampedArray(l.data) : new Uint8ClampedArray(l.data),
+        data: new Uint8ClampedArray(l.data),
       })),
     })),
     current: 0, layer: 0,
   };
 }
 
-export function saveLocal() {
-  const p = state.project;
-  if (!p) return;
-  const payload = {
-    name: p.name, w: p.w, h: p.h, fps: p.fps, palette: [...p.palette],
-    tags: (p.tags || []).map((t) => ({ ...t })),
-    frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
-      layers: f.layers.map((l) => ({
-        name: l.name, visible: l.visible, opacity: l.opacity,
-        data: new Uint8ClampedArray(l.data),
-      })),
-    })),
-  };
-  idbSave(IDB_KEY, payload).catch(() => {
-    if (p.w * p.h > 65536) return;
+export async function saveLocal() {
+  let payload;
+  try { payload = copyLocalProject(state.project); }
+  catch (e) { return { ok: false, error: e.message }; }
+  if (!payload) return { ok: false, error: 'No project' };
+  lastSnapshot = Math.max(Date.now(), lastSnapshot + 1);
+  payload.savedAt = lastSnapshot;
+  try {
+    await idbSave(IDB_KEY, payload);
+    return { ok: true, store: 'IndexedDB' };
+  } catch (idbError) {
     try {
-      const legacy = {
-        ...payload,
-        frames: payload.frames.map((f) => ({
-          ...f,
-          layers: f.layers.map((l) => ({ ...l, data: Array.from(l.data) })),
-        })),
-      };
-      localStorage.setItem(LS_KEY, JSON.stringify(legacy));
-    } catch { /* quota */ }
-  });
+      if (payload.savedAt < lastFallbackWrite) throw new Error('Superseded by a newer local copy');
+      let bytes = 0;
+      for (const f of payload.frames) for (const l of f.layers) bytes += l.data.byteLength;
+      if (bytes > MAX_FALLBACK_RGBA) throw new Error('Project too large for localStorage fallback');
+      for (const f of payload.frames) for (const l of f.layers) l.data = Array.from(l.data);
+      localStorage.setItem(LS_KEY, JSON.stringify(payload));
+      lastFallbackWrite = payload.savedAt;
+      return { ok: true, store: 'localStorage' };
+    } catch (fallbackError) {
+      return { ok: false, error: `IndexedDB: ${idbError?.message || idbError}; localStorage: ${fallbackError.message}` };
+    }
+  }
 }
 
-export function loadLocal() {
+function fallbackRecord() {
   try {
     const raw = localStorage.getItem(LS_KEY) || localStorage.getItem('pixart.project.v1');
     if (!raw) return null;
-    return deserializeProject(JSON.parse(raw));
+    return JSON.parse(raw);
   } catch { return null; }
 }
 
+export function loadLocal() {
+  return restoreNewest([fallbackRecord()]);
+}
+
 export async function loadLocalAsync() {
-  try {
-    const idbData = await idbLoad(IDB_KEY);
-    const parsed = deserializeProject(idbData);
-    if (parsed) return parsed;
-  } catch { /* fallback */ }
-  return loadLocal();
+  let idbData;
+  try { idbData = await idbLoad(IDB_KEY); } catch { /* fallback may still be readable */ }
+  return restoreNewest([idbData, fallbackRecord()]);
+}
+
+function restoreNewest(records) {
+  // Untimestamped legacy copies retain their original IndexedDB-first priority.
+  const stamp = r => Number.isSafeInteger(r?.savedAt) ? r.savedAt : 0;
+  for (const record of records.sort((a, b) => stamp(b) - stamp(a))) {
+    try {
+      const project = copyLocalProject(record);
+      if (project) { lastSnapshot = Math.max(lastSnapshot, stamp(record)); return project; }
+    } catch { /* try the other durable copy */ }
+  }
+  return null;
 }
 
 function u8ToB64(u8) {
@@ -426,15 +486,22 @@ function u8ToB64(u8) {
   return btoa(bin);
 }
 
-export function exportProjectJSON() {
-  const p = state.project;
+// Portable Undo v1: a contiguous suffix of complete before-edit states, oldest
+// first. Both limits apply to undo.json *before* ZIP compression (src/pp64.rs).
+const MAX_FILE_STEPS = 8;
+const MAX_UNDO_BYTES = 8 * 1024 * 1024;
+const utf8 = new TextEncoder();
+function jsonBytes(value) {
+  const text = JSON.stringify(value);
+  return text.length > MAX_UNDO_BYTES ? text.length : utf8.encode(text).length;
+}
+
+function encodeSnapshot(p) {
   return {
-    format: 'polypix64-project', version: 1,
-    name: p.name, width: p.w, height: p.h, fps: p.fps, palette: p.palette,
-    tags: p.tags || [],
-    history: undoStack.map((s, idx) => ({ step: idx + 1, name: s.name, frames: s.frames.length })),
+    name: p.name, width: p.w, height: p.h, fps: p.fps, palette: [...p.palette],
+    current: p.current, layer: p.layer, tags: (p.tags || []).map(t => ({ ...t })),
     frames: p.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
+      duration_ms: f.duration_ms ?? null, direction_label: f.direction_label,
       layers: f.layers.map((l) => ({
         name: l.name, visible: l.visible, opacity: l.opacity,
         pixels: u8ToB64(l.data),
@@ -443,18 +510,62 @@ export function exportProjectJSON() {
   };
 }
 
-export function importProjectJSON(d) {
-  return {
+export function exportProjectJSON() {
+  const p = state.project, h = session(p);
+  const file = { format: 'polypix64-project', version: 1, ...encodeSnapshot(p), history: [...h.log] };
+  const undo = { version: 1, snapshots: [] };
+  let remaining = MAX_UNDO_BYTES - jsonBytes(undo);
+  for (const s of h.undo.slice(-MAX_FILE_STEPS).reverse()) {
+    // Don't allocate base64 for a large snapshot that cannot possibly fit.
+    const pixelChars = s.frames.reduce((n, f) => n + f.layers.reduce((m, l) => m + 4 * Math.ceil(l.data.length / 3), 0), 0);
+    if (pixelChars > remaining) break;
+    const encoded = encodeSnapshot(s);
+    remaining -= jsonBytes(encoded) + (undo.snapshots.length ? 1 : 0);
+    if (remaining < 0) break;
+    undo.snapshots.unshift(encoded);
+  }
+  if (undo.snapshots.length) file.undo = undo;
+  return file;
+}
+
+function decodeSnapshot(d) {
+  if (!Number.isSafeInteger(d.width) || !Number.isSafeInteger(d.height) || d.width < 1 || d.height < 1 ||
+      !Array.isArray(d.frames) || !d.frames.length) throw new Error('Invalid project dimensions or frames');
+  if (d.palette != null && (!Array.isArray(d.palette) || d.palette.some(c => typeof c !== 'string'))) {
+    throw new Error('Invalid project palette');
+  }
+  if ((d.name != null && typeof d.name !== 'string') || (Array.isArray(d.tags) && d.tags.some(t => !t || typeof t !== 'object'))) {
+    throw new Error('Invalid project metadata');
+  }
+  const bytes = d.width * d.height * 4;
+  const p = {
     name: d.name || 'project', w: d.width, h: d.height, fps: d.fps || 10,
     palette: d.palette || [...DEFAULT_PALETTE],
     tags: Array.isArray(d.tags) ? d.tags : [],
-    frames: d.frames.map((f) => ({
-      duration_ms: f.duration_ms ?? null,
-      layers: f.layers.map((l) => ({
-        name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1,
-        data: new Uint8ClampedArray(atob(l.pixels).split('').map((c) => c.charCodeAt(0))),
-      })),
-    })),
-    current: 0, layer: 0,
+    frames: d.frames.map(f => {
+      if (!Array.isArray(f.layers) || !f.layers.length) throw new Error('Frame has no layers');
+      return { duration_ms: f.duration_ms ?? null, direction_label: f.direction_label, layers: f.layers.map(l => {
+        if (typeof l.pixels !== 'string') throw new Error('Layer missing RGBA');
+        const raw = atob(l.pixels);
+        if (raw.length !== bytes) throw new Error('Invalid RGBA byte length');
+        const data = new Uint8ClampedArray(bytes);
+        for (let i = 0; i < bytes; i++) data[i] = raw.charCodeAt(i);
+        return { name: l.name, visible: l.visible !== false, opacity: l.opacity ?? 1, data };
+      }) };
+    }),
+    current: d.current, layer: d.layer,
   };
+  selectFrame(p.current, p);
+  return p;
+}
+
+export function importProjectJSON(d) {
+  const p = decodeSnapshot(d), h = session(p);
+  h.log = Array.isArray(d.history) ? [...d.history] : [];
+  const u = d.undo;
+  if (u?.version === 1 && Array.isArray(u.snapshots) && u.snapshots.length <= MAX_FILE_STEPS) {
+    try { if (jsonBytes(u) <= MAX_UNDO_BYTES) h.undo = u.snapshots.map(decodeSnapshot); }
+    catch { /* Optional history is unusable; the saved canvas is still intact. */ }
+  }
+  return p;
 }

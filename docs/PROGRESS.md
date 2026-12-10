@@ -295,3 +295,9 @@ Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
 - [x] **Official Agent Skill** ([skills/polypix64/SKILL.md](file:///e:/PolyPix64/skills/polypix64/SKILL.md), [skills/polypix64/references/phaser-and-godot.md](file:///e:/PolyPix64/skills/polypix64/references/phaser-and-godot.md)) — Playbook for Claude Code, Codex, Cursor, and Antigravity covering character packs, hybrid animation, Zero-GPU VFX, and Phaser/Godot 4 `index.json` loaders.
 - **Verification**: `node --check` on `api.js` & `app.js` (`OK`), `cargo test --locked` (**95/95 passed**), `cargo build --release --locked` (**0 warnings, 0 errors**), CLI `character-pack` smoke check, and live browser E2E (`0` console errors).
 
+
+## v1.9.1 — Stabilization Merge & Production Hardening
+- **Transactional Asset Revisions**: Merged `fix/stabilize-v1.7.1` with atomic `Temp` + `Commit` + `Retire` asset revisions, Windows sharing-violation retry on `durable_rename`, and lock-safe deletion (`remove_asset` only retires lock files after rename succeeds).
+- **Archive & Upload Hardening**: Enforced 64 MiB `.pp64` archive limits, offloaded `pp64::encode_pp64` / `decode_pp64` to `tokio::task::spawn_blocking`, added atomic `api_save_project` writes with `AssetId::parse`, and prioritized `file` multipart fields in `upload_file`.
+- **Cloud Origin Security & CI**: Added cloud credential binding protections, replaced hand-rolled `MoveFileExW` FFI with `windows-sys`, fixed MCP stdio `abs_path` and stack overflow (`Box::pin` + `tokio::spawn`), and updated CI JS syntax checks to scan `web/js/**/*.js` recursively.
+- **Verification**: All 60 JS files (`node --check`), 39 JS tests (`node --test`), 165 Rust unit/server tests + 2 CLI export tests (`cargo test --locked`), release smoke suite (`smoke_stabilization.py`), and live browser E2E checks passed.

@@ -2774,24 +2774,32 @@ pub fn prepare_wan_start_plate_with_bg(
     if clean.width() == 0 || clean.height() == 0 {
         return plate;
     }
+    let pl = wan_plate_placement(clean.width(), clean.height(), sz, anchor, fill_ratio);
+    let filter = if pl.scale < 1.0 { FilterType::Lanczos3 } else { FilterType::Nearest };
+    let resized = imageops::resize(&clean, pl.w, pl.h, filter);
+    imageops::overlay(&mut plate, &resized, pl.x, pl.y);
+    plate
+}
+
+/// Where `prepare_wan_start_plate_with_bg` puts a trimmed `w x h` sprite on
+/// an `sz` plate: scaled size, top-left corner and the scale (whole numbers
+/// when enlarging, so pixel art stays crisp).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlatePlacement {
+    pub w: u32,
+    pub h: u32,
+    pub x: i64,
+    pub y: i64,
+    pub scale: f32,
+}
+
+pub fn wan_plate_placement(w: u32, h: u32, sz: u32, anchor: &str, fill_ratio: f32) -> PlatePlacement {
     let ratio = fill_ratio.clamp(0.25, 0.90);
     let target = (sz as f32 * ratio).round().max(16.0);
-    let scale = (target / clean.width().max(1) as f32).min(target / clean.height().max(1) as f32);
-    let (nw, nh, filter) = if scale < 1.0 {
-        (
-            ((clean.width() as f32 * scale).round() as u32).max(1),
-            ((clean.height() as f32 * scale).round() as u32).max(1),
-            FilterType::Lanczos3,
-        )
-    } else {
-        let int_scale = scale.floor().max(1.0);
-        (
-            ((clean.width() as f32 * int_scale).round() as u32).max(1),
-            ((clean.height() as f32 * int_scale).round() as u32).max(1),
-            FilterType::Nearest,
-        )
-    };
-    let resized = imageops::resize(&clean, nw, nh, filter);
+    let raw = (target / w.max(1) as f32).min(target / h.max(1) as f32);
+    let scale = if raw < 1.0 { raw } else { raw.floor().max(1.0) };
+    let nw = ((w as f32 * scale).round() as u32).max(1);
+    let nh = ((h as f32 * scale).round() as u32).max(1);
     let x = ((sz.saturating_sub(nw)) / 2) as i64;
     let y = if anchor == "center" {
         ((sz.saturating_sub(nh)) / 2) as i64
@@ -2801,7 +2809,35 @@ pub fn prepare_wan_start_plate_with_bg(
         let floor_y = (sz as f32 * 0.86).round() as i64;
         (floor_y - nh as i64).max(0)
     };
-    imageops::overlay(&mut plate, &resized, x, y);
+    PlatePlacement { w: nw, h: nh, x, y, scale }
+}
+
+/// Puts a generated posed figure (keyed, any resolution) on a clean plate
+/// at the anchor's pixel scale: `fig` is resized by `fig_scale` to plate
+/// pixels, snapped to the anchor's pixel grid (`px` plate pixels per sprite
+/// pixel) so it reads like the upscaled anchor, feet centred at
+/// (`cx`, `ground`).
+pub fn place_pose_on_plate(fig: &RgbaImage, fig_scale: f32, px: u32, sz: u32, cx: f32, ground: f32, bg: Rgb) -> RgbaImage {
+    let mut plate = RgbaImage::from_pixel(sz, sz, Rgba([bg[0], bg[1], bg[2], 255]));
+    let clean = trim(fig, 0);
+    if clean.width() == 0 || clean.height() == 0 {
+        return plate;
+    }
+    let px = px.max(1);
+    let gw = (((clean.width() as f32 * fig_scale) / px as f32).round() as u32).max(1);
+    let gh = (((clean.height() as f32 * fig_scale) / px as f32).round() as u32).max(1);
+    let mut small = imageops::resize(&clean, gw, gh, FilterType::Lanczos3);
+    for p in small.pixels_mut() {
+        if p[3] > 127 {
+            p[3] = 255;
+        } else {
+            *p = Rgba([0, 0, 0, 0]);
+        }
+    }
+    let big = imageops::resize(&small, gw * px, gh * px, FilterType::Nearest);
+    let x = (cx - big.width() as f32 / 2.0).round() as i64;
+    let y = (ground - big.height() as f32).round() as i64;
+    imageops::overlay(&mut plate, &big, x, y);
     plate
 }
 

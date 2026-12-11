@@ -214,6 +214,9 @@ struct AnimateArgs {
     /// --video: pin frame 0's figure to this height in px (one scale per character)
     #[arg(long)]
     body_px: Option<u32>,
+    /// --video: draw this pose first (crouch|run) and let Wan animate from it
+    #[arg(long)]
+    pose_start: Option<String>,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -903,6 +906,7 @@ async fn main() -> anyhow::Result<()> {
                         custom_prompt: args.video_prompt.clone().unwrap_or_default(),
                         negative_prompt: args.video_negative.clone(),
                         body_px: args.body_px,
+                        pose_start: args.pose_start.clone(),
                         ..Default::default()
                     })
                     .await?

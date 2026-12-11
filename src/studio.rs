@@ -10,7 +10,7 @@ use revision_view::View;
 use crate::asset_paths::{file_in, AssetId};
 
 use crate::cloud::CloudClient;
-use crate::comfy::{build_image_workflow, build_wan_workflow, detect_save_node, ComfyManager, WorkflowParams};
+use crate::comfy::{build_image_workflow, build_wan_workflow, build_wan_workflow_ex, detect_save_node, ComfyManager, WorkflowParams};
 use crate::config::{AppConfig, ConnectionMode};
 use crate::exporters;
 use crate::mock;
@@ -642,6 +642,10 @@ pub struct VideoReq {
     /// Pin the pixel scale: frame 0's figure is this many px tall (packs pass
     /// the anchor's height so every clip matches).
     pub body_px: Option<u32>,
+    /// Posed still the clip is built around ("crouch": Wan goes from the
+    /// anchor down into it; "run": the run loops on it). Drawn with the
+    /// key-pose ControlNet (see `Studio::pose_still_plate`).
+    pub pose_start: Option<String>,
 }
 
 impl Default for VideoReq {
@@ -686,6 +690,7 @@ impl Default for VideoReq {
             source_asset_id: None,
             iso_diagonals: false,
             body_px: None,
+            pose_start: None,
         }
     }
 }
@@ -3267,6 +3272,120 @@ impl StudioService {
         self.store(&cfg, &aid, "animation", &req.prompt, file_refs, meta)
     }
 
+    /// Posed still on the Wan plate: the character drawn in `pose` (see
+    /// `poses::pose_still`) by the Z-Image Fun ControlNet pass, refined with
+    /// Krea when that is the main model, keyed and put on a clean plate at
+    /// the anchor's scale and pixel grid with the feet where the anchor's
+    /// are. Returns the plate and the posed figure's height over the
+    /// anchor's on the plate.
+    #[allow(clippy::too_many_arguments)]
+    async fn pose_still_plate(
+        &self,
+        cfg: &AppConfig,
+        req: &VideoReq,
+        pose: &str,
+        hero: &RgbaImage,
+        video_size: u32,
+        anchor: &str,
+        fill: f32,
+        seed: u64,
+    ) -> Result<(RgbaImage, f32)> {
+        const GEN: u32 = 768;
+        let (key, cue) = poses::pose_still(pose).ok_or_else(|| anyhow::anyhow!("Unknown pose still '{pose}'"))?;
+        let s = &cfg.pipeline;
+        let sz = video_size.max(64);
+        let bg = pipeline::pick_contrasting_key_color(hero);
+        let pl = pipeline::wan_plate_placement(hero.width(), hero.height(), sz, anchor, fill);
+        let (cx, ground) = (pl.x as f32 + pl.w as f32 / 2.0, (pl.y + pl.h as i64) as f32);
+        let px = if pl.scale >= 1.0 { pl.scale.round() as u32 } else { 1 };
+        let view = poses::PoseView::from_view(&req.view);
+        // The rig's standing body is ~1 unit tall: px per unit in the pass.
+        let unit = GEN as f32 * 0.62;
+        let fig = if cfg.comfy.mode == ConnectionMode::Mock {
+            // Mock: the anchor at pass scale, squashed for a crouch.
+            let k = unit / hero.height().max(1) as f32;
+            let squash = if pose == "crouch" { 0.65 } else { 0.92 };
+            let w = ((hero.width() as f32 * k).round() as u32).max(1);
+            let h = ((hero.height() as f32 * k * squash).round() as u32).max(1);
+            image::imageops::resize(hero, w, h, image::imageops::FilterType::Nearest)
+        } else {
+            if cfg.comfy.mode == ConnectionMode::Cloud || s.controlnet_patch.trim().is_empty() {
+                bail!("pose stills need the local Z-Image ControlNet patch");
+            }
+            let mut control = RgbaImage::from_pixel(GEN, GEN, Rgba([0, 0, 0, 255]));
+            poses::draw_pose_at(
+                &mut control, &key, view, false, (0, 0, GEN, GEN), GEN as f32 / 2.0, GEN as f32 * 0.94, unit,
+                (GEN as f32 / 128.0).max(2.0), false,
+            );
+            let facing = if view == poses::PoseView::Side { "side view facing right" } else { "three-quarter front view" };
+            let prompt = prompt::apply_prompt_template(
+                format!(
+                    "{cue}, {} pose. Character: {}. One full-body figure, {facing}, whole weapon visible, pixel art game sprite, flat colors, plain white background",
+                    key.name,
+                    req.prompt.trim()
+                ),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            );
+            let control_image = Some(self.comfy.upload_image(pipeline::encode(&control)?, None).await?);
+            let white = RgbaImage::from_pixel(GEN, GEN, Rgba([255, 255, 255, 255]));
+            let out = self
+                .run_image_gen_with_guide(
+                    cfg,
+                    WorkflowParams {
+                        prompt: prompt.clone(),
+                        width: GEN,
+                        height: GEN,
+                        seed,
+                        batch: 1,
+                        denoise: 1.0,
+                        control_image,
+                        profile: z_image_profile(cfg),
+                        ..Default::default()
+                    },
+                    Some(&white),
+                )
+                .await?;
+            let mut posed = out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No pose still generated"))?;
+            let refine = s.krea_refine_denoise.clamp(0.0, 1.0);
+            if refine > 0.0 && cfg.pipeline.workflow_profile == "krea2" {
+                // Same as key poses: a light Krea pass repaints the Z-Image
+                // figure in the Krea anchor's look and keeps the pose.
+                let out = self
+                    .run_image_gen_with_guide(
+                        cfg,
+                        WorkflowParams {
+                            prompt,
+                            width: GEN,
+                            height: GEN,
+                            seed,
+                            batch: 1,
+                            denoise: refine,
+                            profile: Some("krea2".into()),
+                            ..Default::default()
+                        },
+                        Some(&posed),
+                    )
+                    .await?;
+                if let Some(r) = out.into_iter().next() {
+                    posed = r;
+                }
+            }
+            let bgk = pipeline::dominant_border_color(&posed);
+            let keyed = pipeline::chroma_key(&posed, Some(bgk), s.key_tolerance.max(48), s.erode_px, "smart");
+            let work = pipeline::defringe_matte(&pipeline::strip_floor_line(&keyed), bgk, 0.85);
+            let k = pipeline::keep_main(&work, 0.12);
+            let d = pipeline::drop_islands(&k, 0.004);
+            pipeline::trim(&pipeline::defringe_matte(&d, bgk, 0.85), 0)
+        };
+        if fig.width() < 3 || fig.height() < 3 {
+            bail!("No figure found in the pose still");
+        }
+        let fig_scale = pl.h as f32 / unit;
+        let plate = pipeline::place_pose_on_plate(&fig, fig_scale, px, sz, cx, ground, bg);
+        Ok((plate, fig.height() as f32 * fig_scale / pl.h.max(1) as f32))
+    }
+
     pub async fn animate_video(&self, req: VideoReq) -> Result<Value> {
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
@@ -3517,6 +3636,20 @@ impl StudioService {
             None
         };
 
+        // Posed still (crouch / run): Wan's own crouch and run stay shallow
+        // and upright on chibi characters (GPU round 9).
+        let pose_id: Option<String> = req
+            .pose_start
+            .as_deref()
+            .map(|x| x.trim().to_ascii_lowercase())
+            .filter(|x| poses::pose_still(x).is_some() && use_chroma_plate && start_hero.is_some());
+        if let Some(pid) = pose_id.as_deref() {
+            if req.custom_prompt.trim().is_empty() && !req.raw_prompt {
+                if let Some(pp) = prompt::pose_video_prompt(&req.prompt, &req.motion, &req.view, pid) {
+                    p = pp;
+                }
+            }
+        }
         if use_chroma_plate && !req.raw_prompt {
             if let Some(ref hero) = start_hero {
                 let key_rgb = pipeline::pick_contrasting_key_color(hero);
@@ -3542,7 +3675,30 @@ impl StudioService {
                 }
             }
         }
-        let cond_img = start_plate.as_ref().or(init.as_ref());
+        let mut pose_plate: Option<RgbaImage> = None;
+        let mut pose_ratio = 1.0f32;
+        if let (Some(pid), Some(hero)) = (pose_id.as_deref(), start_hero.as_ref()) {
+            match self.pose_still_plate(&cfg, &req, pid, hero, video_size, eff_anchor, plate_fill, seed).await {
+                Ok((pl, r)) => {
+                    pose_plate = Some(pl);
+                    pose_ratio = r;
+                }
+                Err(e) => tracing::warn!("pose still '{pid}' failed, animating from the anchor: {e:#}"),
+            }
+        }
+        let pose_mode: Option<&str> = pose_plate.as_ref().and(pose_id.as_deref());
+        let pose_is_end = pose_mode == Some("crouch");
+        // Run loops on the pose (start = end = pose); a crouch ends on it.
+        let cond_img = if pose_mode.is_some() && !pose_is_end {
+            pose_plate.as_ref()
+        } else {
+            start_plate.as_ref().or(init.as_ref())
+        };
+        let eff_body_px = if pose_mode.is_some() && !pose_is_end {
+            req.body_px.map(|b| ((b as f32 * pose_ratio).round() as u32).max(1))
+        } else {
+            req.body_px
+        };
         let count = req.count.clamp(1, 4);
         let use_end_lock = is_moe && req.loop_lock && eff_loop && !is_destroy && cond_img.is_some();
 
@@ -3571,6 +3727,12 @@ impl StudioService {
         } else {
             None
         };
+        let uploaded_end_name = match (pose_is_end, pose_plate.as_ref()) {
+            (true, Some(pp)) if cfg.comfy.mode != ConnectionMode::Mock && cfg.comfy.mode != ConnectionMode::Cloud => {
+                Some(self.comfy.upload_image(pipeline::encode(pp)?, None).await?)
+            }
+            _ => None,
+        };
 
         self.comfy.reset_cancel();
         let mut records = Vec::new();
@@ -3594,7 +3756,7 @@ impl StudioService {
                     .await?
             } else {
                 let _g = self.gpu_lock.lock().await;
-                let wf = build_wan_workflow(
+                let wf = build_wan_workflow_ex(
                     &cfg,
                     &p,
                     video_size,
@@ -3606,7 +3768,8 @@ impl StudioService {
                     req.video_cfg,
                     Some(eff_shift),
                     eff_vid_neg.as_deref(),
-                    use_end_lock,
+                    use_end_lock && !pose_is_end,
+                    uploaded_end_name.as_deref(),
                 );
                 let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
                 let bytes = self.comfy.run_workflow_ws(wf, &save_id, 2400).await?;
@@ -3619,7 +3782,7 @@ impl StudioService {
 
             // Run and channel loops start from the standing anchor and build up;
             // picking from frame 0 made the loop pop at the wrap (GPU test).
-            let build_up = if eff_loop && is_cyclic && has_build_up && raw_frames.len() > frames as usize * 2 {
+            let build_up = if pose_mode.is_none() && eff_loop && is_cyclic && has_build_up && raw_frames.len() > frames as usize * 2 {
                 // The channel orb only appears ~30% in (GPU test); runs settle sooner.
                 if m_low.contains("channel") || m_low.contains("meditat") {
                     raw_frames.len() * 3 / 10
@@ -3629,11 +3792,19 @@ impl StudioService {
             } else {
                 0
             };
-            let selected_indices: Vec<usize> =
+            let selected_indices: Vec<usize> = if pose_is_end {
+                // The clip goes down into the crouch; play it back up after.
+                let half = (frames as usize / 2 + 1).max(2);
+                let down = pipeline::pick_video_keyframe_indices(&raw_frames, half, false, false);
+                let mut sel = down.clone();
+                sel.extend(down.iter().rev().skip(1));
+                sel
+            } else {
                 pipeline::pick_video_keyframe_indices(&raw_frames[build_up..], frames as usize, eff_loop, is_cyclic)
                     .into_iter()
                     .map(|i| i + build_up)
-                    .collect();
+                    .collect()
+            };
             let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection_scaled(
                 &raw_frames,
                 &selected_indices,
@@ -3661,7 +3832,7 @@ impl StudioService {
                 None,
                 0,
                 0,
-                req.body_px,
+                eff_body_px,
                 // Side-view video prompts say "facing right".
                 (req.view == "side").then_some(1.0),
             )?;
@@ -3679,6 +3850,9 @@ impl StudioService {
             if let Some(ref sp) = start_plate {
                 files.push(("start_plate.png".to_string(), pipeline::encode(sp)?));
             }
+            if let Some(ref pp) = pose_plate {
+                files.push(("pose_plate.png".to_string(), pipeline::encode(pp)?));
+            }
             for (i, rf) in raw_frames.iter().enumerate() {
                 let rfn = format!("raw_{i:02}.png");
                 raw_names.push(rfn.clone());
@@ -3690,13 +3864,7 @@ impl StudioService {
                 files.push((fnm, pipeline::encode(f)?));
             }
             let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            let rec = self.store(
-                &cfg,
-                &aid,
-                "animation",
-                &req.prompt,
-                file_refs,
-                json!({
+            let mut vmeta = json!({
                     "prompt": p, "motion_prompt": req.motion, "frames": out_frames.len(), "fps": fps,
                     "size": size, "colors": colors, "palette": fixed,
                     "frame_width": fw, "frame_height": fh,
@@ -3722,10 +3890,11 @@ impl StudioService {
                     "selected_indices": selected_indices,
                     "rev": 1,
                     "video_frames": raw_frames.len(), "warnings": Vec::<String>::new(),
-                    "body_px": req.body_px,
+                    "body_px": eff_body_px,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
-                }),
-            )?;
+            });
+            vmeta["pose_start"] = json!(pose_mode);
+            let rec = self.store(&cfg, &aid, "animation", &req.prompt, file_refs, vmeta)?;
             records.push(rec);
         }
         if count > 1 {
@@ -3912,6 +4081,13 @@ impl StudioService {
                         (0..target_n).map(|i| ((i as f32) * ((raw_frames.len().saturating_sub(1)) as f32) / (target_n as f32)).round() as usize).collect()
                     })
             }
+            // Pose-built clips (a crouch played down and back up) keep their picks.
+            _ if meta.get("pose_start").and_then(|v| v.as_str()).is_some() && req.frames.is_none() => meta
+                .get("selected_indices")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|u| u as usize)).filter(|&i| i < raw_frames.len()).collect())
+                .filter(|v: &Vec<usize>| !v.is_empty())
+                .unwrap_or_else(|| pipeline::pick_video_keyframe_indices(&raw_frames, prev_frames.clamp(2, 24) as usize, eff_loop, is_cyclic)),
             _ => {
                 let target_n = req.frames.unwrap_or(prev_frames).clamp(2, raw_frames.len().min(24) as u32);
                 pipeline::pick_video_keyframe_indices(&raw_frames, target_n as usize, eff_loop, is_cyclic)
@@ -7041,6 +7217,9 @@ impl StudioService {
                         init_bytes: Some(anchor_bytes.clone()),
                         source_asset_id: anchor_id.clone(),
                         body_px: anchor_body_px,
+                        // Chibi crouches and runs stay shallow and upright from a
+                        // standing anchor: build them around a posed still.
+                        pose_start: pack_pose_still(&motion),
                         // One-shot moves play once and end back at the ready stance.
                         loop_anim: looping,
                         loop_lock: looping,
@@ -8236,6 +8415,19 @@ mod directions_tests;
 mod revision_tests;
 
 
+/// Posed still a pack move is built around (see `VideoReq::pose_start`).
+fn pack_pose_still(motion: &str) -> Option<String> {
+    let m = motion.to_ascii_lowercase();
+    let has = |ws: &[&str]| m.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| ws.contains(&w));
+    if has(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) {
+        Some("crouch".into())
+    } else if has(&["run", "running", "sprint", "sprinting"]) && !has(&["walk", "walking"]) {
+        Some("run".into())
+    } else {
+        None
+    }
+}
+
 /// Place `b` right after `a` (unlike `pipeline::strip`, widths may differ).
 fn hcat(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
     let mut out = RgbaImage::new(a.width() + b.width(), a.height().max(b.height()));
@@ -8623,6 +8815,67 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Unknown pose template"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pose_still_clips_end_on_or_loop_on_the_pose_mock() {
+        let dir = std::env::temp_dir().join(format!("polypix64_pose_{}", uuid::Uuid::new_v4()));
+        let mut cfg = AppConfig::default();
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        cfg.comfy.mode = ConnectionMode::Mock;
+        cfg.pipeline.video_workflow_profile = "wan22_i2v_14b_moe".into();
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+        let mut hero = RgbaImage::new(40, 64);
+        for y in 0..64 {
+            for x in 8..32 {
+                hero.put_pixel(x, y, Rgba([150, 40, 40, 255]));
+            }
+        }
+        let png = pipeline::encode(&hero).unwrap();
+        let req = |motion: &str, pose: &str, looping: bool| VideoReq {
+            prompt: "knight".into(),
+            motion: motion.into(),
+            frames: 8,
+            size: 64,
+            video_size: 256,
+            init_bytes: Some(png.clone()),
+            seed: Some(3),
+            loop_anim: looping,
+            loop_lock: looping,
+            body_px: Some(64),
+            pose_start: Some(pose.into()),
+            ..Default::default()
+        };
+        let crouch = studio.animate_video(req("crouch", "crouch", false)).await.unwrap();
+        assert_eq!(crouch["pose_start"], "crouch");
+        assert!(crouch["prompt"].as_str().unwrap().contains("into a deep low crouch"), "{}", crouch["prompt"]);
+        // Down into the crouch, then the same picks back up.
+        let sel: Vec<u64> = crouch["selected_indices"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap()).collect();
+        assert_eq!(sel.len(), 9);
+        let rev: Vec<u64> = sel.iter().rev().copied().collect();
+        assert_eq!(sel, rev, "ping-pong");
+        assert_eq!(crouch["body_px"], 64);
+        // A re-pack keeps the ping-pong picks.
+        let rp = studio
+            .repack_video_asset(crouch["id"].as_str().unwrap(), RepackVideoReq::default())
+            .await
+            .unwrap();
+        assert_eq!(rp["selected_indices"], crouch["selected_indices"]);
+
+        let run = studio.animate_video(req("run", "run", true)).await.unwrap();
+        assert_eq!(run["pose_start"], "run");
+        // The run starts on the (shorter) stride pose: its height pin is scaled.
+        let bp = run["body_px"].as_u64().unwrap();
+        assert!((55..64).contains(&bp), "{bp}");
+        // Unknown poses are ignored.
+        let slash = studio.animate_video(req("slash", "slash", false)).await.unwrap();
+        assert!(slash["pose_start"].is_null());
+        assert_eq!(pack_pose_still("crouch down"), Some("crouch".into()));
+        assert_eq!(pack_pose_still("running"), Some("run".into()));
+        assert_eq!(pack_pose_still("idle breathing"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

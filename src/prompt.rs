@@ -1003,6 +1003,25 @@ pub fn character_motion_steps(m_low: &str, view: &str) -> Option<String> {
     Some(steps)
 }
 
+/// Video prompt for a clip that starts or ends on a posed still (see
+/// `poses::pose_still`). Crouch: Wan goes from the standing anchor down into
+/// the posed end frame and holds it (the packer plays it back up). Run: the
+/// clip starts and ends on the mid-stride pose, so only the stride is asked.
+pub fn pose_video_prompt(subject: &str, motion: &str, view: &str, pose: &str) -> Option<String> {
+    let steps = match pose.trim().to_ascii_lowercase().as_str() {
+        "crouch" => "lowers smoothly from the standing stance into a deep low crouch, knees fully bent and thighs level with the ground, back bent forward and head low, then holds the crouch. Same outfit throughout.".to_string(),
+        "run" => character_motion_steps("run", view)?,
+        _ => return None,
+    };
+    let _ = motion;
+    let subj = strip_backdrop(subject);
+    let view_lbl = VIEWS.iter().find(|(k, _)| *k == view).map(|(_, n)| *n).filter(|s| !s.is_empty()).unwrap_or("side view");
+    let facing = if view == "side" { format!("{view_lbl} facing right") } else { view_lbl.to_string() };
+    Some(format!(
+        "2D pixel art sprite animation of {subj}, {facing}. The character {steps} Fixed camera, no zoom, full body, plain solid pure white #FFFFFF background"
+    ))
+}
+
 pub fn build_video_prompt(
     subject: &str,
     motion: &str,
@@ -1444,6 +1463,10 @@ mod tests {
         // Walks keep their own wording.
         let w = build_video_prompt_ex("knight", "walking with sword", 24, "16bit", "character", "side", true, "auto", "");
         assert!(w.contains("walks in place") && w.contains("Seamless loop"));
+        let pc = pose_video_prompt("knight", "crouch", "side", "crouch").unwrap();
+        assert!(pc.contains("into a deep low crouch") && pc.contains("holds the crouch") && pc.ends_with("#FFFFFF background"));
+        assert!(pose_video_prompt("knight", "run", "side", "run").unwrap().contains("runs fast in place"));
+        assert!(pose_video_prompt("knight", "slash", "side", "slash").is_none());
         for (m, want) in [
             ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "hop a short step backward to the left"),
             ("crouch", "low crouch"), ("channeling", "small glowing orb"), ("casting a fireball", "thrust that open palm forward toward the right"),

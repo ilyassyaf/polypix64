@@ -525,6 +525,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 source_asset_id: None,
                 iso_diagonals: false,
                 body_px: None,
+                pose_start: s_opt(&args, "pose_start"),
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;
@@ -1077,6 +1078,7 @@ fn tool_schemas() -> Value {
                 "layout_guide": { "type": "boolean" },
                 "count": { "type": "integer" },
                 "view": { "type": "string", "enum": ["side", "front"] },
+                "pose_start": { "type": "string", "enum": ["crouch", "run"], "description": "Video mode: draw this pose with the key-pose ControlNet first; crouch goes from the anchor down into it and back up, run loops on it (deeper crouch and a leaning run on chibi characters)" },
                 "pose_template": { "type": "string", "enum": ["slash", "thrust", "overhead", "cast", "hurt"], "description": "Key-pose animation: authored skeletons drive the Z-Image Fun ControlNet (needs the controlnet patch); frames = key poses, holds set timing" },
                 "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
                 "weapon_guide": { "type": "boolean" },

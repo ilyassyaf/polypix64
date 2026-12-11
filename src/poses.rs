@@ -99,6 +99,29 @@ pub const TEMPLATES: &[PoseTemplate] = &[
 /// Plain-words description of a key pose for the prompt. The ControlNet only
 /// sees the body skeleton (OpenPose has no weapon limb), so the prompt has to
 /// say where the weapon is.
+/// Single posed stills that a Wan clip starts or ends on, for moves Wan
+/// plays too small on chibi characters from a standing anchor (crouch only
+/// reached 82-88% of standing height, run stayed an upright jog; a
+/// long-legged character did both, GPU round 9).
+const POSE_STILLS: &[(&str, KeyPose, &str)] = &[
+    (
+        "crouch",
+        kp("deep crouch", 30.0, 0.0, (55.0, 10.0, 35.0), (35.0, 10.0, 40.0), (85.0, 125.0), (55.0, 120.0), 1),
+        "deep crouch, knees fully bent, thighs level with the ground, back bent forward and head low, weapon held close",
+    ),
+    (
+        "run",
+        kp("mid-stride", 18.0, 0.0, (-35.0, 10.0, 70.0), (60.0, 10.0, 80.0), (60.0, 75.0), (-40.0, 70.0), 1),
+        "running mid-stride, torso leaning forward, front knee raised high, back leg pushing off far behind, arms swinging",
+    ),
+];
+
+/// Posed still for `id` ("crouch" or "run"): the key pose and its prompt cue.
+pub fn pose_still(id: &str) -> Option<(KeyPose, &'static str)> {
+    let id = id.trim().to_ascii_lowercase();
+    POSE_STILLS.iter().find(|(k, _, _)| *k == id).map(|(_, p, c)| (*p, *c))
+}
+
 pub fn key_cue(template_id: &str, key: &str) -> &'static str {
     match (template_id, key) {
         ("slash", "windup") => "sword raised high behind the head, body coiled back",
@@ -358,13 +381,31 @@ pub fn draw_pose(
     cell_h: u32,
     weapon: bool,
 ) {
-    let (pts, tip) = project_pose(k, view, mirror);
     let clip = (ox, oy, ox + cell_w, oy + cell_h);
     let s = cell_h as f32 * 0.70;
     let cx = ox as f32 + cell_w as f32 * 0.5;
     let ground = oy as f32 + cell_h as f32 * 0.95;
-    let to_px = |(x, y): (f32, f32)| (cx + x * s, ground + y * s);
     let stick = (cell_h as f32 / 128.0).max(2.0);
+    draw_pose_at(img, k, view, mirror, clip, cx, ground, s, stick, weapon);
+}
+
+/// Draw one key pose with its feet centred at (`cx`, `ground`) and `s` px per
+/// body unit (a standing body is ~1.0 unit tall), clipped to `clip`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_pose_at(
+    img: &mut RgbaImage,
+    k: &KeyPose,
+    view: PoseView,
+    mirror: bool,
+    clip: (u32, u32, u32, u32),
+    cx: f32,
+    ground: f32,
+    s: f32,
+    stick: f32,
+    weapon: bool,
+) {
+    let (pts, tip) = project_pose(k, view, mirror);
+    let to_px = |(x, y): (f32, f32)| (cx + x * s, ground + y * s);
     for (i, (a, b)) in LIMBS.iter().enumerate() {
         if let (Some(pa), Some(pb)) = (pts[*a], pts[*b]) {
             let c = COLORS[i];
@@ -495,6 +536,30 @@ mod tests {
         let (m, _) = project_pose(&SLASH[3], PoseView::Side, true);
         let (a, b) = (pts[4].unwrap(), m[4].unwrap());
         assert!((a.0 + b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pose_stills_are_low_crouch_and_leaning_stride() {
+        let height = |k: &KeyPose| {
+            let (j, _) = rig_joints(k);
+            j.iter().map(|p| p[1]).fold(f32::MIN, f32::max)
+        };
+        let stand = kp("stand", 0.0, 0.0, (0.0, 5.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0), (0.0, 0.0), 1);
+        let (crouch, cue) = pose_still("crouch").unwrap();
+        assert!(cue.contains("deep crouch"));
+        assert!(height(&crouch) < height(&stand) * 0.75, "{} vs {}", height(&crouch), height(&stand));
+        let (run, _) = pose_still("Run").unwrap();
+        let (pts, _) = project_pose(&run, PoseView::Side, false);
+        // Side view: neck ahead of the hips (leaning toward +x), feet apart.
+        let (neck, hip) = (pts[1].unwrap(), pts[8].unwrap());
+        assert!(neck.0 > hip.0 + 0.05);
+        assert!((pts[10].unwrap().0 - pts[13].unwrap().0).abs() > 0.2);
+        assert!(pose_still("slash").is_none());
+        // draw_pose_at puts the feet at the given ground line.
+        let mut img = RgbaImage::from_pixel(200, 200, Rgba([0, 0, 0, 255]));
+        draw_pose_at(&mut img, &stand, PoseView::Side, false, (0, 0, 200, 200), 100.0, 180.0, 150.0, 2.0, false);
+        let lowest = (0..200).rev().find(|&y| (0..200).any(|x| img.get_pixel(x, y)[0] > 0 || img.get_pixel(x, y)[1] > 0 || img.get_pixel(x, y)[2] > 0)).unwrap();
+        assert!((174..=182).contains(&lowest), "{lowest}");
     }
 
     #[test]

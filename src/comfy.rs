@@ -1210,6 +1210,32 @@ pub fn build_wan_workflow(
     negative_prompt: Option<&str>,
     lock_end_frame: bool,
 ) -> Value {
+    build_wan_workflow_ex(
+        cfg, prompt, width, height, length, seed, init_image, steps, cfg_override, shift_override, negative_prompt,
+        lock_end_frame, None,
+    )
+}
+
+/// `end_image`: an explicit last frame (Wan 2.2 MoE first-last-frame), e.g. a
+/// posed still the clip must reach. `lock_end_frame` without it ends on the
+/// start image (loop lock).
+#[allow(clippy::too_many_arguments)]
+pub fn build_wan_workflow_ex(
+    cfg: &AppConfig,
+    prompt: &str,
+    width: u32,
+    height: u32,
+    length: u32,
+    seed: u64,
+    init_image: Option<&str>,
+    steps: Option<u32>,
+    cfg_override: Option<f64>,
+    shift_override: Option<f64>,
+    negative_prompt: Option<&str>,
+    lock_end_frame: bool,
+    end_image: Option<&str>,
+) -> Value {
+    let end_image = end_image.filter(|x| !x.is_empty());
     let s = &cfg.pipeline;
     let use_steps = steps.unwrap_or(s.video_steps).max(1);
     let use_cfg = cfg_override.unwrap_or(s.video_cfg);
@@ -1229,7 +1255,7 @@ pub fn build_wan_workflow(
                 ("{{height}}", json!(height)),
                 ("{{length}}", json!(length)),
                 ("{{image}}", json!(init_image.unwrap_or(""))),
-                ("{{end_image}}", json!(if lock_end_frame { init_image.unwrap_or("") } else { "" })),
+                ("{{end_image}}", json!(end_image.unwrap_or(if lock_end_frame { init_image.unwrap_or("") } else { "" }))),
                 ("{{steps}}", json!(use_steps)),
                 ("{{cfg}}", json!(use_cfg)),
                 ("{{shift}}", json!(use_shift)),
@@ -1256,7 +1282,7 @@ pub fn build_wan_workflow(
         };
         let split_step = (use_steps / 2).max(1).min(use_steps.saturating_sub(1).max(1));
         let valid_init = init_image.filter(|x| !x.is_empty());
-        let use_first_last = lock_end_frame && valid_init.is_some();
+        let use_first_last = (lock_end_frame || end_image.is_some()) && valid_init.is_some();
         let mut wf = json!({
             "1": unet_loader_node(&s.wan_unet),
             "1b": unet_loader_node(low_unet),
@@ -1280,7 +1306,10 @@ pub fn build_wan_workflow(
         if let Some(init_img) = valid_init {
             wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
             wf["7"]["inputs"]["start_image"] = json!(["20", 0]);
-            if use_first_last {
+            if let Some(end) = end_image {
+                wf["21"] = json!({ "class_type": "LoadImage", "inputs": { "image": end } });
+                wf["7"]["inputs"]["end_image"] = json!(["21", 0]);
+            } else if use_first_last {
                 wf["7"]["inputs"]["end_image"] = json!(["20", 0]);
             }
         }
@@ -2031,6 +2060,11 @@ mod tests {
         assert_eq!(wf_unlocked["7"]["inputs"]["start_image"], json!(["20", 0]));
         assert!(wf_unlocked["7"]["inputs"].get("end_image").is_none());
 
+        // A posed end frame: first-last-frame with its own image.
+        let wf_pose = build_wan_workflow_ex(&cfg, "crouch", 512, 512, 21, 99, Some("start.png"), None, None, None, None, false, Some("pose.png"));
+        assert_eq!(wf_pose["7"]["class_type"], "WanFirstLastFrameToVideo");
+        assert_eq!(wf_pose["7"]["inputs"]["end_image"], json!(["21", 0]));
+        assert_eq!(wf_pose["21"]["inputs"]["image"], "pose.png");
         let wf_no_init = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, None, None, None, None, None, true);
         assert_eq!(wf_no_init["7"]["class_type"], "WanImageToVideo");
         assert!(wf_no_init["7"]["inputs"].get("end_image").is_none());

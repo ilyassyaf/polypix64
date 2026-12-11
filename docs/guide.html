@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports &amp; MCP Guide</title>
-  <meta name="description" content="Complete PolyPix64 v1.10.0 documentation: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI setup, WebGPU BEN3 eraser, CLI, and 32-tool MCP server." />
+  <meta name="description" content="Complete PolyPix64 v1.11.0 documentation: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI setup, WebGPU BEN3 eraser, CLI, and 33-tool MCP server." />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="google-site-verification" content="VADD3tFtNaocwCu0d7c7hbZ3Y-5gITJeHt0xERDN9yQ" />
   <meta name="theme-color" content="#15141f" />
@@ -14,14 +14,14 @@
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="PolyPix64" />
   <meta property="og:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
-  <meta property="og:description" content="Step-by-step guide for PolyPix64 v1.10.0: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio, 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI models, WebGPU BEN3 eraser, CLI, and 32-tool MCP." />
+  <meta property="og:description" content="Step-by-step guide for PolyPix64 v1.11.0: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio, 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI models, WebGPU BEN3 eraser, CLI, and 33-tool MCP." />
   <meta property="og:url" content="https://ilyassyaf.github.io/polypix64/guide.html" />
   <meta property="og:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
-  <meta name="twitter:description" content="Complete PolyPix64 v1.10.0 setup, Character Packs, Zero-GPU Procedural VFX, 360° turntables, 2:1 isometric tiles, ComfyUI models, BEN3 WebGPU eraser, CLI &amp; 32-tool MCP reference." />
+  <meta name="twitter:description" content="Complete PolyPix64 v1.11.0 setup, Character Packs, Zero-GPU Procedural VFX, 360° turntables, 2:1 isometric tiles, ComfyUI models, BEN3 WebGPU eraser, CLI &amp; 33-tool MCP reference." />
   <meta name="twitter:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -35,11 +35,11 @@
       {
         "@type": "TechArticle",
         "headline": "PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports & MCP Guide",
-        "description": "Complete setup and workflow documentation for PolyPix64 v1.10.0.",
+        "description": "Complete setup and workflow documentation for PolyPix64 v1.11.0.",
         "url": "https://ilyassyaf.github.io/polypix64/guide.html",
         "image": "https://ilyassyaf.github.io/polypix64/screenshots/og-card.png",
         "author": { "@type": "Person", "name": "ilyassyaf" },
-        "about": { "@type": "SoftwareApplication", "name": "PolyPix64", "softwareVersion": "1.10.0" }
+        "about": { "@type": "SoftwareApplication", "name": "PolyPix64", "softwareVersion": "1.11.0" }
       },
       {
         "@type": "BreadcrumbList",
@@ -426,7 +426,7 @@
           <option value="brick9999">9999-in-1 Brick</option>
           <option value="gameboy">Pocket Boy</option>
         </select>
-        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.10.0</a>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.11.0</a>
       </div>
     </div>
   </header>
@@ -441,27 +441,29 @@
         <li><a href="#pixel-lab">4. ⚡ Pixel Lab &amp; BEN3</a></li>
         <li><a href="#isometric">5. Isometric &amp; 360° Turntable</a></li>
         <li><a href="#exports">6. Engine Exports</a></li>
-        <li><a href="#cli-mcp">7. CLI &amp; 24-Tool MCP</a></li>
-        <li><a href="#lora">8. Custom LoRA Training</a></li>
+        <li><a href="#cli-mcp">7. CLI &amp; 33-Tool MCP</a></li>
+        <li><a href="#vfx-studio">8. Procedural VFX Studio</a></li>
+        <li><a href="#game-manifest">9. game.yaml &amp; Game Workspace</a></li>
+        <li><a href="#lora">10. Custom LoRA Training</a></li>
       </ul>
     </aside>
 
     <main class="doc-main">
       <div class="doc-hero">
-        <h1>PolyPix64 v1.10.0 Documentation</h1>
-        <p>Everything you need to install the ~15 MB binary, generate One-Prompt Character Packs, create Zero-GPU Procedural VFX (MIT <code>pixelfx</code>), generate 360° Wan 2.2 turntables, build <code>2:1</code> isometric tiles &amp; extruded blocks, erase backgrounds with WebGPU BEN3 ONNX, and export directly to Godot, Tiled, Unity, RPG Maker, or Aseprite.</p>
+        <h1>PolyPix64 v1.11.0 Documentation</h1>
+        <p>Everything you need to install the ~15 MB binary, build a whole game from one <code>game.yaml</code>, generate One-Prompt Character Packs, create Zero-GPU Procedural VFX (MIT <code>pixelfx</code>), generate 360° Wan 2.2 turntables, build <code>2:1</code> isometric tiles &amp; extruded blocks, erase backgrounds with WebGPU BEN3 ONNX, and export directly to Godot, Tiled, Unity, RPG Maker, or Aseprite.</p>
       </div>
 
       <section class="doc-section" id="quickstart">
         <h2>1. Quickstart &amp; Engine Modes</h2>
-        <p>Download the prebuilt binary for Windows (<code>polypix64-v1.10.0-windows-x86_64.exe</code>), macOS (<code>arm64</code> / <code>x86_64</code>), or Linux (<code>x86_64</code>) from <a href="https://github.com/ilyassyaf/polypix64/releases/latest">GitHub Releases</a>.</p>
+        <p>Download the prebuilt binary for Windows (<code>polypix64-v1.11.0-windows-x86_64.exe</code>), macOS (<code>arm64</code> / <code>x86_64</code>), or Linux (<code>x86_64</code>) from <a href="https://github.com/ilyassyaf/polypix64/releases/latest">GitHub Releases</a>.</p>
         <div class="code-wrap">
           <div class="code-bar"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">📋 Copy</button></div>
           <pre># Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.10.0-windows-x86_64.exe serve
+.\polypix64-v1.11.0-windows-x86_64.exe serve
 
 # Or run 100% offline without ComfyUI using the built-in 9999-in-1 Demo Chip:
-.\polypix64-v1.10.0-windows-x86_64.exe serve --mock</pre>
+.\polypix64-v1.11.0-windows-x86_64.exe serve --mock</pre>
         </div>
         <ul>
           <li><strong>Managed ComfyUI</strong>: Point the <strong>Cartridge Setup Wizard</strong> at a local ComfyUI folder + Python venv; PolyPix64 starts/stops ComfyUI automatically and streams live WebSocket step progress.</li>
@@ -552,7 +554,7 @@
       </section>
 
       <section class="doc-section" id="cli-mcp">
-        <h2>7. CLI Reference &amp; 32-Tool MCP Server</h2>
+        <h2>7. CLI Reference &amp; 33-Tool MCP Server</h2>
         <div class="code-wrap">
           <div class="code-bar"><span>PolyPix64 CLI Subcommands</span><button type="button" class="copy-btn">📋 Copy</button></div>
           <pre>polypix64 generate "medieval stone tavern" --view iso --size 128 --colors 32 -o tavern.png
@@ -563,11 +565,14 @@ polypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 --vide
 polypix64 animate "beetle" --pack-dirs 4 --non-humanoid --video -o beetle_4dir.gif
 polypix64 tileset "mossy stone" --biome --size 64 -o biome.png
 polypix64 vfx list
+polypix64 vfx render melee/sword-slash --frames 10 -o fx/slash.png
+polypix64 sfx gen "deep 8-bit explosion" --variants 3 --seed 7 -o sfx/boom.wav
+polypix64 build --init &amp;&amp; polypix64 build game.yaml --only hero,swing
 polypix64 pixelate ./raw/*.png --out-dir ./out --size 64 --palette pico8 --dither-method floyd
 polypix64 reprocess 20261208-104526-5d63b3 --key-mode ai_ben3 --tol 42
 polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/sprites/</pre>
         </div>
-        <h3>MCP Server (32 Tools + <code>polypix64://guide</code> + <code>skills/polypix64/SKILL.md</code>)</h3>
+        <h3>MCP Server (33 Tools + <code>polypix64://guide</code> + <code>skills/polypix64/SKILL.md</code>)</h3>
         <div class="code-wrap">
           <div class="code-bar"><span>Claude Desktop / Cursor / Codex JSON</span><button type="button" class="copy-btn">📋 Copy</button></div>
           <pre>{
@@ -579,7 +584,7 @@ polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/
   }
 }</pre>
         </div>
-        <p><strong>Tools</strong>: <code>generate_sprite</code>, <code>make_tileset</code>, <code>make_isometric_tile</code>, <code>generate_autotile</code>, <code>make_biome_tileset</code>, <code>animate_sprite</code>, <code>generate_turnaround</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>generate_character_pack</code>, <code>enhance_motion</code>, <code>reprocess_asset</code>, <code>edit_sprite</code>, <code>pixelate_image</code>, <code>recolour</code>, <code>export_asset</code>, <code>save_palette</code>, <code>list_palettes</code>, <code>list_presets</code>, <code>list_models</code>, <code>get_settings</code>, <code>update_settings</code>, <code>recent_work</code>, <code>engine_status</code>, <code>list_styles</code>, <code>list_vfx_scripts</code>, <code>get_vfx_script</code>, <code>save_vfx_script</code>, <code>delete_vfx_script</code>. Copy <code>skills/polypix64/</code> into your coding agent's skills directory for one-prompt Phaser/Godot character pack generation.</p>
+        <p><strong>Tools</strong>: <code>generate_sprite</code>, <code>make_tileset</code>, <code>make_isometric_tile</code>, <code>generate_autotile</code>, <code>make_biome_tileset</code>, <code>animate_sprite</code>, <code>generate_turnaround</code>, <code>animate_with_video</code>, <code>animate_directional_pack</code>, <code>generate_character_pack</code>, <code>enhance_motion</code>, <code>reprocess_asset</code>, <code>edit_sprite</code>, <code>pixelate_image</code>, <code>recolour</code>, <code>export_asset</code>, <code>save_palette</code>, <code>list_palettes</code>, <code>list_presets</code>, <code>list_models</code>, <code>get_settings</code>, <code>update_settings</code>, <code>recent_work</code>, <code>engine_status</code>, <code>list_styles</code>, <code>list_vfx_scripts</code>, <code>get_vfx_script</code>, <code>save_vfx_script</code>, <code>delete_vfx_script</code>, <code>render_vfx</code>, <code>build_game</code>, <code>list_sfx_presets</code>, <code>generate_sfx</code>. Copy <code>skills/polypix64/</code> into your coding agent's skills directory for one-prompt Phaser/Godot character pack generation.</p>
       </section>
 
       <section class="doc-section" id="vfx-studio">
@@ -592,8 +597,34 @@ polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/
         </ul>
       </section>
 
+      <section class="doc-section" id="game-manifest">
+        <h2>9. game.yaml Game Builds &amp; the Game Workspace (v1.11.0)</h2>
+        <p>List every asset your game needs in one <code>game.yaml</code>: characters (one-prompt packs), sprites, tiles, VFX and SFX. <code>polypix64 build</code> generates them into one folder, reuses entries whose settings haven't changed, and writes <code>game_index.json</code>, which ties VFX and SFX to animation frames for Phaser or Godot. The full format is in <a href="https://github.com/ilyassyaf/polypix64/blob/main/docs/GAME_MANIFEST.md">GAME_MANIFEST.md</a>, and the showcase's own manifest is <a href="https://github.com/ilyassyaf/polypix64/blob/main/docs/showcase/game.yaml">docs/showcase/game.yaml</a>.</p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>game.yaml (excerpt)</span><button type="button" class="copy-btn">📋 Copy</button></div>
+          <pre>game: { name: "Ember Keep", size: 96, colors: 32, era: 16bit, seed: 64 }
+characters:
+  - id: ember-knight
+    prompt: "ember knight in dark steel armor with a glowing orange visor"
+    events:
+      attack: [{ frame: 3, vfx: slash, sfx: swing, tag: hitbox_on }]
+      walk:   [{ frame: 1, sfx: step }, { frame: 5, sfx: step }]
+vfx: [{ id: slash, effect: melee/sword-slash, frames: 10 }]
+sfx: [{ id: swing, preset: swing }, { id: step, preset: footstep }]</pre>
+        </div>
+        <ul>
+          <li><strong>Build</strong>: <code>polypix64 build</code> builds <code>./game.yaml</code> into <code>./build/</code>. Add <code>--check</code> to validate only, <code>--only hero,swing</code> to rebuild named ids, <code>--force</code> to ignore the cache, or <code>--mock</code> for the offline demo chip. The MCP tool <code>build_game</code> does the same.</li>
+          <li><strong>Game workspace</strong>: Start the Studio in a folder with a <code>game.yaml</code> (or pass <code>serve --game path/to/game.yaml</code>). The left rail lists every entry; <strong>Build game</strong> runs the build with progress. Each type opens its own workspace: characters play each animation with sound and VFX, sprites and tiles preview on checker, dark or light backdrops, and VFX and SFX entries rebuild in place.</li>
+          <li><strong>Frame events</strong>: On a character's frame strip, click a frame to add or edit its VFX, SFX and tag, or drag an event to another frame, then <strong>Save events</strong>. Events never trigger a rebuild of the art.</li>
+        </ul>
+        <div class="shot-frame">
+          <img src="screenshots/studio-game-workspace.png" alt="PolyPix64 Studio game workspace showing the ember-knight walk cycle and its frame events" width="1440" height="900" loading="lazy" />
+          <div class="shot-cap">Game workspace: the ember-knight walk cycle with step sounds on frames 1 and 5, built from docs/showcase/game.yaml.</div>
+        </div>
+      </section>
+
       <section class="doc-section" id="lora">
-        <h2>9. Custom Wan 2.2 Pixel-Art LoRA Training</h2>
+        <h2>10. Custom Wan 2.2 Pixel-Art LoRA Training</h2>
         <p>Curate your cleanest PolyPix64 animations into a <code>480×480</code> nearest-neighbor dataset for <code>musubi-tuner</code> or <code>ai-toolkit</code>, then load the resulting <code>.safetensors</code> into <strong>Settings → Models &amp; Defaults → Video LoRA</strong>:</p>
         <div class="code-wrap">
           <div class="code-bar"><span>Dataset Prep Script</span><button type="button" class="copy-btn">📋 Copy</button></div>
@@ -609,7 +640,7 @@ polypix64 export frame_*.png --format godot --fps 10 --sync-dir ./my_godot_game/
 
   <footer>
     <div class="footer-inner">
-      <span>PolyPix64 v1.10.0 · Local-First Open Source Pixel-Art Cartridge</span>
+      <span>PolyPix64 v1.11.0 · Local-First Open Source Pixel-Art Cartridge</span>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>

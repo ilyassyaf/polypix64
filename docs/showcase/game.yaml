@@ -1,0 +1,57 @@
+# Ember Keep: the game.yaml behind the PolyPix64 v1.11.0 showcase.
+# Built with real local generation (ComfyUI + Z-Image-Turbo + Wan 2.2) on an RTX 4060 Laptop GPU:
+#   polypix64 build docs/showcase/game.yaml --out build/ember-keep
+game:
+  name: "Ember Keep"
+  size: 96
+  palette: auto
+  colors: 32
+  era: 16bit
+  seed: 64
+  out_dir: build
+
+characters:
+  - id: ember-knight
+    prompt: "ember knight in dark steel armor with a glowing orange visor, red tattered cape and a flaming longsword"
+    attack_prompt: "powerful overhead flaming sword slash, stepping forward"
+    actions: [idle, walk, attack]
+    directions: 4
+    events:
+      attack:
+        - { frame: 3, vfx: slash, sfx: swing, tag: hitbox_on }
+        - { frame: 5, tag: hitbox_off }
+      walk:
+        - { frame: 1, sfx: step }
+        - { frame: 5, sfx: step }
+
+  - id: lava-slime
+    prompt: "round glossy lava slime monster with molten orange core, cracked black crust and two cute glowing eyes"
+    actions: [idle, attack]
+    directions: 1
+    non_humanoid: true
+    video_walk: false
+    size: 64
+    events:
+      attack:
+        - { frame: 2, vfx: fireball, sfx: fireball }
+
+sprites:
+  - { id: treasure-chest, prompt: "ornate iron-bound treasure chest overflowing with gold coins and rubies", style: prop, size: 64 }
+  - { id: health-potion, prompt: "round glass health potion bottle with glowing red liquid and cork stopper", style: item, size: 48 }
+  - { id: brazier, prompt: "iron brazier on three legs with burning coals", style: prop, size: 64 }
+
+tilesets:
+  - { id: keep-floor, prompt: "warm grey cobblestone dungeon floor with small glowing orange lava cracks and ash", size: 64, mode: offset_blend }
+
+vfx:
+  - { id: slash, effect: melee/sword-slash, frames: 10, palette: ["#2a0a05", "#c2410c", "#fb923c", "#fff7d6"] }
+  - { id: fireball, effect: fire/fireball, frames: 12 }
+  - { id: heal, effect: holy/heal, frames: 12 }
+  - { id: coin, effect: pickups/coin-spin, frames: 8 }
+
+sfx:
+  - { id: swing, preset: swing }
+  - { id: step, preset: footstep }
+  - { id: fireball, preset: fireball }
+  - { id: coin, preset: coin }
+  - { id: heal, preset: heal }

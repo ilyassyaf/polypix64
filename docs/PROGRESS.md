@@ -314,3 +314,9 @@ Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
 - **MCP Tool Annotations**: every MCP tool carries `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`, with tests covering all tools.
 - **Showcase & Docs**: new "Ember Keep" showcase ([`docs/showcase/game.yaml`](showcase/game.yaml)) generated for real with managed ComfyUI (Z-Image-Turbo + Wan 2.2) on an RTX 4060 Laptop GPU, a frame-event scene GIF and MP4 with sound, new Studio screenshots, a refreshed Open Graph card, and README, landing page and guide updates.
 - **Release Workflow Fix**: the release test job now installs FFmpeg (needed by the cloud MP4 fixtures), which had failed the v1.9.1 and v1.10.0 release runs before any assets were published.
+
+## v1.11.1 — Full-Size Character-Pack Sheets & Grid-Free Tile Textures
+- **Character-Pack Layout Sheets** (`src/pipeline.rs`): frames are now cut around each detected figure in reading order (`extract_layout_figures`) instead of fixed grid cells, because the image model ignores the guide's cell grid; the layout guide shows the anchor at full size in every cell. Idle and attack sheets come out with one full-size pose per frame instead of tiny, split or empty frames.
+- **Tile Textures** (`src/studio.rs`): tileset, autotile, isometric and biome textures generate without the pixel-art LoRA unless a request sets `lora_strength`; at 0.9 it collapsed ground textures into a regular grid or flat noise. Biome scatter props keep it.
+- **Showcase**: the Ember Keep floor prompt is now lava rock.
+- **Verification**: `cargo test --locked` (192 unit/server tests + 1 + 2 CLI tests), CI on macOS, Ubuntu and Windows, and real ComfyUI runs of the knight and slime packs and same-seed tile A/B comparisons.

@@ -635,9 +635,20 @@ async fn main() -> anyhow::Result<()> {
                 }
                 SfxAction::Gen { prompt, preset, seed, variants, variation, sample_rate, params, out, id } => {
                     let params = match params {
-                        Some(path) => Some(serde_json::from_slice::<Value>(&std::fs::read(&path)?)?),
+                        Some(path) => {
+                            let val = serde_json::from_slice::<Value>(&std::fs::read(&path)?)?;
+                            Some(val.get("params").filter(|p| p.is_object()).cloned().unwrap_or(val))
+                        }
                         None => None,
                     };
+                    if out.is_none() {
+                        if let Some(explicit) = id.as_deref() {
+                            sfx::validate_variant_ids(
+                                explicit,
+                                variants.clamp(1, sfx::MAX_VARIANTS) as usize,
+                            )?;
+                        }
+                    }
                     let req = sfx::SfxRequest {
                         prompt: prompt.clone(),
                         preset: preset.clone(),
@@ -649,6 +660,14 @@ async fn main() -> anyhow::Result<()> {
                     };
                     let results = sfx::generate(&req)?;
                     let many = results.len() > 1;
+                    let save_ids = if out.is_none() {
+                        let base = id.clone().unwrap_or_else(|| {
+                            sfx::slug_from(prompt.as_deref().unwrap_or(&results[0].preset))
+                        });
+                        Some(sfx::validate_variant_ids(&base, results.len())?)
+                    } else {
+                        None
+                    };
                     for (i, r) in results.iter().enumerate() {
                         let suffix = if many { format!("_{}", i + 1) } else { String::new() };
                         let written = match &out {
@@ -663,11 +682,8 @@ async fn main() -> anyhow::Result<()> {
                                 target.display().to_string()
                             }
                             None => {
-                                let base = id.clone().unwrap_or_else(|| {
-                                    sfx::slug_from(prompt.as_deref().unwrap_or(&r.preset))
-                                });
-                                let sid = format!("{base}{}", suffix.replace('_', "-"));
-                                let saved = sfx::save_sfx(&sfx_dir, &sid, r, prompt.as_deref())?;
+                                let sid = &save_ids.as_ref().unwrap()[i];
+                                let saved = sfx::save_sfx(&sfx_dir, sid, r, prompt.as_deref())?;
                                 saved["wav"].as_str().unwrap_or_default().to_string()
                             }
                         };

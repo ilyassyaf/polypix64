@@ -208,7 +208,7 @@ pub fn render(params: &SfxParams) -> Vec<f32> {
         }
         slide += p.freq_accel * dt;
         freq *= (slide * dt).exp2();
-        if p.min_freq > 0.0 && freq < p.min_freq && p.freq_slide < 0.0 {
+        if p.min_freq > 0.0 && freq < p.min_freq && slide < 0.0 {
             break;
         }
         freq = freq.clamp(10.0, sr * 0.45);
@@ -273,7 +273,7 @@ pub fn render(params: &SfxParams) -> Vec<f32> {
             (1.0 - d).max(0.0)
         };
 
-        let mut s = hp * env * p.volume;
+        let mut s = hp * env;
 
         // Sample-rate reduction.
         if p.downsample > 1 {
@@ -290,7 +290,7 @@ pub fn render(params: &SfxParams) -> Vec<f32> {
         out.push(s);
     }
 
-    normalize(&mut out, 0.891); // -1 dBFS
+    normalize(&mut out, 0.891 * p.volume); // -1 dBFS * volume
     trim_tail(&mut out, p.sample_rate);
     out
 }
@@ -620,6 +620,17 @@ pub fn validate_sfx_id(id: &str) -> Result<String> {
     Ok(s.to_string())
 }
 
+/// Build and validate all variant save IDs upfront so invalid suffixed IDs fail before any file is written.
+pub fn validate_variant_ids(base: &str, count: usize) -> Result<Vec<String>> {
+    if count <= 1 {
+        return Ok(vec![validate_sfx_id(base)?]);
+    }
+    let clean = validate_sfx_id(base)?;
+    (1..=count)
+        .map(|i| validate_sfx_id(&format!("{clean}-{i}")))
+        .collect()
+}
+
 pub fn save_sfx(dir: &Path, id: &str, res: &SfxResult, prompt: Option<&str>) -> Result<Value> {
     let id = validate_sfx_id(id)?;
     std::fs::create_dir_all(dir)?;
@@ -773,5 +784,58 @@ mod tests {
         assert_eq!(list[0]["preset"], "coin");
         assert!(save_sfx(dir.path(), "../evil", &r[0], None).is_err());
         assert_eq!(slug_from("Big coin pickup!"), "big-coin-pickup");
+    }
+
+    #[test]
+    fn volume_and_soft_modifier_scale_output_peak() {
+        let mut loud = preset_params("coin", 1, 0.0).unwrap();
+        loud.volume = 1.0;
+        let mut quiet = loud.clone();
+        quiet.volume = 0.4;
+        let peak = |buf: &[f32]| buf.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let p_loud = peak(&render(&loud));
+        let p_quiet = peak(&render(&quiet));
+        assert!(p_quiet < p_loud * 0.5, "expected volume 0.4 peak ({p_quiet}) < 0.5 * {p_loud}");
+
+        let normal = generate(&SfxRequest {
+            prompt: Some("coin".into()),
+            seed: Some(1),
+            variation: Some(0.0),
+            ..Default::default()
+        })
+        .unwrap();
+        let soft = generate(&SfxRequest {
+            prompt: Some("soft coin".into()),
+            seed: Some(1),
+            variation: Some(0.0),
+            ..Default::default()
+        })
+        .unwrap();
+        let s_normal = SfxParams { seed: normal[0].params.seed, ..normal[0].params.clone() };
+        let s_soft = soft[0].params.clone();
+        assert!(peak(&render(&s_soft)) < peak(&render(&s_normal)));
+    }
+
+    #[test]
+    fn min_freq_stops_downward_freq_accel() {
+        let p = SfxParams {
+            base_freq: 600.0,
+            freq_slide: 0.0,
+            freq_accel: -30.0,
+            min_freq: 200.0,
+            sustain: 2.0,
+            decay: 0.5,
+            ..Default::default()
+        };
+        let samples = render(&p);
+        let dur_s = samples.len() as f32 / p.sample_rate as f32;
+        assert!(dur_s < 1.0, "expected downward freq_accel to hit min_freq early, got {dur_s}s");
+    }
+
+    #[test]
+    fn validate_variant_ids_checks_suffixed_length_upfront() {
+        let max64 = "a".repeat(64);
+        assert_eq!(validate_variant_ids(&max64, 1).unwrap(), vec![max64.clone()]);
+        assert!(validate_variant_ids(&max64, 2).is_err());
     }
 }

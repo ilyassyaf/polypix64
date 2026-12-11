@@ -2266,12 +2266,15 @@ async fn api_get_project(
     Ok(Json(v))
 }
 
-async fn api_sfx_presets(State(st): State<AppState>) -> Json<Value> {
+async fn api_sfx_presets(State(st): State<AppState>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let dir = st.config.read().await.data_dir_path().join("sfx");
-    Json(json!({
+    let saved = tokio::task::spawn_blocking(move || crate::sfx::list_saved(&dir))
+        .await
+        .map_err(|e| err500(e.into()))?;
+    Ok(Json(json!({
         "presets": crate::sfx::preset_catalog_json(),
-        "saved": crate::sfx::list_saved(&dir),
-    }))
+        "saved": saved,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2290,28 +2293,38 @@ async fn api_sfx_generate(
     Json(body): Json<SfxGenerateIn>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let bad = |e: anyhow::Error| (StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() })));
+    let variants_n = body.request.variants.unwrap_or(1).clamp(1, crate::sfx::MAX_VARIANTS) as usize;
+    let save_ids = match body.save_id.as_deref() {
+        Some(base) => Some(crate::sfx::validate_variant_ids(base, variants_n).map_err(bad)?),
+        None => None,
+    };
     let req = body.request.clone();
     let results = tokio::task::spawn_blocking(move || crate::sfx::generate(&req))
         .await
-        .map_err(|e| bad(e.into()))?
+        .map_err(|e| err500(e.into()))?
         .map_err(bad)?;
     let dir = st.config.read().await.data_dir_path().join("sfx");
-    let many = results.len() > 1;
-    let mut items = Vec::with_capacity(results.len());
-    for (i, r) in results.iter().enumerate() {
-        let mut item = json!({
-            "preset": r.preset,
-            "modifiers": r.modifiers,
-            "duration_s": r.duration_s,
-            "params": r.params,
-            "wav_b64": base64::engine::general_purpose::STANDARD.encode(&r.wav),
-        });
-        if let Some(base) = &body.save_id {
-            let sid = if many { format!("{base}-{}", i + 1) } else { base.clone() };
-            item["saved"] = crate::sfx::save_sfx(&dir, &sid, r, body.request.prompt.as_deref()).map_err(bad)?;
+    let prompt_copy = body.request.prompt.clone();
+    let items = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<Value>> {
+        let mut items = Vec::with_capacity(results.len());
+        for (i, r) in results.iter().enumerate() {
+            let mut item = json!({
+                "preset": r.preset,
+                "modifiers": r.modifiers,
+                "duration_s": r.duration_s,
+                "params": r.params,
+                "wav_b64": base64::engine::general_purpose::STANDARD.encode(&r.wav),
+            });
+            if let Some(ids) = &save_ids {
+                item["saved"] = crate::sfx::save_sfx(&dir, &ids[i], r, prompt_copy.as_deref())?;
+            }
+            items.push(item);
         }
-        items.push(item);
-    }
+        Ok(items)
+    })
+    .await
+    .map_err(|e| err500(e.into()))?
+    .map_err(err500)?;
     Ok(Json(json!({ "items": items })))
 }
 
@@ -2477,6 +2490,15 @@ mod tests {
         assert!(sfx_dir.join("boom-1.wav").exists() && sfx_dir.join("boom-2.json").exists());
         let (status, _) = post_json(&app, "/api/sfx/generate", json!({ "preset": "nope" })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        let max64 = "a".repeat(64);
+        let (status, _) = post_json(
+            &app,
+            "/api/sfx/generate",
+            json!({ "preset": "coin", "variants": 2, "save_id": max64 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!sfx_dir.join(format!("{max64}-1.wav")).exists());
         let resp = app
             .clone()
             .oneshot(Request::builder().uri("/api/sfx/presets").body(Body::empty()).unwrap())

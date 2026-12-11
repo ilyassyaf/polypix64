@@ -833,8 +833,13 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 let cfg = ctx.config.read().await;
                 (cfg.vfx_dir_path(), cfg.data_dir_path())
             };
-            let name = s_opt(&args, "name").unwrap_or_else(|| id.replace('/', "-"));
-            let name = crate::vfx::validate_vfx_id(&name)?;
+            let raw_name = s_opt(&args, "name").unwrap_or_else(|| {
+                id.trim()
+                    .trim_start_matches('/')
+                    .trim_end_matches(".js")
+                    .replace('/', "-")
+            });
+            let name = crate::vfx::validate_vfx_id(&raw_name)?;
             let out = data_dir.join("vfx_renders").join(&name).join(format!("{name}.png"));
             let columns = u_opt(&args, "columns").unwrap_or(0);
             let split = b_opt(&args, "split_frames").unwrap_or(false);
@@ -1166,7 +1171,7 @@ fn tool_schemas() -> Value {
             "properties": { "id": { "type": "string" } },
             "required": ["id"]
         })),
-        ("render_vfx", "Render a built-in (e.g. 'impacts/hit-spark') or custom pixelfx VFX headlessly (no browser, no GPU) to a sprite sheet PNG + Phaser atlas JSON + GIF preview in data/vfx_renders/NAME/.", json!({
+        ("render_vfx", "Render a built-in (e.g. 'impacts/hit-spark') or custom pixelfx VFX headlessly (no browser, no GPU) to a sprite sheet PNG + Phaser atlas JSON + WebP & GIF previews in data/vfx_renders/NAME/.", json!({
             "type": "object",
             "properties": {
                 "id": { "type": "string", "description": "Effect id from list_vfx_scripts" },

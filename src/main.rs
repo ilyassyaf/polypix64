@@ -419,11 +419,11 @@ enum VfxAction {
     Delete {
         id: String,
     },
-    /// Render a built-in or custom VFX headlessly to a sprite sheet + atlas JSON + GIF
+    /// Render a built-in or custom VFX headlessly to a sprite sheet + atlas JSON + WebP & GIF previews
     Render {
         /// Effect id, e.g. "fire/campfire" or a custom script id
         id: String,
-        /// Output sheet path (.png); the .json atlas and .gif preview go beside it
+        /// Output sheet path (.png); the .json atlas, .webp and .gif previews go beside it
         #[arg(short, long)]
         out: PathBuf,
         /// Frame count (1-120); defaults to duration x fps

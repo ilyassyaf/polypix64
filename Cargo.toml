@@ -35,7 +35,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 open = "5"
 
 tempfile = "3"
-rquickjs = { version = "0.15", features = ["loader", "macro"] }
+rquickjs = { version = "0.15", features = ["loader"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

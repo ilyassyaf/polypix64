@@ -230,8 +230,15 @@ globalThis.__pp64_vfx = {{ width: res.width, height: res.height, fps: res.fps, d
         let bytes: Vec<u8> = unsafe { buf.as_bytes() }
             .ok_or_else(|| anyhow!("VFX frame buffer was detached"))?
             .to_vec();
-        let px = (width * height * 4) as usize;
-        if bytes.len() != n * px {
+        if !(8..=1024).contains(&width) || !(8..=1024).contains(&height) {
+            bail!("VFX output dimensions ({width}x{height}) must be within 8..=1024");
+        }
+        let px = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| anyhow!("VFX frame dimensions overflow"))?;
+        let expected_len = n.checked_mul(px).ok_or_else(|| anyhow!("VFX frame buffer size overflow"))?;
+        if bytes.len() != expected_len {
             bail!("VFX frame buffer has unexpected size");
         }
         let frames = (0..n)
@@ -299,7 +306,7 @@ fn gif_safe_alpha(frame: &RgbaImage) -> RgbaImage {
 
 /// Write `<stem>.png` (sheet), `<stem>.json` (Phaser-style atlas + meta),
 /// `<stem>.webp` (preview with real alpha), `<stem>.gif` (preview, 1-bit alpha),
-/// and optionally `<stem>_frames/NN.png`.
+/// and optionally `<stem>_frames/NNN.png`.
 pub fn export(r: &RenderedVfx, out: &Path, columns: u32, write_frames: bool) -> Result<Value> {
     let stem = out
         .file_stem()
@@ -348,7 +355,7 @@ pub fn export(r: &RenderedVfx, out: &Path, columns: u32, write_frames: bool) -> 
         let fdir = dir.join(format!("{stem}_frames"));
         std::fs::create_dir_all(&fdir)?;
         for (i, f) in r.frames.iter().enumerate() {
-            std::fs::write(fdir.join(format!("{i:02}.png")), crate::pipeline::encode(f)?)?;
+            std::fs::write(fdir.join(format!("{i:03}.png")), crate::pipeline::encode(f)?)?;
         }
     }
 
@@ -378,9 +385,18 @@ mod tests {
     fn every_builtin_effect_renders_headless() {
         let dir = tempfile::tempdir().unwrap();
         for fx in crate::vfx::BUILTIN_VFX {
-            let r = render(fx.id, dir.path(), &VfxRenderOpts { frames: Some(4), ..Default::default() })
-                .unwrap_or_else(|e| panic!("{}: {e:#}", fx.id));
-            assert_eq!(r.frames.len(), 4, "{}", fx.id);
+            let r = render(
+                fx.id,
+                dir.path(),
+                &VfxRenderOpts {
+                    frames: Some(2),
+                    width: Some(32),
+                    height: Some(32),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{}: {e:#}", fx.id));
+            assert_eq!(r.frames.len(), 2, "{}", fx.id);
             assert!(r.frames.iter().any(|f| opaque(f) > 0), "{} rendered nothing", fx.id);
         }
     }
@@ -439,7 +455,7 @@ export function draw(p, t, o) { p.disc(0, 0, 3, hex("#ff0000"), 1); }
         assert!(dir.path().join("out/coin.png").exists());
         assert!(dir.path().join("out/coin.gif").exists());
         assert!(dir.path().join("out/coin.webp").exists());
-        assert!(dir.path().join("out/coin_frames/07.png").exists());
+        assert!(dir.path().join("out/coin_frames/007.png").exists());
         let atlas: Value = serde_json::from_slice(&std::fs::read(dir.path().join("out/coin.json")).unwrap()).unwrap();
         assert_eq!(atlas["polypix64_vfx"]["frames"], 8);
         assert_eq!(info["frame_count"], 8);
@@ -463,5 +479,17 @@ export function draw(p, t, o) { p.disc(0, 0, 3, hex("#ff0000"), 1); }
     fn resolver_normalizes_paths() {
         assert_eq!(normalize("web/js/vfx/fx/fire/../../core/index.js"), "web/js/vfx/core/index.js");
         assert_eq!(normalize("a/./b//c"), "a/b/c");
+    }
+
+    #[test]
+    fn custom_script_oversized_meta_size_is_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = r##"import { hex } from "pixelfx";
+export const meta = { name: "Huge", size: [4096, 4096], origin: [512, 512], duration: 0.2, loop: false, fps: 10 };
+export function draw(p, t, o) { p.disc(0, 0, 2, hex("#ffffff"), 1); }
+"##;
+        crate::vfx::save_custom_script(dir.path(), "huge-box", code).unwrap();
+        let r = render("huge-box", dir.path(), &VfxRenderOpts { frames: Some(1), ..Default::default() }).unwrap();
+        assert_eq!((r.width, r.height), (1024, 1024));
     }
 }

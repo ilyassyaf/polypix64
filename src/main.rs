@@ -274,7 +274,7 @@ struct CharacterPackArgs {
     /// Attack/cast/hurt animation: keyposes (skeleton + ControlNet), prompt
     /// (same key poses from written cues, drawn by the anchor model), video
     /// (Wan 2.2 image-to-video from the anchor) or sheet
-    #[arg(long, default_value = "keyposes")]
+    #[arg(long, default_value = "video")]
     attack_mode: String,
     /// Image model for the neutral anchor: z_image or krea2
     #[arg(long)]

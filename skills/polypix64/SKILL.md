@@ -73,7 +73,7 @@ When the user asks for a playable 2D character with multiple animations:
    - `flip_east`: `true` if West/East symmetry is acceptable for speed.
    - `use_video_for_walk`: `true` (uses Wan 2.2 / Seedance video for fluid walk strides).
    - `layout_guide`: `true` (uses a 3×2 / 4×2 cell layout template for crisp Idle sheets).
-   - `attack_mode`: `"keyposes"` (default) draws attack / cast / hurt from authored key-pose skeletons through the Fun ControlNet; `"sheet"` uses the layout sheet.
+   - `attack_mode`: `"video"` (default) animates attack / cast / hurt with Wan 2.2 image-to-video from the anchor (8+ frames, plays once, falls back to the layout sheet on error); `"keyposes"` draws them from authored key-pose skeletons through the Fun ControlNet; `"sheet"` uses the layout sheet.
    - `grid_guide`: `true` (applies pixel-grid discipline to the neutral anchor).
 2. Read the returned `index_json_url` / `zip_url` and wire the sheets into your game engine.
 

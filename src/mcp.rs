@@ -417,7 +417,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 use_video_for_walk: b_opt(&args, "use_video_for_walk").unwrap_or(true),
                 layout_guide: b_opt(&args, "layout_guide").unwrap_or(true),
                 grid_guide: b_opt(&args, "grid_guide").unwrap_or(true),
-                attack_mode: s_opt(&args, "attack_mode").unwrap_or_else(|| "keyposes".into()),
+                attack_mode: s_opt(&args, "attack_mode").unwrap_or_else(|| "video".into()),
                 keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
                 image_model: s_opt(&args, "image_model"),
                 source_asset_id: s_opt(&args, "source_asset_id"),
@@ -1315,7 +1315,7 @@ fn tool_schemas() -> Value {
                 "grid_guide": { "type": "boolean" },
                 "image_path": { "type": "string" },
                 "non_humanoid": { "type": "boolean" },
-                "attack_mode": { "type": "string", "enum": ["keyposes", "prompt", "video", "sheet"], "description": "keyposes (default): authored key-pose skeletons drive the ControlNet for attack/cast/hurt; prompt: the same key poses from written cues only, drawn by the anchor's model (Krea with image_model krea2); video: Wan 2.2 image-to-video from the anchor; sheet: legacy layout-guide sheet" },
+                "attack_mode": { "type": "string", "enum": ["keyposes", "prompt", "video", "sheet"], "description": "video (default): Wan 2.2 image-to-video from the anchor with a timed-steps attack prompt; keyposes: authored key-pose skeletons drive the ControlNet for attack/cast/hurt; prompt: the same key poses from written cues only, drawn by the anchor's model (Krea with image_model krea2);; sheet: legacy layout-guide sheet" },
                 "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
                 "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model for the neutral anchor; default follows settings" }
             },

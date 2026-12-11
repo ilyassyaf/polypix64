@@ -1015,6 +1015,28 @@ pub fn build_video_prompt_ex(
         format!("{view_lbl}, full body, centred in frame, {base_align}, consistent scale, no floor line, no ground shadow")
     };
 
+    let is_slash = impact
+        && !is_non_char
+        && has_word(&m_low, &["slash", "attack", "swing", "strike", "sword", "blade"])
+        && !has_word(
+            &m_low,
+            &["explode", "explosion", "blast", "destroy", "crumble", "shatter", "walk", "walking", "stride", "run", "running", "sprint", "sprinting", "idle", "breathing", "stance", "fly", "flying", "hover", "hovering", "float", "floating", "spin", "spinning", "rotate", "rotating"],
+        );
+    if is_slash {
+        // Tuned on Wan 2.2 I2V (RTX 4060 test, Krea knight anchors, three
+        // seeds): a short prompt with the attack as timed steps gave windup,
+        // level strike, low follow-through and return to ready in order. The
+        // long style tail below buried the steps and the swing stalled.
+        let (facing, toward) = if view == "side" {
+            (format!("{view_lbl} facing right"), "toward the right")
+        } else {
+            (view_lbl.to_string(), "forward")
+        };
+        return format!(
+            "2D pixel art sprite animation of {subj}, {facing}. The {noun} performs one fast horizontal sword slash: first they pull the sword back and up behind their head, blade clearly visible pointing backward, body coiled; then they swing it forward in a fast wide level arc at chest height with the sword arm fully extended {toward}; then the blade follows through down low in front of them, pointing at the ground ahead; finally they raise the sword back to a ready guard stance in front of the chest. Both feet stay planted, single sword, same outfit and armor throughout. Fixed camera, no zoom, full body, plain solid pure white #FFFFFF background"
+        );
+    }
+
     let temporal_action = if has_word(&m_low, &["explode", "explosion", "blast", "destroy", "crumble", "shatter"]) {
         format!(
             "A 2D pixel art {noun} exploding dramatically in {view_lbl}: first brief crack and bright flash at the core, then an explosive fiery orange-yellow blast and billowing smoke cloud with flying pixel debris outward, then smoke clearing into smoldering rubble. Intact perspective, no camera pan or zoom"
@@ -1366,6 +1388,23 @@ pub fn negative_presets_json() -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn slash_video_prompt_is_short_timed_steps_on_white() {
+        let p = build_video_prompt_ex("ember knight in red plate armor", "sword slash attack", 24, "16bit", "character", "side", true, "auto", "");
+        assert!(p.starts_with("2D pixel art sprite animation of ember knight in red plate armor"), "{p}");
+        let first = p.find("first they pull the sword back").unwrap();
+        let level = p.find("fast wide level arc").unwrap();
+        let low = p.find("follows through down low").unwrap();
+        let ready = p.find("ready guard stance").unwrap();
+        assert!(first < level && level < low && low < ready);
+        assert!(p.contains("facing right") && p.ends_with("plain solid pure white #FFFFFF background"));
+        assert!(p.len() < 900, "{}", p.len());
+        // Walks keep their own wording.
+        let w = build_video_prompt_ex("knight", "walking with sword", 24, "16bit", "character", "side", true, "auto", "");
+        assert!(w.contains("walking cycle"));
+    }
+
     use super::*;
 
     #[test]

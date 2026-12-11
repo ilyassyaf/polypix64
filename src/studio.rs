@@ -333,7 +333,7 @@ impl Default for CharacterPackReq {
             image_bytes: None,
             non_humanoid: false,
             anti_boil: 0.25,
-            attack_mode: "keyposes".into(),
+            attack_mode: "video".into(),
             keypose_mode: "strip".into(),
             image_model: None,
         }
@@ -3463,7 +3463,7 @@ impl StudioService {
             None
         };
 
-        if use_chroma_plate && !req.raw_prompt && req.custom_prompt.trim().is_empty() {
+        if use_chroma_plate && !req.raw_prompt {
             if let Some(ref hero) = start_hero {
                 let key_rgb = pipeline::pick_contrasting_key_color(hero);
                 let bg_desc = match key_rgb {
@@ -3471,7 +3471,21 @@ impl StudioService {
                     [0, 180, 255] => "plain solid bright cyan #00B4FF chroma background",
                     _ => "plain solid bright green #00E640 chroma background",
                 };
-                p = p.replace("plain solid pure white #FFFFFF background", bg_desc);
+                // Custom prompts get the plate's colour too: a hand-written
+                // background that doesn't match the plate breaks the key.
+                let known = [
+                    "plain solid pure white #FFFFFF background",
+                    "plain solid bright magenta #F000F0 chroma background",
+                    "plain solid bright cyan #00B4FF chroma background",
+                    "plain solid bright green #00E640 chroma background",
+                ];
+                if known.iter().any(|k| p.contains(k)) {
+                    for k in known {
+                        p = p.replace(k, bg_desc);
+                    }
+                } else if !req.custom_prompt.trim().is_empty() {
+                    p = format!("{}, {bg_desc}", p.trim_end().trim_end_matches(['.', ',']));
+                }
             }
         }
         let cond_img = start_plate.as_ref().or(init.as_ref());
@@ -6915,15 +6929,15 @@ impl StudioService {
                 }
             }
 
-            let (rec, method) = if let Some(r) = keypose_rec {
-                (r, if prompt_keys { "prompt_keys" } else { "keyposes" })
-            } else if (is_walk && req.use_video_for_walk) || video_action {
+            let mut video_rec: Option<Value> = None;
+            if (is_walk && req.use_video_for_walk) || video_action {
                 // Video models receive ONLY the clean neutral anchor (never grid guides).
                 let v = self
                     .animate_video(VideoReq {
                         prompt: req.prompt.clone(),
-                        motion,
-                        frames,
+                        motion: motion.clone(),
+                        // A fast strike falls between picks at 6 frames.
+                        frames: if video_action { frames.max(8) } else { frames },
                         fps: req.fps.clamp(4, 30),
                         style: req.style.clone(),
                         view: req.view.clone(),
@@ -6942,7 +6956,18 @@ impl StudioService {
                         non_humanoid: req.non_humanoid,
                         ..Default::default()
                     })
-                    .await?;
+                    .await;
+                match v {
+                    Ok(r) => video_rec = Some(r),
+                    // Attacks fall back to the layout sheet (e.g. no Wan models).
+                    Err(e) if video_action => tracing::warn!("video {act} failed, falling back to layout sheet: {e:#}"),
+                    Err(e) => return Err(e),
+                }
+            }
+
+            let (rec, method) = if let Some(r) = keypose_rec {
+                (r, if prompt_keys { "prompt_keys" } else { "keyposes" })
+            } else if let Some(v) = video_rec {
                 (v, "video")
             } else {
                 let a = self
@@ -8772,7 +8797,7 @@ mod tests {
         assert!(cp["animations"]["idle"]["asset_id"].as_str().is_some());
         assert!(cp["animations"]["walk"]["asset_id"].as_str().is_some());
         assert!(cp["animations"]["attack"]["asset_id"].as_str().is_some());
-        assert_eq!(cp["animations"]["attack"]["method"], "keyposes");
+        assert_eq!(cp["animations"]["attack"]["method"], "video");
         assert_eq!(cp["animations"]["idle"]["method"], "layout_sheet");
 
         let cp = studio

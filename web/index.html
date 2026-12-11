@@ -445,7 +445,13 @@
           <div class="toggles">
             <label class="check"><input type="checkbox" id="cpVideoWalk" checked /> Video for Walk</label>
             <label class="check"><input type="checkbox" id="cpLayoutGuide" checked /> Layout Guide (Idle/Attack)</label>
-            <label class="check" title="Attack / cast / hurt from authored key-pose skeletons + Fun ControlNet (falls back to the layout sheet if the ControlNet patch is missing)"><input type="checkbox" id="cpKeyposes" checked /> Key-Pose Attack</label>
+            <label class="field" title="Attack / cast / hurt: Wan 2.2 video from the anchor (default), key-pose skeletons + Fun ControlNet, or the layout sheet. Falls back to the layout sheet on error."><span class="label">Attack</span>
+              <select id="cpAttackMode">
+                <option value="video" selected>Wan 2.2 video</option>
+                <option value="keyposes">Key poses</option>
+                <option value="sheet">Layout sheet</option>
+              </select>
+            </label>
             <label class="check"><input type="checkbox" id="cpFromCanvas" /> From Canvas Anchor</label>
           </div>
           <div id="charPackExportLinks" class="row2" style="margin-top:4px" hidden>

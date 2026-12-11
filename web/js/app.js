@@ -1777,7 +1777,7 @@ async function animate() {
         seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
         use_video_for_walk: $('cpVideoWalk')?.checked ?? true,
         layout_guide: $('cpLayoutGuide')?.checked ?? true,
-        attack_mode: ($('cpKeyposes')?.checked ?? true) ? 'keyposes' : 'sheet',
+        attack_mode: $('cpAttackMode')?.value || 'video',
         image_model: $('genImageModel')?.value || null,
         grid_guide: $('genGridGuide')?.checked || false,
         image_b64: $('cpFromCanvas')?.checked ? frameDataURL() : null,

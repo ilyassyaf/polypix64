@@ -578,7 +578,7 @@ impl Default for CharacterPackIn {
             image_b64: None,
             non_humanoid: false,
             anti_boil: 0.25,
-            attack_mode: "keyposes".into(),
+            attack_mode: "video".into(),
             keypose_mode: "strip".into(),
             image_model: None,
         }

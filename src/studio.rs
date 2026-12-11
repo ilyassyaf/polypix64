@@ -1330,6 +1330,8 @@ impl StudioService {
         };
         let grid_denoise = if grid_init.is_some() { 0.94 } else { 1.0 };
 
+        let sprite_profile = image_profile(&cfg, &req.style, req.image_model.as_deref());
+        let image_model_used = sprite_profile.clone().unwrap_or_else(|| cfg.pipeline.workflow_profile.clone());
         let raws = self
             .run_image_gen_with_guide(
                 &cfg,
@@ -1349,7 +1351,7 @@ impl StudioService {
                     vae: None,
                     lora: req.lora.clone(),
                     lora_strength: req.lora_strength,
-                    profile: image_profile(&cfg, &req.style, req.image_model.as_deref()),
+                    profile: sprite_profile.clone(),
                     sampler: req.sampler.clone(),
                     scheduler: req.scheduler.clone(),
                     shift: None,
@@ -1410,7 +1412,7 @@ impl StudioService {
                     "shading": req.shading, "lighting": req.lighting, "facing": req.facing,
                     "size": w, "height": art.height(), "width": art.width(), "colors": colors,
                     "palette": meta_palette, "palette_name": req.palette.as_deref().unwrap_or("auto"),
-                    "seed": seed + idx as u64, "grid": meta_grid,
+                    "seed": seed + idx as u64, "grid": meta_grid, "image_model": image_model_used,
                     "outline": outline_flag, "outline_mode": omode, "outline_color": use_oc,
                     "outline_corners": req.outline_corners,
                     "dither": req.dither, "dither_method": use_dm, "dither_strength": req.dither_strength,
@@ -2994,6 +2996,7 @@ impl StudioService {
         let extra = json!({
                 "method": "keyposes", "pose_template": tpl.id, "keypose_mode": if per_pose { "per_pose" } else { "strip" },
                 "pass_prompts": pass_prompts,
+                "image_model": z_image_profile(&cfg).unwrap_or_else(|| cfg.pipeline.workflow_profile.clone()),
                 "key_names": key_names, "holds": holds, "weapon_guide": weapon, "pose_control": use_control,
                 "grid_cols": cols, "grid_rows": rows,
                 "seed": seed, "width": sheet_img.width(), "height": sheet_img.height(),

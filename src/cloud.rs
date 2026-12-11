@@ -629,17 +629,23 @@ impl CloudClient {
         std::fs::write(&vid_path, bytes)?;
 
         let count = count.max(1);
-        let status = tokio::process::Command::new(&self.ffmpeg)
+        let output = tokio::process::Command::new(&self.ffmpeg)
             .args(["-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-format_whitelist",
                 "mov,matroska,webm,avi,mpeg,mpegts,ogg,flv,asf", "-i"]).arg(&vid_path)
-            .args(["-map", "0:v:0", "-vsync", "0", "-frames:v"]).arg(count.to_string())
-            .arg(tmp.0.join("frame_%03d.png")).stdout(Stdio::null()).stderr(Stdio::null())
-            .kill_on_drop(true).status().await.map_err(|e| match e.kind() {
+            .args(["-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v"]).arg(count.to_string())
+            .arg(tmp.0.join("frame_%03d.png")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+            .kill_on_drop(true).output().await.map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => anyhow!("Cloud video decoder unavailable: install ffmpeg on PATH"),
                 _ => anyhow!("Could not start cloud video decoder: {e}"),
             })?;
-        if !status.success() {
-            bail!("ffmpeg failed extracting frames from cloud video");
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail = lines[lines.len().saturating_sub(20)..].join("\n");
+            if tail.is_empty() {
+                bail!("ffmpeg failed extracting frames from cloud video");
+            }
+            bail!("ffmpeg failed extracting frames from cloud video: {tail}");
         }
         let mut frames = Vec::new();
         for idx in 1..=count {

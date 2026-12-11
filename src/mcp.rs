@@ -825,6 +825,48 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 "id": id,
             }))?)])
         }
+        "list_sfx_presets" => {
+            let sfx_dir = ctx.config.read().await.data_dir_path().join("sfx");
+            let payload = json!({
+                "presets": crate::sfx::preset_catalog_json(),
+                "saved": crate::sfx::list_saved(&sfx_dir),
+            });
+            Ok(vec![text_block(serde_json::to_string_pretty(&payload)?)])
+        }
+        "generate_sfx" => {
+            let req: crate::sfx::SfxRequest = serde_json::from_value(args.clone())
+                .map_err(|e| anyhow::anyhow!("invalid generate_sfx arguments: {e}"))?;
+            let id = s_opt(&args, "id");
+            let prompt_opt = s_opt(&args, "prompt");
+            let variants_n = req.variants.unwrap_or(1).clamp(1, crate::sfx::MAX_VARIANTS) as usize;
+            if let Some(explicit) = id.as_deref() {
+                crate::sfx::validate_variant_ids(explicit, variants_n)?;
+            }
+            let sfx_dir = ctx.config.read().await.data_dir_path().join("sfx");
+            let (many, saved) = tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, Vec<Value>)> {
+                let results = crate::sfx::generate(&req)?;
+                let base = id.unwrap_or_else(|| {
+                    crate::sfx::slug_from(prompt_opt.as_deref().unwrap_or(&results[0].preset))
+                });
+                let save_ids = crate::sfx::validate_variant_ids(&base, results.len())?;
+                let many = results.len() > 1;
+                let mut saved = Vec::with_capacity(results.len());
+                for (r, sid) in results.iter().zip(save_ids.iter()) {
+                    let mut info = crate::sfx::save_sfx(&sfx_dir, sid, r, prompt_opt.as_deref())?;
+                    info["seed"] = json!(r.params.seed);
+                    info["modifiers"] = json!(r.modifiers);
+                    info["params"] = serde_json::to_value(&r.params)?;
+                    saved.push(info);
+                }
+                Ok((many, saved))
+            })
+            .await??;
+            Ok(vec![text_block(format!(
+                "Sound effect{} generated.\n{}",
+                if many { "s" } else { "" },
+                serde_json::to_string_pretty(&saved)?
+            ))])
+        }
         _ => anyhow::bail!("unknown tool: {name}"),
     }
 }
@@ -1104,6 +1146,20 @@ fn tool_schemas() -> Value {
             "properties": { "id": { "type": "string" } },
             "required": ["id"]
         })),
+        ("list_sfx_presets", "List zero-GPU procedural SFX presets and sound effects saved in data/sfx/.", json!({ "type": "object", "properties": {} })),
+        ("generate_sfx", "Generate zero-GPU procedural retro sound effects (16-bit WAV) from a prompt or preset and save them to data/sfx/<id>.wav with a params .json. Reuse params + seed to reproduce or tweak a sound.", json!({
+            "type": "object",
+            "properties": {
+                "prompt": { "type": "string", "description": "e.g. 'deep 8-bit explosion', 'quick coin pickup', 'soft footstep'" },
+                "preset": { "type": "string", "description": "Preset id from list_sfx_presets; overrides prompt matching" },
+                "seed": { "type": "integer" },
+                "variants": { "type": "integer", "description": "1-16 variants on consecutive seeds" },
+                "variation": { "type": "number", "description": "0-1, how far variants stray from the preset (default 0.5)" },
+                "sample_rate": { "type": "integer", "description": "11025, 22050, 32000, 44100 or 48000" },
+                "params": { "type": "object", "description": "SfxParams fields to override (wave, base_freq, freq_slide, duty, attack, sustain, punch, decay, lpf, hpf, bitcrush, ...)" },
+                "id": { "type": "string", "description": "Save id (lowercase slug); defaults to a slug of the prompt" }
+            }
+        })),
         ("generate_character_pack", "One-prompt full character pack: neutral anchor + directional turnaround + hybrid idle/walk/attack animations + index.json & zip.", json!({
             "type": "object",
             "properties": {
@@ -1193,7 +1249,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 29);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 31);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),
@@ -1303,6 +1359,23 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(vfx_del["result"]["isError"], false);
+
+        let sfx_list = handle_rpc(
+            json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"list_sfx_presets","arguments":{}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sfx_list["result"]["isError"], false);
+        let sfx_gen = handle_rpc(
+            json!({"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"generate_sfx","arguments":{"prompt":"quick coin pickup","seed":5,"variants":2,"id":"mcp-coin"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sfx_gen["result"]["isError"], false);
+        let sfx_text = sfx_gen["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(sfx_text.contains("mcp-coin-2") && sfx_text.contains("\"preset\": \"coin\""));
 
         let cp = handle_rpc(
             json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"generate_character_pack","arguments":{"prompt":"arcane ranger","attack_prompt":"fires emerald arrow","size":32,"directions":4,"flip_east":true,"use_video_for_walk":false}}}),

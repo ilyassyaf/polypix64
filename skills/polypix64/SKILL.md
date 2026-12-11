@@ -5,7 +5,7 @@ description: Generate game-ready pixel-art characters, 4/8-direction turnarounds
 
 # PolyPix64 Game-Asset Agent Skill
 
-Use PolyPix64's local MCP server (`polypix64 mcp`, 29 tools + `polypix64://guide`) to generate real grid-aligned pixel art with transparent backgrounds, shared palettes, and engine-ready exports — then wire them directly into Phaser, Godot 4, Unity, or RPG Maker.
+Use PolyPix64's local MCP server (`polypix64 mcp`, 31 tools + `polypix64://guide`) to generate real grid-aligned pixel art with transparent backgrounds, shared palettes, and engine-ready exports — then wire them directly into Phaser, Godot 4, Unity, or RPG Maker.
 
 ## Quickstart & Health Check
 1. Configure MCP in Claude Code / Codex / Cursor / Antigravity:
@@ -60,6 +60,12 @@ For slashes, fireballs, hit sparks, portals, rain, and status auras without GPU 
 3. Call `save_vfx_script` to author a new ES module importing from `"pixelfx"` (`export const meta = { name, size, origin, duration, loop, fps, options }`, `draw(p, t, o)` or `create(o)`). Always use seeded `new Rng(o.seed)`, never `Math.random()`.
 
 ---
+
+## Recipe C2: Zero-GPU Procedural SFX
+1. Call `list_sfx_presets` to see the 20 presets (coin, jump, hit, crit, explosion, laser, fireball, freeze, zap, heal, blip, confirm, cancel, ...).
+2. Call `generate_sfx` with a short description (`prompt: "deep 8-bit explosion"`) or a `preset`, plus `variants: 3` and a fixed `seed` so results are reproducible.
+3. Each variant is saved as `data/sfx/<id>-N.wav` with a matching `.json` holding the exact params. To tweak a sound, call `generate_sfx` again with the same `preset` and `seed` and override fields in `params` (e.g. `{"decay": 0.5, "bitcrush": 6}`).
+4. Name SFX after the animation tag or VFX they go with (`hero-attack-hit`, `fireball-cast`) so engines can pair them.
 
 ## Recipe D: Isometric Worlds & Terrain
 - `make_isometric_tile`: True 2:1 diamond tiles & extruded terrain blocks (`thickness: 0..32`) with Tiled `.tsx` and Godot `.tres`.

@@ -2814,6 +2814,26 @@ impl StudioService {
         } else {
             prompt::build_layout_sheet_prompt(&p, cols, rows, n as u32)
         };
+        // Per-pose passes describe ONE figure; the sheet wording above made the
+        // model tile many tiny figures into a single-pose canvas.
+        let custom = !req.custom_prompt.trim().is_empty() || req.raw_prompt;
+        let single_pose_prompt = |key: &str| -> String {
+            if custom {
+                return p.clone();
+            }
+            let extra = format!(
+                "exactly one single full-body character centered alone in the frame, {motion}, {key} key pose, dynamic action pose, not a sprite sheet, no other figures{}",
+                if nh_pos.is_empty() { String::new() } else { format!(", {nh_pos}") }
+            );
+            prompt::apply_prompt_template(
+                prompt::build_sprite_prompt(
+                    &req.prompt, &req.style, &req.view, colors as u32, size, &extra, "transparent",
+                    &req.era, &req.shading, "auto", &req.facing, None, "",
+                ),
+                &s.prompt_prefix,
+                &s.prompt_suffix,
+            )
+        };
 
         let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut palette_locked = false;
@@ -2842,6 +2862,7 @@ impl StudioService {
         self.comfy.reset_cancel();
         let mut raws: Vec<RgbaImage> = Vec::new();
         let mut controls: Vec<RgbaImage> = Vec::new();
+        let mut pass_prompts: Vec<String> = Vec::new();
         for (pi, (a, b)) in passes.iter().enumerate() {
             if pi > 0 && self.comfy.is_cancelled() {
                 bail!("Animation cancelled");
@@ -2852,9 +2873,10 @@ impl StudioService {
                     .await;
             }
             let control = poses::render_pose_sheet(&keys[*a..*b], pose_view, mirror, cols, rows, cell_w, cell_h, weapon);
+            let pass_prompt = if per_pose { single_pose_prompt(keys[*a].name) } else { eff_p.clone() };
             let init = pipeline::make_sheet_layout_guide(cols, rows, cell_w, cell_h, ref_anchor_im.as_ref(), white);
             let raw = if cfg.comfy.mode == ConnectionMode::Mock {
-                let row_raw = mock::generate_sheet(&eff_p, (b - a) as u32, (b - a) as u32 * 128, 128, Some(seed));
+                let row_raw = mock::generate_sheet(&pass_prompt, (b - a) as u32, (b - a) as u32 * 128, 128, Some(seed));
                 let row_cells = pipeline::slice_grid_cells(&row_raw, (b - a) as u32, 1);
                 pipeline::compose_grid_plate(&row_cells, cols, rows, cols * cell_w, rows * cell_h, [255, 255, 255], 0.72, "bottom_center")
             } else {
@@ -2867,7 +2889,7 @@ impl StudioService {
                     .run_image_gen_with_guide(
                         &cfg,
                         WorkflowParams {
-                            prompt: eff_p.clone(),
+                            prompt: pass_prompt.clone(),
                             width: cols * cell_w,
                             height: rows * cell_h,
                             seed,
@@ -2889,6 +2911,7 @@ impl StudioService {
             };
             raws.push(raw);
             controls.push(control);
+            pass_prompts.push(pass_prompt);
         }
         if passes.len() > 1 {
             self.comfy.set_progress(crate::comfy::JobProgress::default()).await;
@@ -2960,6 +2983,7 @@ impl StudioService {
         });
         let extra = json!({
                 "method": "keyposes", "pose_template": tpl.id, "keypose_mode": if per_pose { "per_pose" } else { "strip" },
+                "pass_prompts": pass_prompts,
                 "key_names": key_names, "holds": holds, "weapon_guide": weapon, "pose_control": use_control,
                 "grid_cols": cols, "grid_rows": rows,
                 "seed": seed, "width": sheet_img.width(), "height": sheet_img.height(),
@@ -8058,6 +8082,15 @@ mod tests {
             assert_eq!(anim["key_names"], json!(["windup", "contact", "follow-through", "recover"]));
             assert_eq!(anim["pose_control"], false);
             assert!(anim["palette_locked"].as_bool().unwrap());
+            let prompts: Vec<&str> = anim["pass_prompts"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+            if mode == "per_pose" {
+                assert_eq!(prompts.len(), 4);
+                assert!(prompts[0].contains("windup key pose") && prompts[1].contains("contact key pose"));
+                assert!(prompts.iter().all(|p| p.contains("exactly one single full-body character") && !p.contains("side by side")));
+            } else {
+                assert_eq!(prompts.len(), 1);
+                assert!(prompts[0].contains("4 completely separated full-body poses"));
+            }
         }
 
         let err = studio

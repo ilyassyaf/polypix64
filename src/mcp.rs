@@ -84,7 +84,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
             let pv = params
                 .get("protocolVersion")
                 .and_then(|v| v.as_str())
-                .unwrap_or("2024-11-05");
+                .unwrap_or("2025-03-26");
             Ok(json!({
                 "protocolVersion": pv,
                 "capabilities": {
@@ -93,7 +93,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.9.1"
+                    "version": "1.10.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -326,7 +326,13 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
             };
             let rec = ctx.studio.make_iso_tile(req).await?;
             let preview = std::fs::read(abs_path(&assets_dir, rec["preview_url"].as_str().unwrap_or(""))?)?;
-            let tile = std::fs::read(abs_path(&assets_dir, rec["tile_url"].as_str().unwrap_or(""))?)?;
+            let tile = std::fs::read(abs_path(
+                &assets_dir,
+                rec["tile_url"]
+                    .as_str()
+                    .or_else(|| rec["url"].as_str())
+                    .unwrap_or(""),
+            )?)?;
             Ok(vec![
                 img_block(&preview),
                 img_block(&tile),
@@ -932,6 +938,15 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
     }
 }
 
+fn tool_annotations(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> Value {
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    })
+}
+
 fn tool_schemas() -> Value {
     let tools = [
         ("generate_sprite", "Generate a game-ready pixel-art sprite on a real pixel grid.", json!({
@@ -951,7 +966,7 @@ fn tool_schemas() -> Value {
                 "grid_guide": { "type": "boolean" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("make_tileset", "Generate a seamless pixel-art terrain tile.", json!({
             "type": "object",
             "properties": {
@@ -963,7 +978,7 @@ fn tool_schemas() -> Value {
                 "band": { "type": "number" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("generate_autotile", "Generate a 16-tile (4-bit cardinal) or 47-tile (8-bit Blob) RPG autotile sheet with bitmask JSON and 9x7 sample mini-map preview.", json!({
             "type": "object",
             "properties": {
@@ -980,7 +995,7 @@ fn tool_schemas() -> Value {
                 "seed": { "type": "integer" },
                 "image_path": { "type": "string" }
             }
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("make_biome_tileset", "Generate a cohesive multi-tile Biome Sheet (base ground, variants, path autotile transitions, and scatter props) with biome.json, Tiled .tsx, and Godot 4 TileSet .tres.", json!({
             "type": "object",
             "properties": {
@@ -999,7 +1014,7 @@ fn tool_schemas() -> Value {
                 "seed": { "type": "integer" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("make_isometric_tile", "Generate a true 2:1 isometric diamond tile or extruded terrain block with staggered 5x5 preview, Tiled isometric .tsx, and Godot 4 isometric TileSet .tres.", json!({
             "type": "object",
             "properties": {
@@ -1015,7 +1030,7 @@ fn tool_schemas() -> Value {
                 "seed": { "type": "integer" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("animate_with_video", "Animate a sprite or scene using Wan 2.2 I2V-14B MoE (or configured custom video workflow).", json!({
             "type": "object",
             "properties": {
@@ -1027,7 +1042,7 @@ fn tool_schemas() -> Value {
                 "image_path": { "type": "string" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("animate_sprite", "Generate an animated sprite sheet + GIF + per-frame PNGs.", json!({
             "type": "object",
             "properties": {
@@ -1048,7 +1063,7 @@ fn tool_schemas() -> Value {
                 "count": { "type": "integer" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("animate_directional_pack", "Generate a 2x2 (4-dir) or 4x2 (8-dir) turnaround-seeded animation pack (1-pass grid Wan 2.2 by default, or per-dir HD) with direction tags and shared palette.", json!({
             "type": "object",
             "properties": {
@@ -1071,7 +1086,7 @@ fn tool_schemas() -> Value {
                 "seed": { "type": "integer" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("enhance_motion", "Expand a short action word into a detailed 12-principles pixel-art motion prompt.", json!({
             "type": "object",
             "properties": {
@@ -1082,7 +1097,7 @@ fn tool_schemas() -> Value {
                 "loop": { "type": "boolean" }
             },
             "required": ["motion"]
-        })),
+        }), tool_annotations(true, false, true, false)),
         ("reprocess_asset", "Zero-GPU re-process a saved raw asset with updated size, palette, chroma key, matte mask, or anti-boil.", json!({
             "type": "object",
             "properties": {
@@ -1104,7 +1119,7 @@ fn tool_schemas() -> Value {
                 "label": { "type": "string" }
             },
             "required": ["asset_id"]
-        })),
+        }), tool_annotations(false, false, false, false)),
         ("generate_turnaround", "Generate a 4-direction, 4-dir isometric, or 8-direction turnaround sheet (360° Wan 2.2 video orbit or 2x2/4x2 image grid) for characters, creatures, buildings, props, items, weapons, or vehicles.", json!({
             "type": "object",
             "properties": {
@@ -1123,7 +1138,7 @@ fn tool_schemas() -> Value {
                 "non_humanoid": { "type": "boolean" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("edit_sprite", "Repaint an existing sprite from an instruction (optional mask).", json!({
             "type": "object",
             "properties": {
@@ -1133,7 +1148,7 @@ fn tool_schemas() -> Value {
                 "mask_path": { "type": "string" }
             },
             "required": ["image_path", "instruction"]
-        })),
+        }), tool_annotations(false, false, false, true)),
         ("pixelate_image", "Convert an image file into grid-aligned pixel art.", json!({
             "type": "object",
             "properties": {
@@ -1144,7 +1159,7 @@ fn tool_schemas() -> Value {
                 "remove_bg": { "type": "boolean" }
             },
             "required": ["image_path"]
-        })),
+        }), tool_annotations(false, false, false, false)),
         ("recolour", "Re-quantize an image onto a target palette.", json!({
             "type": "object",
             "properties": {
@@ -1153,7 +1168,7 @@ fn tool_schemas() -> Value {
                 "colors": { "type": "integer" }
             },
             "required": ["image_path"]
-        })),
+        }), tool_annotations(false, false, false, false)),
         ("export_asset", "Export frames to .ase, .webp, .apng, .zip, rpgmaker_mv, rpgmaker_vxace, sheet, and atlas JSON.", json!({
             "type": "object",
             "properties": {
@@ -1165,7 +1180,7 @@ fn tool_schemas() -> Value {
                 "sync_dir": { "type": "string" }
             },
             "required": ["frame_paths"]
-        })),
+        }), tool_annotations(false, false, false, false)),
         ("save_palette", "Save a custom #rrggbb palette.", json!({
             "type": "object",
             "properties": {
@@ -1173,27 +1188,27 @@ fn tool_schemas() -> Value {
                 "colors": { "type": "array", "items": { "type": "string" } }
             },
             "required": ["name", "colors"]
-        })),
-        ("list_palettes", "List all built-in and custom palettes.", json!({ "type": "object", "properties": {} })),
-        ("list_styles", "List sprite style presets.", json!({ "type": "object", "properties": {} })),
-        ("list_presets", "List eras, views, shadings, lightings, motion, and negative presets.", json!({ "type": "object", "properties": {} })),
-        ("list_models", "List discovered ComfyUI checkpoints, UNets, LoRAs, samplers, and schedulers.", json!({ "type": "object", "properties": {} })),
-        ("get_settings", "Get current PolyPix64 configuration and pipeline defaults.", json!({ "type": "object", "properties": {} })),
+        }), tool_annotations(false, false, true, false)),
+        ("list_palettes", "List all built-in and custom palettes.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, false)),
+        ("list_styles", "List sprite style presets.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, false)),
+        ("list_presets", "List eras, views, shadings, lightings, motion, and negative presets.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, false)),
+        ("list_models", "List discovered ComfyUI checkpoints, UNets, LoRAs, samplers, and schedulers.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, true)),
+        ("get_settings", "Get current PolyPix64 configuration and pipeline defaults.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, false)),
         ("update_settings", "Update PolyPix64 configuration and pipeline defaults.", json!({
             "type": "object",
             "properties": { "patch": { "type": "object" } }
-        })),
+        }), tool_annotations(false, true, true, false)),
         ("recent_work", "List recent generated/edited/exported assets.", json!({
             "type": "object",
             "properties": { "limit": { "type": "integer" } }
-        })),
-        ("engine_status", "Check ComfyUI connection, GPU, and VRAM status.", json!({ "type": "object", "properties": {} })),
-        ("list_vfx_scripts", "List built-in and custom procedural pixelfx VFX scripts.", json!({ "type": "object", "properties": {} })),
+        }), tool_annotations(true, false, true, false)),
+        ("engine_status", "Check ComfyUI connection, GPU, and VRAM status.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, true)),
+        ("list_vfx_scripts", "List built-in and custom procedural pixelfx VFX scripts.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, false)),
         ("get_vfx_script", "Read a built-in (e.g. 'fire/campfire') or custom (e.g. 'my-spark') VFX JS script.", json!({
             "type": "object",
             "properties": { "id": { "type": "string" } },
             "required": ["id"]
-        })),
+        }), tool_annotations(true, false, true, false)),
         ("save_vfx_script", "Save or update a custom procedural pixelfx JS script in data/vfx/<id>.js.", json!({
             "type": "object",
             "properties": {
@@ -1201,12 +1216,12 @@ fn tool_schemas() -> Value {
                 "code": { "type": "string", "description": "ES module source importing from \"pixelfx\" and exporting meta + draw/create" }
             },
             "required": ["id", "code"]
-        })),
+        }), tool_annotations(false, false, true, false)),
         ("delete_vfx_script", "Delete a custom procedural VFX script from data/vfx/<id>.js.", json!({
             "type": "object",
             "properties": { "id": { "type": "string" } },
             "required": ["id"]
-        })),
+        }), tool_annotations(false, true, true, false)),
         ("render_vfx", "Render a built-in (e.g. 'impacts/hit-spark') or custom pixelfx VFX headlessly (no browser, no GPU) to a sprite sheet PNG + Phaser atlas JSON + WebP & GIF previews in data/vfx_renders/NAME/.", json!({
             "type": "object",
             "properties": {
@@ -1227,7 +1242,7 @@ fn tool_schemas() -> Value {
                 "split_frames": { "type": "boolean", "description": "Also write per-frame PNGs" }
             },
             "required": ["id"]
-        })),
+        }), tool_annotations(false, false, true, false)),
         ("build_game", "Build every asset in a game manifest (YAML: game defaults + characters, sprites, tilesets, vfx, sfx, and per-frame events binding vfx/sfx to animations). Unchanged entries are reused from cache. Writes game_index.json for engines.", json!({
             "type": "object",
             "properties": {
@@ -1238,8 +1253,8 @@ fn tool_schemas() -> Value {
                 "only": { "type": "array", "items": { "type": "string" }, "description": "Ids to rebuild; others reused from cache" },
                 "check": { "type": "boolean", "description": "Validate only" }
             }
-        })),
-        ("list_sfx_presets", "List zero-GPU procedural SFX presets and sound effects saved in data/sfx/.", json!({ "type": "object", "properties": {} })),
+        }), tool_annotations(false, true, true, true)),
+        ("list_sfx_presets", "List zero-GPU procedural SFX presets and sound effects saved in data/sfx/.", json!({ "type": "object", "properties": {} }), tool_annotations(true, false, true, false)),
         ("generate_sfx", "Generate zero-GPU procedural retro sound effects (16-bit WAV) from a prompt or preset and save them to data/sfx/<id>.wav with a params .json. Reuse params + seed to reproduce or tweak a sound.", json!({
             "type": "object",
             "properties": {
@@ -1252,7 +1267,7 @@ fn tool_schemas() -> Value {
                 "params": { "type": "object", "description": "SfxParams fields to override (wave, base_freq, freq_slide, duty, attack, sustain, punch, decay, lpf, hpf, bitcrush, ...)" },
                 "id": { "type": "string", "description": "Save id (lowercase slug); defaults to a slug of the prompt" }
             }
-        })),
+        }), tool_annotations(false, false, false, false)),
         ("generate_character_pack", "One-prompt full character pack: neutral anchor + directional turnaround + hybrid idle/walk/attack animations + index.json & zip.", json!({
             "type": "object",
             "properties": {
@@ -1280,13 +1295,18 @@ fn tool_schemas() -> Value {
                 "non_humanoid": { "type": "boolean" }
             },
             "required": ["prompt"]
-        })),
+        }), tool_annotations(false, false, false, true)),
     ];
 
     Value::Array(
         tools
             .into_iter()
-            .map(|(name, desc, schema)| json!({ "name": name, "description": desc, "inputSchema": schema }))
+            .map(|(name, desc, schema, annotations)| json!({
+                "name": name,
+                "description": desc,
+                "inputSchema": schema,
+                "annotations": annotations,
+            }))
             .collect(),
     )
 }
@@ -1495,5 +1515,92 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(cp["result"]["isError"], false);
+    }
+
+    #[tokio::test]
+    async fn all_33_tools_declare_full_mcp_annotations() {
+        let (ctx, _dir) = test_ctx();
+        let list = handle_rpc(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}), &ctx)
+            .await
+            .unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 33);
+
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let ann = tool["annotations"].as_object().unwrap_or_else(|| panic!("{name} missing annotations"));
+            for key in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+                assert!(ann.get(key).and_then(Value::as_bool).is_some(), "{name} missing boolean {key}");
+            }
+        }
+
+        let by_name = |target: &str| {
+            tools
+                .iter()
+                .find(|t| t["name"] == target)
+                .unwrap_or_else(|| panic!("missing tool {target}"))["annotations"]
+                .clone()
+        };
+
+        for ro in [
+            "enhance_motion",
+            "list_palettes",
+            "list_styles",
+            "list_presets",
+            "list_models",
+            "get_settings",
+            "recent_work",
+            "engine_status",
+            "list_vfx_scripts",
+            "get_vfx_script",
+            "list_sfx_presets",
+        ] {
+            let a = by_name(ro);
+            assert_eq!(a["readOnlyHint"], true, "{ro}");
+            assert_eq!(a["destructiveHint"], false, "{ro}");
+        }
+
+        let del = by_name("delete_vfx_script");
+        assert_eq!(del["destructiveHint"], true);
+        assert_eq!(del["readOnlyHint"], false);
+    }
+
+    #[tokio::test]
+    async fn mcp_all_remaining_tools_smoke_coverage() {
+        let (ctx, tmp) = test_ctx();
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([64, 160, 240, 255]));
+        let sample_png = tmp.path().join("sample.png");
+        img.save(&sample_png).unwrap();
+        let sample_str = sample_png.display().to_string();
+        let sync_dir = tmp.path().join("sync");
+
+        let calls: Vec<(&str, Value)> = vec![
+            ("make_tileset", json!({"prompt": "mossy cobble", "size": 32})),
+            ("generate_autotile", json!({"prompt": "meadow grass", "layout": "16", "size": 32})),
+            ("make_biome_tileset", json!({"prompt": "forest floor", "size": 32, "layout": "16", "variants": 1, "props": 1})),
+            ("make_isometric_tile", json!({"prompt": "stone block", "size": 32, "thickness": 8})),
+            ("animate_with_video", json!({"prompt": "knight walk", "motion": "walk", "frames": 4, "size": 32, "image_path": sample_str})),
+            ("animate_sprite", json!({"prompt": "slime hop", "motion": "idle", "frames": 4, "size": 32})),
+            ("generate_turnaround", json!({"prompt": "forest ranger", "directions": 4, "mode": "image_grid", "size": 32})),
+            ("edit_sprite", json!({"image_path": sample_str, "instruction": "add gold trim"})),
+            ("pixelate_image", json!({"image_path": sample_str, "width": 16, "colors": 8})),
+            ("recolour", json!({"image_path": sample_str, "palette": "pico8", "colors": 8})),
+            ("export_asset", json!({"frame_paths": [sample_str], "format": "zip", "name": "mcp-export", "sync_dir": sync_dir.display().to_string()})),
+            ("save_palette", json!({"name": "mcp-test-pal", "colors": ["#000000", "#ffffff"]})),
+            ("list_styles", json!({})),
+            ("list_models", json!({})),
+            ("update_settings", json!({"patch": {"default_fps": 12}})),
+            ("recent_work", json!({"limit": 5})),
+        ];
+
+        for (idx, (tool, arguments)) in calls.into_iter().enumerate() {
+            let res = handle_rpc(
+                json!({"jsonrpc": "2.0", "id": 100 + idx, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(res["result"]["isError"], false, "{tool} failed: {res}");
+        }
     }
 }

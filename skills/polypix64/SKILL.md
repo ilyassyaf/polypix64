@@ -18,7 +18,7 @@ Use PolyPix64's local MCP server (`polypix64 mcp`, 33 tools + `polypix64://guide
 ## Prerequisites & Install (Standalone)
 
 If `polypix64` is not yet installed in your environment:
-- **Prebuilt Binary**: Download the latest release from [GitHub Releases](https://github.com/ilyassyaf/polypix64/releases/latest) (`polypix64-v1.9.1-windows-x86_64.exe` or platform build) and place `polypix64` on your `PATH`.
+- **Prebuilt Binary**: Download the latest release from [GitHub Releases](https://github.com/ilyassyaf/polypix64/releases/latest) (`polypix64-v1.10.0-windows-x86_64.exe` or platform build) and place `polypix64` on your `PATH`.
 - **Build from Source (Rust)**:
   ```bash
   git clone https://github.com/ilyassyaf/polypix64.git

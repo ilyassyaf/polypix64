@@ -14,6 +14,7 @@ mod pp64;
 mod prompt;
 mod server;
 mod studio;
+mod sfx;
 mod vfx;
 
 use crate::comfy::ComfyManager;
@@ -75,9 +76,11 @@ enum Commands {
     Health,
     /// Manage built-in and custom procedural VFX scripts
     Vfx(VfxArgs),
+    /// Generate zero-GPU procedural retro sound effects (WAV)
+    Sfx(SfxArgs),
     /// One-prompt full character pack: neutral anchor + turnaround + idle/walk/attack + index.json & zip
     CharacterPack(CharacterPackArgs),
-    /// Start the stdio MCP JSON-RPC server (29 tools + polypix64://guide)
+    /// Start the stdio MCP JSON-RPC server (31 tools + polypix64://guide)
     Mcp(McpArgs),
 }
 
@@ -417,6 +420,49 @@ enum VfxAction {
     },
 }
 
+#[derive(Args, Debug)]
+struct SfxArgs {
+    #[command(subcommand)]
+    action: SfxAction,
+}
+
+#[derive(Subcommand, Debug)]
+enum SfxAction {
+    /// List built-in SFX presets
+    Presets,
+    /// List sound effects saved in data/sfx/
+    List,
+    /// Generate a sound effect from a prompt, a preset, or a params JSON file
+    Gen {
+        /// Free-text description, e.g. "deep 8-bit explosion"
+        prompt: Option<String>,
+        /// Preset id (see `polypix64 sfx presets`); overrides prompt matching
+        #[arg(long)]
+        preset: Option<String>,
+        /// Seed for reproducible output (random if omitted)
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Number of variants (consecutive seeds), 1-16
+        #[arg(long, default_value_t = 1)]
+        variants: u32,
+        /// How far variants stray from the preset, 0-1
+        #[arg(long)]
+        variation: Option<f32>,
+        /// 11025, 22050, 32000, 44100 or 48000
+        #[arg(long)]
+        sample_rate: Option<u32>,
+        /// JSON file with SfxParams fields to override
+        #[arg(long)]
+        params: Option<PathBuf>,
+        /// Output .wav path (variants get _1, _2, ...). Omit to save into data/sfx/
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Id to save under in data/sfx/ (defaults to a slug of the prompt or preset)
+        #[arg(long)]
+        id: Option<String>,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     // Route logs to stderr so stdout remains clean for CLI JSON and MCP stdio.
@@ -496,6 +542,79 @@ async fn main() -> anyhow::Result<()> {
                 VfxAction::Delete { id } => {
                     let ok = vfx::delete_custom_script(&vfx_dir, &id)?;
                     println!("{}", json!({ "ok": ok, "id": id }));
+                    Ok(())
+                }
+            }
+        }
+        Commands::Sfx(args) => {
+            let sfx_dir = cfg.data_dir_path().join("sfx");
+            match args.action {
+                SfxAction::Presets => {
+                    println!("Built-in SFX presets ({}):", sfx::PRESETS.len());
+                    for p in sfx::PRESETS {
+                        println!("  {:<10} [{:<11}] {}", p.id, p.category, p.desc);
+                    }
+                    Ok(())
+                }
+                SfxAction::List => {
+                    let items = sfx::list_saved(&sfx_dir);
+                    println!("Saved SFX in {} ({}):", sfx_dir.display(), items.len());
+                    for it in items {
+                        println!(
+                            "  {:<32} [{:<10}] {:.2}s",
+                            it["id"].as_str().unwrap_or(""),
+                            it["preset"].as_str().unwrap_or(""),
+                            it["duration_s"].as_f64().unwrap_or(0.0)
+                        );
+                    }
+                    Ok(())
+                }
+                SfxAction::Gen { prompt, preset, seed, variants, variation, sample_rate, params, out, id } => {
+                    let params = match params {
+                        Some(path) => Some(serde_json::from_slice::<Value>(&std::fs::read(&path)?)?),
+                        None => None,
+                    };
+                    let req = sfx::SfxRequest {
+                        prompt: prompt.clone(),
+                        preset: preset.clone(),
+                        seed,
+                        variants: Some(variants),
+                        variation,
+                        sample_rate,
+                        params,
+                    };
+                    let results = sfx::generate(&req)?;
+                    let many = results.len() > 1;
+                    for (i, r) in results.iter().enumerate() {
+                        let suffix = if many { format!("_{}", i + 1) } else { String::new() };
+                        let written = match &out {
+                            Some(path) => {
+                                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("sfx");
+                                let target = path.with_file_name(format!("{stem}{suffix}.wav"));
+                                if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                                    std::fs::create_dir_all(parent)?;
+                                }
+                                std::fs::write(&target, &r.wav)?;
+                                std::fs::write(target.with_extension("json"), serde_json::to_vec_pretty(&r.params)?)?;
+                                target.display().to_string()
+                            }
+                            None => {
+                                let base = id.clone().unwrap_or_else(|| {
+                                    sfx::slug_from(prompt.as_deref().unwrap_or(&r.preset))
+                                });
+                                let sid = format!("{base}{}", suffix.replace('_', "-"));
+                                let saved = sfx::save_sfx(&sfx_dir, &sid, r, prompt.as_deref())?;
+                                saved["wav"].as_str().unwrap_or_default().to_string()
+                            }
+                        };
+                        println!(
+                            "{written}  preset={} seed={} {:.2}s{}",
+                            r.preset,
+                            r.params.seed,
+                            r.duration_s,
+                            if r.modifiers.is_empty() { String::new() } else { format!(" [{}]", r.modifiers.join(", ")) }
+                        );
+                    }
                     Ok(())
                 }
             }

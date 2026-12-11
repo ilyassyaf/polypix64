@@ -856,6 +856,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/vfx/scripts", get(api_vfx_list_scripts).post(api_vfx_save_script))
         .route("/api/vfx/scripts/{id}", get(api_vfx_get_script).delete(api_vfx_delete_script))
         .route("/api/vfx/save", post(api_vfx_save))
+        .route("/api/sfx/presets", get(api_sfx_presets))
+        .route("/api/sfx/generate", post(api_sfx_generate))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .route(
             "/api/projects/import-pp64",
@@ -2264,6 +2266,55 @@ async fn api_get_project(
     Ok(Json(v))
 }
 
+async fn api_sfx_presets(State(st): State<AppState>) -> Json<Value> {
+    let dir = st.config.read().await.data_dir_path().join("sfx");
+    Json(json!({
+        "presets": crate::sfx::preset_catalog_json(),
+        "saved": crate::sfx::list_saved(&dir),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SfxGenerateIn {
+    #[serde(flatten)]
+    pub request: crate::sfx::SfxRequest,
+    /// When set, also save each variant to data/sfx/<save_id>[-N].wav
+    #[serde(default)]
+    pub save_id: Option<String>,
+}
+
+/// Generate procedural SFX. Returns base64 WAVs so the Studio can play them
+/// without a round-trip to disk.
+async fn api_sfx_generate(
+    State(st): State<AppState>,
+    Json(body): Json<SfxGenerateIn>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let bad = |e: anyhow::Error| (StatusCode::BAD_REQUEST, Json(json!({ "detail": e.to_string() })));
+    let req = body.request.clone();
+    let results = tokio::task::spawn_blocking(move || crate::sfx::generate(&req))
+        .await
+        .map_err(|e| bad(e.into()))?
+        .map_err(bad)?;
+    let dir = st.config.read().await.data_dir_path().join("sfx");
+    let many = results.len() > 1;
+    let mut items = Vec::with_capacity(results.len());
+    for (i, r) in results.iter().enumerate() {
+        let mut item = json!({
+            "preset": r.preset,
+            "modifiers": r.modifiers,
+            "duration_s": r.duration_s,
+            "params": r.params,
+            "wav_b64": base64::engine::general_purpose::STANDARD.encode(&r.wav),
+        });
+        if let Some(base) = &body.save_id {
+            let sid = if many { format!("{base}-{}", i + 1) } else { base.clone() };
+            item["saved"] = crate::sfx::save_sfx(&dir, &sid, r, body.request.prompt.as_deref()).map_err(bad)?;
+        }
+        items.push(item);
+    }
+    Ok(Json(json!({ "items": items })))
+}
+
 async fn api_vfx_catalog(State(st): State<AppState>) -> Json<Value> {
     let dir = st.config.read().await.vfx_dir_path();
     Json(json!({
@@ -2402,6 +2453,39 @@ mod tests {
         assert_eq!(get("/files/paperfox/source.png").await.unwrap().status(), StatusCode::NOT_FOUND);
         let (status, _) = post_json(&app, "/api/assets/paperfox/versions/1/activate", json!({})).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn sfx_routes_generate_and_save() {
+        let (st, _temp) = test_state(ConnectionMode::Mock);
+        let sfx_dir = st.config.read().await.data_dir_path().join("sfx");
+        let app = build_router(st);
+        let (status, val) = post_json(
+            &app,
+            "/api/sfx/generate",
+            json!({ "prompt": "deep explosion", "seed": 3, "variants": 2, "save_id": "boom" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let items = val["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["preset"], "explosion");
+        let wav = base64::engine::general_purpose::STANDARD
+            .decode(items[0]["wav_b64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert!(sfx_dir.join("boom-1.wav").exists() && sfx_dir.join("boom-2.json").exists());
+        let (status, _) = post_json(&app, "/api/sfx/generate", json!({ "preset": "nope" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/sfx/presets").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let val: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(val["presets"].as_array().unwrap().len(), crate::sfx::PRESETS.len());
+        assert_eq!(val["saved"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

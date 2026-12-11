@@ -1071,7 +1071,7 @@ fn tool_schemas() -> Value {
                 "pose_template": { "type": "string", "enum": ["slash", "thrust", "overhead", "cast", "hurt"], "description": "Key-pose animation: authored skeletons drive the Z-Image Fun ControlNet (needs the controlnet patch); frames = key poses, holds set timing" },
                 "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
                 "weapon_guide": { "type": "boolean" },
-                "reference_cell": { "type": "boolean", "description": "Key poses with a source sprite: lock the sprite in a first cell so every pose copies its look (default true)" }
+                "reference_cell": { "type": "boolean", "description": "Key poses with a source sprite: experimental, lock the sprite in a first cell beside the poses (default false)" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),

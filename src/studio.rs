@@ -199,7 +199,7 @@ pub struct AnimateReq {
     /// Override the template's weapon line in the pose guide.
     pub weapon_guide: Option<bool>,
     /// With an anchor sprite and pose control: put the anchor in a locked
-    /// first cell so the pose cells copy its look (default on).
+    /// first cell beside the pose cells (experimental, default off).
     pub reference_cell: Option<bool>,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
@@ -2742,13 +2742,14 @@ impl StudioService {
         let (cols, rows) = if per_pose { (1, 1) } else { poses::key_grid(n) };
         let ref_anchor_im = req.ref_image_bytes.as_ref().and_then(|b| pipeline::decode(b).ok());
         let use_control = !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock) && !s.controlnet_patch.trim().is_empty();
-        // In-context identity: the anchor sits in a locked first cell (noise
-        // mask keeps it) and the pose cells are drawn beside it, so a Krea
-        // anchor's armor and proportions carry over to the Z-Image pose pass.
+        // Opt-in in-context identity: the anchor sits in a locked first cell
+        // (noise mask keeps it) and the pose cells are drawn beside it. Off by
+        // default: on the GPU (Krea anchor, Z-Image pose pass) it flattened the
+        // figures into plain silhouettes and pulled in background clutter.
         // Mock runs exercise the same layout so tests cover the crop.
         let ref_cell = ref_anchor_im.is_some()
             && rows == 1
-            && req.reference_cell.unwrap_or(true)
+            && req.reference_cell.unwrap_or(false)
             && (use_control || cfg.comfy.mode == ConnectionMode::Mock);
         let cue_list = keys
             .iter()

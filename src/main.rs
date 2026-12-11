@@ -196,6 +196,21 @@ struct AnimateArgs {
     /// side or front (used by key-pose skeletons)
     #[arg(long, default_value = "side")]
     view: String,
+    /// --video: start from this asset id (e.g. a character pack anchor)
+    #[arg(long)]
+    source: Option<String>,
+    /// --video: start from this image file
+    #[arg(long)]
+    init_image: Option<PathBuf>,
+    /// --video: use this exact Wan prompt instead of the built one
+    #[arg(long)]
+    video_prompt: Option<String>,
+    /// --video: negative prompt override
+    #[arg(long)]
+    video_negative: Option<String>,
+    /// --video: play once (attacks) instead of looping
+    #[arg(long)]
+    no_loop: bool,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -257,7 +272,8 @@ struct CharacterPackArgs {
     #[arg(long)]
     no_video_walk: bool,
     /// Attack/cast/hurt animation: keyposes (skeleton + ControlNet), prompt
-    /// (same key poses from written cues, drawn by the anchor model) or sheet
+    /// (same key poses from written cues, drawn by the anchor model), video
+    /// (Wan 2.2 image-to-video from the anchor) or sheet
     #[arg(long, default_value = "keyposes")]
     attack_mode: String,
     /// Image model for the neutral anchor: z_image or krea2
@@ -870,10 +886,19 @@ async fn main() -> anyhow::Result<()> {
                         anchor: args.anchor,
                         impact: !args.no_impact,
                         stabilize: !args.no_stabilize,
-                        loop_lock: args.loop_lock,
+                        loop_lock: args.loop_lock && !args.no_loop,
+                        loop_anim: !args.no_loop,
                         anti_boil: args.anti_boil,
                         non_humanoid: args.non_humanoid,
                         count: args.count,
+                        view: args.view.clone(),
+                        source_asset_id: args.source.clone(),
+                        init_bytes: match args.init_image.as_ref() {
+                            Some(p) => Some(std::fs::read(p)?),
+                            None => None,
+                        },
+                        custom_prompt: args.video_prompt.clone().unwrap_or_default(),
+                        negative_prompt: args.video_negative.clone(),
                         ..Default::default()
                     })
                     .await?

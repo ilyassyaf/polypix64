@@ -297,7 +297,8 @@ pub struct CharacterPackReq {
     pub anti_boil: f32,
     /// `keyposes` (authored skeletons + ControlNet, falls back to the layout
     /// sheet if it fails), `prompt` (same keys from written cues only, drawn
-    /// by the anchor's model) or `sheet` (layout-guide sheet only).
+    /// by the anchor's model), `video` (Wan 2.2 image-to-video from the
+    /// anchor) or `sheet` (layout-guide sheet only).
     pub attack_mode: String,
     pub keypose_mode: String,
     /// Image model for the neutral anchor (`krea2` / `z_image`); key-pose and
@@ -6872,7 +6873,10 @@ impl StudioService {
             };
 
             let attack_mode = req.attack_mode.trim().to_ascii_lowercase();
-            let use_keyposes = (is_attack || act == "hurt") && attack_mode != "sheet";
+            let action_anim = is_attack || act == "hurt";
+            // `video`: Wan 2.2 image-to-video from the anchor, like walks.
+            let video_action = action_anim && attack_mode == "video";
+            let use_keyposes = action_anim && attack_mode != "sheet" && !video_action;
             // `prompt`: the same key poses from written cues only, drawn by the
             // anchor's model (no skeleton, no Z-Image, no refine pass).
             let prompt_keys = attack_mode == "prompt";
@@ -6913,7 +6917,7 @@ impl StudioService {
 
             let (rec, method) = if let Some(r) = keypose_rec {
                 (r, if prompt_keys { "prompt_keys" } else { "keyposes" })
-            } else if is_walk && req.use_video_for_walk {
+            } else if (is_walk && req.use_video_for_walk) || video_action {
                 // Video models receive ONLY the clean neutral anchor (never grid guides).
                 let v = self
                     .animate_video(VideoReq {
@@ -6930,7 +6934,9 @@ impl StudioService {
                         era: req.era.clone(),
                         init_bytes: Some(anchor_bytes.clone()),
                         source_asset_id: anchor_id.clone(),
-                        loop_anim: true,
+                        // Attacks play once and end back at the ready stance.
+                        loop_anim: !video_action,
+                        loop_lock: !video_action,
                         keep_palette: true,
                         anti_boil: req.anti_boil,
                         non_humanoid: req.non_humanoid,
@@ -8781,6 +8787,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cp["animations"]["attack"]["method"], "prompt_keys");
+
+        let cp = studio
+            .generate_character_pack(CharacterPackReq {
+                prompt: "ember knight".into(),
+                actions: vec!["attack".into()],
+                size: 32,
+                attack_mode: "video".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(cp["animations"]["attack"]["method"], "video");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

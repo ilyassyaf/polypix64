@@ -207,6 +207,9 @@ pub struct PipelineSettings {
     pub custom_save_node: String,
     pub custom_video_workflow_json: String,
     pub custom_video_save_node: String,
+    /// Z-Image Fun ControlNet Union patch (models/model_patches) used by key-pose animation.
+    pub controlnet_patch: String,
+    pub controlnet_strength: f64,
 }
 
 impl Default for PipelineSettings {
@@ -253,6 +256,8 @@ impl Default for PipelineSettings {
             custom_save_node: String::new(),
             custom_video_workflow_json: String::new(),
             custom_video_save_node: String::new(),
+            controlnet_patch: "Z-Image-Turbo-Fun-Controlnet-Union.safetensors".to_string(),
+            controlnet_strength: 0.75,
         }
     }
 }
@@ -524,6 +529,12 @@ impl AppConfig {
         }
         if let Some(v) = map.get("video_lora_strength").and_then(|v| v.as_f64()) {
             self.pipeline.video_lora_strength = v.clamp(-2.0, 2.0);
+        }
+        if let Some(v) = map.get("controlnet_patch").and_then(|v| v.as_str()) {
+            self.pipeline.controlnet_patch = v.to_string();
+        }
+        if let Some(v) = map.get("controlnet_strength").and_then(|v| v.as_f64()) {
+            self.pipeline.controlnet_strength = v.clamp(0.0, 2.0);
         }
         if let Some(v) = map.get("color_space").and_then(|v| v.as_str()) {
             if matches!(v, "oklab" | "rgb") {

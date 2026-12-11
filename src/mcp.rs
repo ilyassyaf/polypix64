@@ -364,6 +364,9 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                 layout_guide: b_opt(&args, "layout_guide").unwrap_or(false),
+                pose_template: s_opt(&args, "pose_template").unwrap_or_default(),
+                keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
+                weapon_guide: b_opt(&args, "weapon_guide"),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
@@ -408,6 +411,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 use_video_for_walk: b_opt(&args, "use_video_for_walk").unwrap_or(true),
                 layout_guide: b_opt(&args, "layout_guide").unwrap_or(true),
                 grid_guide: b_opt(&args, "grid_guide").unwrap_or(true),
+                attack_mode: s_opt(&args, "attack_mode").unwrap_or_else(|| "keyposes".into()),
+                keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
                 source_asset_id: s_opt(&args, "source_asset_id"),
                 image_bytes,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
@@ -1060,7 +1065,11 @@ fn tool_schemas() -> Value {
                 "anti_boil": { "type": "number" },
                 "non_humanoid": { "type": "boolean" },
                 "layout_guide": { "type": "boolean" },
-                "count": { "type": "integer" }
+                "count": { "type": "integer" },
+                "view": { "type": "string", "enum": ["side", "front"] },
+                "pose_template": { "type": "string", "enum": ["slash", "thrust", "overhead", "cast", "hurt"], "description": "Key-pose animation: authored skeletons drive the Z-Image Fun ControlNet (needs the controlnet patch); frames = key poses, holds set timing" },
+                "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
+                "weapon_guide": { "type": "boolean" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),
@@ -1292,7 +1301,9 @@ fn tool_schemas() -> Value {
                 "layout_guide": { "type": "boolean" },
                 "grid_guide": { "type": "boolean" },
                 "image_path": { "type": "string" },
-                "non_humanoid": { "type": "boolean" }
+                "non_humanoid": { "type": "boolean" },
+                "attack_mode": { "type": "string", "enum": ["keyposes", "sheet"], "description": "keyposes (default): authored key-pose skeletons drive the ControlNet for attack/cast/hurt; sheet: legacy layout-guide sheet" },
+                "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),

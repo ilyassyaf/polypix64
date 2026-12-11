@@ -330,6 +330,26 @@
           <label class="field"><span class="label">Era</span><select id="animEra"></select></label>
           <label class="field"><span class="label">Seed</span><input id="animSeed" placeholder="random" inputmode="numeric" /></label>
         </div>
+        <div class="row2">
+          <label class="field" title="Authored key-pose skeletons (windup, contact, follow-through, recover) drive the Z-Image Fun ControlNet; holds set the timing. Uses View for side/front and From Canvas as the character anchor.">
+            <span class="label">Key poses</span>
+            <select id="animPoseTemplate">
+              <option value="">off (free motion)</option>
+              <option value="slash">sword slash</option>
+              <option value="thrust">thrust / stab</option>
+              <option value="overhead">overhead smash</option>
+              <option value="cast">spell cast</option>
+              <option value="hurt">hurt / knockback</option>
+            </select>
+          </label>
+          <label class="field" title="strip: all key poses in one pass (most consistent look) · per pose: one pass per key">
+            <span class="label">Key-pose pass</span>
+            <select id="animKeyposeMode">
+              <option value="strip">strip (1 pass)</option>
+              <option value="per_pose">per pose</option>
+            </select>
+          </label>
+        </div>
         <div class="toggles">
           <label class="check" title="Generate a 4×2 / 5×2 cell layout canvas guide for crisp Idle &amp; Attack image sheets"><input type="checkbox" id="animLayoutGuide" /> layout guide (sheet)</label>
           <label class="check" title="Lock non-humanoid creature/object anatomy to prevent bipedal human morphing"><input type="checkbox" id="animNonHumanoid" /> non-humanoid</label>
@@ -415,6 +435,7 @@
           <div class="toggles">
             <label class="check"><input type="checkbox" id="cpVideoWalk" checked /> Video for Walk</label>
             <label class="check"><input type="checkbox" id="cpLayoutGuide" checked /> Layout Guide (Idle/Attack)</label>
+            <label class="check" title="Attack / cast / hurt from authored key-pose skeletons + Fun ControlNet (falls back to the layout sheet if the ControlNet patch is missing)"><input type="checkbox" id="cpKeyposes" checked /> Key-Pose Attack</label>
             <label class="check"><input type="checkbox" id="cpFromCanvas" /> From Canvas Anchor</label>
           </div>
           <div id="charPackExportLinks" class="row2" style="margin-top:4px" hidden>

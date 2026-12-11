@@ -459,6 +459,9 @@ pub struct AnimateIn {
     pub anti_boil: f32,
     pub non_humanoid: bool,
     pub layout_guide: bool,
+    pub pose_template: String,
+    pub keypose_mode: String,
+    pub weapon_guide: Option<bool>,
     pub image_b64: Option<String>,
 }
 
@@ -500,6 +503,9 @@ impl Default for AnimateIn {
             anti_boil: 0.0,
             non_humanoid: false,
             layout_guide: false,
+            pose_template: String::new(),
+            keypose_mode: "strip".into(),
+            weapon_guide: None,
             image_b64: None,
         }
     }
@@ -532,6 +538,8 @@ pub struct CharacterPackIn {
     pub image_b64: Option<String>,
     pub non_humanoid: bool,
     pub anti_boil: f32,
+    pub attack_mode: String,
+    pub keypose_mode: String,
 }
 
 impl Default for CharacterPackIn {
@@ -561,6 +569,8 @@ impl Default for CharacterPackIn {
             image_b64: None,
             non_humanoid: false,
             anti_boil: 0.25,
+            attack_mode: "keyposes".into(),
+            keypose_mode: "strip".into(),
         }
     }
 }
@@ -819,6 +829,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/engine/cancel", post(api_cancel_engine))
         .route("/api/prompt/preview", post(api_prompt_preview))
         .route("/api/prompt/enhance-motion", post(api_enhance_motion))
+        .route("/api/pose-templates", get(api_pose_templates))
         .route("/api/palettes", post(api_create_palette))
         .route("/api/palettes/{pid}", delete(api_delete_palette))
         .route("/api/palettes/import", post(api_import_palette))
@@ -1262,6 +1273,10 @@ async fn api_generate(
     st.studio.generate_sprite(body).await.map(Json).map_err(err500)
 }
 
+async fn api_pose_templates() -> Json<Value> {
+    Json(json!({ "templates": crate::poses::templates_json() }))
+}
+
 async fn api_animate(
     State(st): State<AppState>,
     Json(body): Json<AnimateIn>,
@@ -1310,6 +1325,9 @@ async fn api_animate(
             anti_boil: body.anti_boil,
             non_humanoid: body.non_humanoid,
             layout_guide: body.layout_guide,
+            pose_template: body.pose_template,
+            keypose_mode: body.keypose_mode,
+            weapon_guide: body.weapon_guide,
             ref_image_bytes,
         })
         .await
@@ -1354,6 +1372,8 @@ async fn api_character_pack(
             image_bytes,
             non_humanoid: body.non_humanoid,
             anti_boil: body.anti_boil,
+            attack_mode: body.attack_mode,
+            keypose_mode: body.keypose_mode,
         })
         .await
         .map(Json)

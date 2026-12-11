@@ -132,6 +132,16 @@ pub const MODEL_CATALOG: &[ModelCatalogItem] = &[
         description: "Pixel-art sprite animation LoRA for Wan 2.2 I2V-14B",
     },
     ModelCatalogItem {
+        id: "z_image_fun_controlnet_union",
+        name: "Z-Image-Turbo Fun ControlNet Union (Key-Pose Animation)",
+        filename: "Z-Image-Turbo-Fun-Controlnet-Union.safetensors",
+        folder: "model_patches",
+        size_hint: "~3 GB",
+        required: false,
+        url: "https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union/resolve/main/Z-Image-Turbo-Fun-Controlnet-Union.safetensors",
+        description: "Pose/canny/depth control patch; drives key-pose attack, cast and hurt animations from authored skeletons",
+    },
+    ModelCatalogItem {
         id: "ben3_onnx",
         name: "BEN3 AI Background Eraser (FP16 ONNX, Browser WebGPU)",
         filename: "ben3_model_fp16.onnx",

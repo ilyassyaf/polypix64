@@ -16,6 +16,7 @@ use crate::exporters;
 use crate::mock;
 use crate::palettes::get_palette;
 use crate::pipeline;
+use crate::poses;
 use crate::prompt;
 use anyhow::{bail, Result};
 use image::imageops::{self, FilterType};
@@ -190,6 +191,13 @@ pub struct AnimateReq {
     pub anti_boil: f32,
     pub non_humanoid: bool,
     pub layout_guide: bool,
+    /// Key-pose template id (`slash`, `thrust`, `overhead`, `cast`, `hurt`).
+    /// When set, poses come from authored skeletons via the Fun ControlNet.
+    pub pose_template: String,
+    /// `strip` (all keys in one pass, consistent look) or `per_pose`.
+    pub keypose_mode: String,
+    /// Override the template's weapon line in the pose guide.
+    pub weapon_guide: Option<bool>,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
 }
@@ -232,6 +240,9 @@ impl Default for AnimateReq {
             anti_boil: 0.0,
             non_humanoid: false,
             layout_guide: false,
+            pose_template: String::new(),
+            keypose_mode: "strip".into(),
+            weapon_guide: None,
             ref_image_bytes: None,
         }
     }
@@ -265,6 +276,10 @@ pub struct CharacterPackReq {
     pub image_bytes: Option<Vec<u8>>,
     pub non_humanoid: bool,
     pub anti_boil: f32,
+    /// `keyposes` (authored skeletons + ControlNet, falls back to the layout
+    /// sheet if it fails) or `sheet` (layout-guide sheet only).
+    pub attack_mode: String,
+    pub keypose_mode: String,
 }
 
 impl Default for CharacterPackReq {
@@ -294,6 +309,8 @@ impl Default for CharacterPackReq {
             image_bytes: None,
             non_humanoid: false,
             anti_boil: 0.25,
+            attack_mode: "keyposes".into(),
+            keypose_mode: "strip".into(),
         }
     }
 }
@@ -1294,6 +1311,7 @@ impl StudioService {
                     scheduler: req.scheduler.clone(),
                     shift: None,
                     negative_prompt: req.negative_prompt.clone(),
+                    ..Default::default()
                 },
                 grid_init.as_ref(),
             )
@@ -1446,6 +1464,7 @@ impl StudioService {
                     scheduler: None,
                     shift: None,
                     negative_prompt: req.negative_prompt.clone(),
+                    ..Default::default()
                 },
             )
             .await?;
@@ -1566,6 +1585,7 @@ impl StudioService {
                         scheduler: None,
                         shift: None,
                         negative_prompt: req.negative_prompt.clone(),
+                        ..Default::default()
                     },
                 )
                 .await?;
@@ -1741,6 +1761,7 @@ impl StudioService {
                         scheduler: None,
                         shift: None,
                         negative_prompt: req.negative_prompt.clone(),
+                        ..Default::default()
                     },
                 )
                 .await?;
@@ -1788,6 +1809,7 @@ impl StudioService {
                     scheduler: None,
                     shift: None,
                     negative_prompt: req.negative_prompt.clone(),
+                    ..Default::default()
                 },
             )
             .await?
@@ -1979,6 +2001,7 @@ impl StudioService {
                                 scheduler: None,
                                 shift: None,
                                 negative_prompt: neg,
+                                ..Default::default()
                             },
                         )
                         .await?;
@@ -2295,6 +2318,7 @@ impl StudioService {
                     scheduler: None,
                     shift: None,
                     negative_prompt: req.negative_prompt.clone(),
+                    ..Default::default()
                 },
             );
             let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
@@ -2378,6 +2402,9 @@ impl StudioService {
     }
 
     pub async fn animate(&self, req: AnimateReq) -> Result<Value> {
+        if !req.pose_template.trim().is_empty() {
+            return self.animate_keyposes(req).await;
+        }
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
         let data_dir = cfg.data_dir_path();
@@ -2549,6 +2576,7 @@ impl StudioService {
                             scheduler: None,
                             shift: None,
                             negative_prompt: eff_neg.clone(),
+                            ..Default::default()
                         },
                         layout_init.as_ref(),
                     )
@@ -2664,6 +2692,236 @@ impl StudioService {
             }
         }
         Ok(primary)
+    }
+
+    /// Key-pose animation: authored skeletons (see `poses.rs`) drive the
+    /// Z-Image Fun ControlNet, so the model draws windup / contact /
+    /// follow-through exactly, and holds set the timing.
+    pub async fn animate_keyposes(&self, req: AnimateReq) -> Result<Value> {
+        const STRIP_CELL: (u32, u32) = (384, 512);
+        const SOLO_CELL: (u32, u32) = (576, 768);
+        let t0 = Instant::now();
+        let cfg = self.config.read().await.clone();
+        let data_dir = cfg.data_dir_path();
+        let s = &cfg.pipeline;
+
+        let tpl = poses::find_template(&req.pose_template)
+            .ok_or_else(|| anyhow::anyhow!("Unknown pose template '{}'", req.pose_template.trim()))?;
+        let keys = tpl.keys;
+        let n = keys.len();
+        let per_pose = req.keypose_mode.trim().eq_ignore_ascii_case("per_pose");
+        let pose_view = poses::PoseView::from_view(&req.view);
+        let mirror = matches!(req.facing.trim().to_ascii_lowercase().as_str(), "left" | "west");
+        let weapon = req.weapon_guide.unwrap_or(tpl.weapon);
+        let key_names: Vec<&str> = keys.iter().map(|k| k.name).collect();
+        let holds: Vec<u32> = keys.iter().map(|k| k.hold).collect();
+
+        let size = req.size.clamp(8, 512);
+        let colors = req.colors.clamp(2, 64);
+        let use_cs = req.color_space.as_deref().unwrap_or(&s.color_space);
+        let use_dm = req.dither_method.as_deref().unwrap_or("none");
+        let motion = if req.motion.trim().is_empty() || req.motion.trim() == "walking" {
+            tpl.motion.to_string()
+        } else {
+            req.motion.trim().to_string()
+        };
+        let eff_anchor = prompt::resolve_anim_anchor(&req.anchor, &req.style, &motion);
+        let use_tol = req.key_tolerance.unwrap_or_else(|| s.key_tolerance.max(48));
+        let use_erode = req.erode_px.unwrap_or(s.erode_px);
+        let (nh_pos, nh_neg) = prompt::non_humanoid_clause(req.non_humanoid, &req.style);
+        let eff_neg = if nh_neg.is_empty() {
+            req.negative_prompt.clone()
+        } else {
+            let base_neg = req.negative_prompt.as_deref().unwrap_or(&s.negative_prompt);
+            Some(if base_neg.trim().is_empty() { nh_neg.to_string() } else { format!("{base_neg}, {nh_neg}") })
+        };
+        let pose_motion = format!("{motion}, {n} distinct key poses: {}", key_names.join(", "));
+        let p = if !req.custom_prompt.trim().is_empty() {
+            req.custom_prompt.trim().to_string()
+        } else if req.raw_prompt {
+            req.prompt.trim().to_string()
+        } else {
+            let mut base = prompt::build_sheet_prompt(
+                &req.prompt,
+                &pose_motion,
+                if per_pose { 1 } else { n as u32 },
+                &req.style,
+                &req.view,
+                colors as u32,
+                size,
+                &req.era,
+                &req.shading,
+                &req.facing,
+                true,
+                eff_anchor,
+                "",
+            );
+            if !nh_pos.is_empty() {
+                base.push_str(", ");
+                base.push_str(nh_pos);
+            }
+            prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
+        };
+        let (cols, rows) = if per_pose { (1, 1) } else { poses::key_grid(n) };
+        let eff_p = if per_pose || req.raw_prompt {
+            p.clone()
+        } else {
+            prompt::build_layout_sheet_prompt(&p, cols, rows, n as u32)
+        };
+
+        let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
+        let mut palette_locked = false;
+        let mut locked_palette_vec: Option<Vec<String>> = None;
+        if fixed_pal.is_none() && req.keep_palette {
+            if let Some(ref bytes) = req.ref_image_bytes {
+                if let Ok(ref_im) = pipeline::decode(bytes) {
+                    if let Some(pal) = palette_from_ref_image(&ref_im, colors, use_cs) {
+                        locked_palette_vec = Some(pal.clone());
+                        fixed_pal = Some(pal);
+                        palette_locked = true;
+                    }
+                }
+            }
+        }
+        let omode = req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" });
+        let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
+        let ref_anchor_im = req.ref_image_bytes.as_ref().and_then(|b| pipeline::decode(b).ok());
+        let use_control = !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock) && !s.controlnet_patch.trim().is_empty();
+        let seed = random_seed(req.seed);
+        let white = Rgba([255, 255, 255, 255]);
+
+        // One generation per pass: the whole strip, or one pass per key.
+        let passes: Vec<(usize, usize)> = if per_pose { (0..n).map(|i| (i, i + 1)).collect() } else { vec![(0, n)] };
+        let (cell_w, cell_h) = if per_pose { SOLO_CELL } else { STRIP_CELL };
+        self.comfy.reset_cancel();
+        let mut raws: Vec<RgbaImage> = Vec::new();
+        let mut controls: Vec<RgbaImage> = Vec::new();
+        for (pi, (a, b)) in passes.iter().enumerate() {
+            if pi > 0 && self.comfy.is_cancelled() {
+                bail!("Animation cancelled");
+            }
+            if passes.len() > 1 {
+                self.comfy
+                    .set_batch_stage(pi as u32 + 1, passes.len() as u32, &format!("Key pose {}", keys[*a].name))
+                    .await;
+            }
+            let control = poses::render_pose_sheet(&keys[*a..*b], pose_view, mirror, cols, rows, cell_w, cell_h, weapon);
+            let init = pipeline::make_sheet_layout_guide(cols, rows, cell_w, cell_h, ref_anchor_im.as_ref(), white);
+            let raw = if cfg.comfy.mode == ConnectionMode::Mock {
+                let row_raw = mock::generate_sheet(&eff_p, (b - a) as u32, (b - a) as u32 * 128, 128, Some(seed));
+                let row_cells = pipeline::slice_grid_cells(&row_raw, (b - a) as u32, 1);
+                pipeline::compose_grid_plate(&row_cells, cols, rows, cols * cell_w, rows * cell_h, [255, 255, 255], 0.72, "bottom_center")
+            } else {
+                let control_image = if use_control {
+                    Some(self.comfy.upload_image(pipeline::encode(&control)?, None).await?)
+                } else {
+                    None
+                };
+                let out = self
+                    .run_image_gen_with_guide(
+                        &cfg,
+                        WorkflowParams {
+                            prompt: eff_p.clone(),
+                            width: cols * cell_w,
+                            height: rows * cell_h,
+                            seed,
+                            steps: req.steps,
+                            cfg: req.cfg,
+                            batch: 1,
+                            denoise: if ref_anchor_im.is_some() { 0.9 } else { 0.95 },
+                            lora_strength: req.lora_strength,
+                            negative_prompt: eff_neg.clone(),
+                            control_image,
+                            ..Default::default()
+                        },
+                        Some(&init),
+                    )
+                    .await?;
+                out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No key-pose image generated"))?
+            };
+            raws.push(raw);
+            controls.push(control);
+        }
+        if passes.len() > 1 {
+            self.comfy.set_progress(crate::comfy::JobProgress::default()).await;
+        }
+
+        let bg_key = pipeline::dominant_border_color(&raws[0]);
+        let mut pieces_pos: Vec<(RgbaImage, u32)> = Vec::new();
+        for raw in &raws {
+            let keyed = pipeline::chroma_key(raw, None, use_tol, use_erode, "smart");
+            let work = pipeline::defringe_matte(&pipeline::strip_floor_line(&keyed), bg_key, 0.85);
+            let want = if per_pose { 1 } else { n };
+            for fig in pipeline::extract_layout_figures(&work, cols, rows, want) {
+                let k = pipeline::keep_main(&fig, 0.12);
+                let d = pipeline::drop_islands(&k, 0.004);
+                let df = pipeline::defringe_matte(&d, bg_key, 0.85);
+                pieces_pos.push((pipeline::trim(&df, 0), 0));
+            }
+        }
+        pieces_pos.retain(|(x, _)| x.width() > 2 && x.height() > 2);
+        if pieces_pos.is_empty() {
+            bail!("No figures found in the key-pose render");
+        }
+        let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, req.stabilize, eff_anchor, false, 2);
+        let (out_frames, fixed) = finalize_anim_frames(
+            pieces, size, colors, fixed_pal, use_cs, use_dm, omode, outline_col, bg_key, eff_anchor,
+            req.original_resolution, false, req.anti_boil, 0, 0,
+        );
+        let durations = if out_frames.len() == n {
+            poses::hold_durations(keys, req.fps)
+        } else {
+            prompt::compute_beat_durations(&motion, out_frames.len(), req.fps, true)
+        };
+
+        let source = if raws.len() == 1 { raws[0].clone() } else { pipeline::strip(&raws, 0) };
+        let control_sheet = if controls.len() == 1 { controls[0].clone() } else { pipeline::strip(&controls, 0) };
+        let sheet_img = pipeline::strip(&out_frames, 0);
+        let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
+        let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
+        let gif_scale = (128 / fw.max(fh).max(1)).max(1);
+        let gif = pipeline::make_gif_with_durations(&out_frames, req.fps, Some(&durations), gif_scale)?;
+
+        let aid = new_id();
+        let mut owned_names = Vec::new();
+        let mut files = vec![
+            ("source.png".to_string(), pipeline::encode(&source)?),
+            ("pose_guide.png".to_string(), pipeline::encode(&control_sheet)?),
+            ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
+            ("anim.gif".to_string(), gif),
+        ];
+        for (i, f) in out_frames.iter().enumerate() {
+            let fnm = format!("frame_{i:02}.png");
+            owned_names.push(fnm.clone());
+            files.push((fnm, pipeline::encode(f)?));
+        }
+        let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let mut meta = json!({
+                "prompt": eff_p, "motion": motion, "style": req.style, "view": req.view, "era": req.era,
+                "frames": out_frames.len(), "fps": req.fps, "size": size, "colors": colors,
+                "frame_width": fw, "frame_height": fh,
+                "original_resolution": req.original_resolution,
+                "anchor": eff_anchor, "impact": true, "stabilize": req.stabilize,
+                "frame_durations": durations,
+                "palette": fixed, "palette_name": req.palette.as_deref().unwrap_or("auto"),
+                "palette_locked": palette_locked, "locked_palette": locked_palette_vec,
+                "key_tolerance": use_tol, "erode_px": use_erode,
+                "color_space": use_cs, "dither_method": use_dm,
+                "outline": omode != "none", "outline_mode": omode, "outline_color": outline_col,
+                "anti_boil": req.anti_boil, "non_humanoid": req.non_humanoid,
+        });
+        let extra = json!({
+                "method": "keyposes", "pose_template": tpl.id, "keypose_mode": if per_pose { "per_pose" } else { "strip" },
+                "key_names": key_names, "holds": holds, "weapon_guide": weapon, "pose_control": use_control,
+                "grid_cols": cols, "grid_rows": rows,
+                "seed": seed, "width": sheet_img.width(), "height": sheet_img.height(),
+                "frame_files": owned_names,
+                "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        });
+        if let (Some(m), Value::Object(x)) = (meta.as_object_mut(), extra) {
+            m.extend(x);
+        }
+        self.store(&cfg, &aid, "animation", &req.prompt, file_refs, meta)
     }
 
     pub async fn animate_video(&self, req: VideoReq) -> Result<Value> {
@@ -2867,6 +3125,7 @@ impl StudioService {
                         scheduler: None,
                         shift: None,
                         negative_prompt: None,
+                        ..Default::default()
                     },
                 )
                 .await?;
@@ -4751,6 +5010,7 @@ impl StudioService {
                         scheduler: None,
                         shift: None,
                         negative_prompt: req.negative_prompt.clone(),
+                        ..Default::default()
                     }).await?;
                     raws.into_iter().next().ok_or_else(|| anyhow::anyhow!("No start sprite generated"))?
                 }
@@ -4985,6 +5245,7 @@ impl StudioService {
                     scheduler: None,
                     shift: None,
                     negative_prompt: req.negative_prompt.clone(),
+                    ..Default::default()
                 },
             );
             let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
@@ -5014,6 +5275,7 @@ impl StudioService {
                         scheduler: None,
                         shift: None,
                         negative_prompt: req.negative_prompt.clone(),
+                        ..Default::default()
                     },
                 )
                 .await?;
@@ -5869,6 +6131,7 @@ impl StudioService {
                                 scheduler: None,
                                 shift: None,
                                 negative_prompt: eff_vid_neg.clone(),
+                                ..Default::default()
                             },
                         )
                         .await?;
@@ -6309,7 +6572,42 @@ impl StudioService {
                 req.frames_idle.clamp(4, 12)
             };
 
-            let (rec, method) = if is_walk && req.use_video_for_walk {
+            let use_keyposes = (is_attack || act == "hurt") && !req.attack_mode.trim().eq_ignore_ascii_case("sheet");
+            let mut keypose_rec: Option<Value> = None;
+            if use_keyposes {
+                let tpl = poses::template_for_action(act, &req.attack_prompt);
+                let kp = self
+                    .animate(AnimateReq {
+                        prompt: req.prompt.clone(),
+                        motion: motion.clone(),
+                        fps: req.fps.clamp(4, 30),
+                        style: req.style.clone(),
+                        view: req.view.clone(),
+                        facing: if req.view == "side" { "right".into() } else { "auto".into() },
+                        size,
+                        colors,
+                        palette: req.palette.clone(),
+                        seed: Some(act_seed),
+                        era: req.era.clone(),
+                        ref_image_bytes: Some(anchor_bytes.clone()),
+                        keep_palette: true,
+                        impact: true,
+                        anti_boil: req.anti_boil,
+                        non_humanoid: req.non_humanoid,
+                        pose_template: tpl.id.to_string(),
+                        keypose_mode: req.keypose_mode.clone(),
+                        ..Default::default()
+                    })
+                    .await;
+                match kp {
+                    Ok(r) => keypose_rec = Some(r),
+                    Err(e) => tracing::warn!("key-pose {act} failed, falling back to layout sheet: {e:#}"),
+                }
+            }
+
+            let (rec, method) = if let Some(r) = keypose_rec {
+                (r, "keyposes")
+            } else if is_walk && req.use_video_for_walk {
                 // Video models receive ONLY the clean neutral anchor (never grid guides).
                 let v = self
                     .animate_video(VideoReq {
@@ -7659,6 +7957,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn keypose_animation_uses_template_keys_and_holds_mock() {
+        let dir = std::env::temp_dir().join(format!("polypix64_keypose_{}", uuid::Uuid::new_v4()));
+        let mut cfg = AppConfig::default();
+        cfg.data_dir = Some(dir.to_string_lossy().to_string());
+        cfg.comfy.mode = ConnectionMode::Mock;
+        let shared = Arc::new(RwLock::new(cfg));
+        let comfy = ComfyManager::new(shared.clone());
+        let studio = StudioService::new(shared, comfy);
+        let anchor = pipeline::encode(&RgbaImage::from_pixel(32, 48, Rgba([200, 60, 40, 255]))).unwrap();
+
+        for mode in ["strip", "per_pose"] {
+            let anim = studio
+                .animate(AnimateReq {
+                    prompt: "ember knight".into(),
+                    view: "side".into(),
+                    fps: 10,
+                    size: 32,
+                    keep_palette: true,
+                    ref_image_bytes: Some(anchor.clone()),
+                    pose_template: "slash".into(),
+                    keypose_mode: mode.into(),
+                    seed: Some(3),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(anim["method"], "keyposes");
+            assert_eq!(anim["pose_template"], "slash");
+            assert_eq!(anim["keypose_mode"], mode);
+            assert_eq!(anim["frames"], 4, "{mode}");
+            assert_eq!(anim["frame_durations"], json!([200, 100, 200, 100]));
+            assert_eq!(anim["key_names"], json!(["windup", "contact", "follow-through", "recover"]));
+            assert_eq!(anim["pose_control"], false);
+            assert!(anim["palette_locked"].as_bool().unwrap());
+        }
+
+        let err = studio
+            .animate(AnimateReq { prompt: "x".into(), pose_template: "moonwalk".into(), ..Default::default() })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Unknown pose template"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn animate_original_res_and_beat_durations_mock() {
         let dir = std::env::temp_dir().join(format!("polypix64_anim_v120_{}", uuid::Uuid::new_v4()));
         let mut cfg = AppConfig::default();
@@ -8019,6 +8362,8 @@ mod tests {
         assert!(cp["animations"]["idle"]["asset_id"].as_str().is_some());
         assert!(cp["animations"]["walk"]["asset_id"].as_str().is_some());
         assert!(cp["animations"]["attack"]["asset_id"].as_str().is_some());
+        assert_eq!(cp["animations"]["attack"]["method"], "keyposes");
+        assert_eq!(cp["animations"]["idle"]["method"], "layout_sheet");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

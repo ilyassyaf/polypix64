@@ -1776,6 +1776,7 @@ async function animate() {
         seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
         use_video_for_walk: $('cpVideoWalk')?.checked ?? true,
         layout_guide: $('cpLayoutGuide')?.checked ?? true,
+        attack_mode: ($('cpKeyposes')?.checked ?? true) ? 'keyposes' : 'sheet',
         grid_guide: $('genGridGuide')?.checked || false,
         image_b64: $('cpFromCanvas')?.checked ? frameDataURL() : null,
         source_asset_id: ($('cpFromCanvas')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
@@ -1924,7 +1925,14 @@ async function animate() {
           steps: $('animVideoSteps').value ? parseInt($('animVideoSteps').value, 10) : null,
           source_asset_id: (($('animFromCanvas').checked || lockPal) && $('animUseRawSource')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
         })
-      : await api.animate({ ...body, layout_guide: $('animLayoutGuide')?.checked || false });
+      : await api.animate({
+          ...body,
+          layout_guide: $('animLayoutGuide')?.checked || false,
+          pose_template: $('animPoseTemplate')?.value || '',
+          keypose_mode: $('animKeyposeMode')?.value || 'strip',
+          // Key poses use the canvas sprite as the character anchor when "From Canvas" is on.
+          image_b64: body.image_b64 || (($('animPoseTemplate')?.value && $('animFromCanvas')?.checked) ? frameDataURL() : null),
+        });
     await useAnimation(rec);
     renderAnimVariants(rec.variants || []);
     const takeNote = rec.variants && rec.variants.length > 1 ? ` · ${rec.variants.length} takes` : '';

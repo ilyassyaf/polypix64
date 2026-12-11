@@ -790,7 +790,7 @@ impl ComfyManager {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WorkflowParams {
     pub prompt: String,
     pub width: u32,
@@ -811,6 +811,10 @@ pub struct WorkflowParams {
     pub scheduler: Option<String>,
     pub shift: Option<f64>,
     pub negative_prompt: Option<String>,
+    /// Uploaded pose/control image name. Drives the Z-Image Fun ControlNet
+    /// (Z-Image / GGUF profiles only).
+    pub control_image: Option<String>,
+    pub control_strength: Option<f64>,
 }
 
 pub fn workflow_profiles_json() -> Value {
@@ -1096,7 +1100,31 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
         wf["7"]["inputs"]["model"] = json!(["11", 0]);
     }
 
+    attach_fun_controlnet(&mut wf, cfg, p);
+
     wf
+}
+
+/// Z-Image Fun ControlNet Union (pose/canny/depth) as a model patch, matching
+/// ComfyUI's `image_z_image_turbo_fun_union_controlnet` template:
+/// ModelPatchLoader -> QwenImageDiffsynthControlnet(model, patch, vae, image).
+fn attach_fun_controlnet(wf: &mut Value, cfg: &AppConfig, p: &WorkflowParams) {
+    let Some(ctrl) = p.control_image.as_deref().filter(|x| !x.is_empty()) else {
+        return;
+    };
+    let patch = cfg.pipeline.controlnet_patch.trim();
+    if patch.is_empty() {
+        return;
+    }
+    let strength = p.control_strength.unwrap_or(cfg.pipeline.controlnet_strength);
+    let upstream = wf["7"]["inputs"]["model"].clone();
+    wf["30"] = json!({ "class_type": "ModelPatchLoader", "inputs": { "name": patch } });
+    wf["31"] = json!({ "class_type": "LoadImage", "inputs": { "image": ctrl } });
+    wf["32"] = json!({
+        "class_type": "QwenImageDiffsynthControlnet",
+        "inputs": { "model": upstream, "model_patch": ["30", 0], "vae": ["3", 0], "image": ["31", 0], "strength": strength }
+    });
+    wf["7"]["inputs"]["model"] = json!(["32", 0]);
 }
 
 fn unet_loader_node(name: &str) -> Value {
@@ -1679,6 +1707,7 @@ mod tests {
                 scheduler: None,
                 shift: None,
                 negative_prompt: None,
+                ..Default::default()
             },
         );
         assert_eq!(wf["11"]["class_type"], "LoraLoaderModelOnly");
@@ -1712,6 +1741,30 @@ mod tests {
         assert_eq!(parsed.checkpoints, vec!["sdxl_pixel.safetensors"]);
         assert!(parsed.missing_nodes.is_empty());
         assert!(parsed.checks.iter().all(|c| c.ok));
+    }
+
+    #[test]
+    fn pose_control_image_attaches_fun_controlnet_patch() {
+        let cfg = AppConfig::default();
+        let base = WorkflowParams { prompt: "knight".into(), width: 1536, height: 512, seed: 1, batch: 1, denoise: 1.0, ..Default::default() };
+        let plain = build_image_workflow(&cfg, &base);
+        assert!(plain.get("32").is_none());
+
+        let p = WorkflowParams { control_image: Some("pose.png".into()), control_strength: Some(0.7), ..base };
+        let wf = build_image_workflow(&cfg, &p);
+        assert_eq!(wf["30"]["class_type"], "ModelPatchLoader");
+        assert_eq!(wf["30"]["inputs"]["name"], json!(cfg.pipeline.controlnet_patch));
+        assert_eq!(wf["31"]["inputs"]["image"], "pose.png");
+        assert_eq!(wf["32"]["class_type"], "QwenImageDiffsynthControlnet");
+        assert_eq!(wf["32"]["inputs"]["strength"], json!(0.7));
+        assert_eq!(wf["32"]["inputs"]["vae"], json!(["3", 0]));
+        // LoRA -> ControlNet patch -> AuraFlow shift -> sampler.
+        assert_eq!(wf["32"]["inputs"]["model"], json!(["11", 0]));
+        assert_eq!(wf["7"]["inputs"]["model"], json!(["32", 0]));
+
+        let mut no_patch = AppConfig::default();
+        no_patch.pipeline.controlnet_patch.clear();
+        assert!(build_image_workflow(&no_patch, &p).get("32").is_none());
     }
 
     #[test]
@@ -1791,6 +1844,7 @@ mod tests {
             scheduler: None,
             shift: None,
             negative_prompt: Some("blur".into()),
+            ..Default::default()
         };
 
         cfg.pipeline.workflow_profile = "gguf".into();

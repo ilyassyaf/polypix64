@@ -11,6 +11,7 @@ mod meta;
 mod mock;
 mod palettes;
 mod pipeline;
+mod poses;
 mod pp64;
 mod prompt;
 mod server;
@@ -177,6 +178,15 @@ struct AnimateArgs {
     per_dir: bool,
     #[arg(long)]
     layout_guide: bool,
+    /// Key-pose animation template: slash, thrust, overhead, cast, hurt
+    #[arg(long)]
+    pose_template: Option<String>,
+    /// Key-pose generation: strip (one pass) or per_pose
+    #[arg(long, default_value = "strip")]
+    keypose_mode: String,
+    /// side or front (used by key-pose skeletons)
+    #[arg(long, default_value = "side")]
+    view: String,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -237,6 +247,9 @@ struct CharacterPackArgs {
     seed: Option<u64>,
     #[arg(long)]
     no_video_walk: bool,
+    /// Attack/cast/hurt animation: keyposes (skeleton + ControlNet) or sheet
+    #[arg(long, default_value = "keyposes")]
+    attack_mode: String,
     #[arg(long)]
     no_layout_guide: bool,
     #[arg(long)]
@@ -866,6 +879,9 @@ async fn main() -> anyhow::Result<()> {
                         non_humanoid: args.non_humanoid,
                         layout_guide: args.layout_guide,
                         count: args.count,
+                        view: args.view,
+                        pose_template: args.pose_template.unwrap_or_default(),
+                        keypose_mode: args.keypose_mode,
                         ..Default::default()
                     })
                     .await?
@@ -960,6 +976,7 @@ async fn main() -> anyhow::Result<()> {
                     layout_guide: !args.no_layout_guide,
                     grid_guide: !args.no_grid_guide,
                     non_humanoid: args.non_humanoid,
+                    attack_mode: args.attack_mode,
                     ..Default::default()
                 })
                 .await?;

@@ -300,6 +300,7 @@ fn gallery_router(studio: &StudioService, root: &Path) -> Router {
         studio: studio.clone(),
         downloads: crate::downloader::DownloadManager::new(),
         web_dir: None,
+        game: Default::default(),
     })
 }
 

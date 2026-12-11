@@ -22,6 +22,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 mod archive_upload;
+pub mod game;
 mod project_json;
 use project_json::ProjectJson;
 
@@ -41,6 +42,7 @@ pub struct AppState {
     pub studio: StudioService,
     pub downloads: DownloadManager,
     pub web_dir: Option<PathBuf>,
+    pub game: game::GameSlot,
 }
 
 #[derive(Debug, Deserialize)]
@@ -858,6 +860,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/vfx/save", post(api_vfx_save))
         .route("/api/sfx/presets", get(api_sfx_presets))
         .route("/api/sfx/generate", post(api_sfx_generate))
+        .route("/api/game", get(game::api_get_game).put(game::api_save_game))
+        .route("/api/game/open", post(game::api_open_game))
+        .route("/api/game/init", post(game::api_init_game))
+        .route("/api/game/build", get(game::api_build_progress).post(game::api_build_game))
+        .route("/api/game/files/{*path}", get(game::api_game_file))
         .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
         .route(
             "/api/projects/import-pp64",
@@ -2407,6 +2414,7 @@ mod tests {
 
     mod revision_http;
     mod directional_revisions;
+    mod game_http;
 
     fn test_state(mode: ConnectionMode) -> (AppState, tempfile::TempDir) {
         let dir = tempdir().unwrap();
@@ -2424,6 +2432,7 @@ mod tests {
             studio,
             downloads: DownloadManager::new(),
             web_dir: None,
+            game: Default::default(),
         };
         (st, dir)
     }

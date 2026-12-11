@@ -5,7 +5,7 @@ description: Generate game-ready pixel-art characters, 4/8-direction turnarounds
 
 # PolyPix64 Game-Asset Agent Skill
 
-Use PolyPix64's local MCP server (`polypix64 mcp`, 31 tools + `polypix64://guide`) to generate real grid-aligned pixel art with transparent backgrounds, shared palettes, and engine-ready exports — then wire them directly into Phaser, Godot 4, Unity, or RPG Maker.
+Use PolyPix64's local MCP server (`polypix64 mcp`, 32 tools + `polypix64://guide`) to generate real grid-aligned pixel art with transparent backgrounds, shared palettes, and engine-ready exports — then wire them directly into Phaser, Godot 4, Unity, or RPG Maker.
 
 ## Quickstart & Health Check
 1. Configure MCP in Claude Code / Codex / Cursor / Antigravity:
@@ -58,6 +58,7 @@ For slashes, fireballs, hit sparks, portals, rain, and status auras without GPU 
 1. Call `list_vfx_scripts` to browse 24 built-in effects + saved custom scripts.
 2. Call `get_vfx_script` (e.g. `"melee/sword-slash"` or `"fire/campfire"`) to inspect patterns.
 3. Call `save_vfx_script` to author a new ES module importing from `"pixelfx"` (`export const meta = { name, size, origin, duration, loop, fps, options }`, `draw(p, t, o)` or `create(o)`). Always use seeded `new Rng(o.seed)`, never `Math.random()`.
+4. Call `render_vfx` with the effect `id` (plus optional `frames`, `fps`, `width`/`height`, `seed`, and a `palette` ramp from the sprite) to bake it headlessly into `data/vfx_renders/NAME/NAME.png` with a `.json` atlas and `.gif` preview, ready for the engine.
 
 ---
 

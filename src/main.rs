@@ -16,6 +16,7 @@ mod server;
 mod studio;
 mod sfx;
 mod vfx;
+mod vfx_render;
 
 use crate::comfy::ComfyManager;
 use crate::config::{resolve_config_path, AppConfig, ConnectionMode};
@@ -80,7 +81,7 @@ enum Commands {
     Sfx(SfxArgs),
     /// One-prompt full character pack: neutral anchor + turnaround + idle/walk/attack + index.json & zip
     CharacterPack(CharacterPackArgs),
-    /// Start the stdio MCP JSON-RPC server (31 tools + polypix64://guide)
+    /// Start the stdio MCP JSON-RPC server (32 tools + polypix64://guide)
     Mcp(McpArgs),
 }
 
@@ -418,6 +419,48 @@ enum VfxAction {
     Delete {
         id: String,
     },
+    /// Render a built-in or custom VFX headlessly to a sprite sheet + atlas JSON + GIF
+    Render {
+        /// Effect id, e.g. "fire/campfire" or a custom script id
+        id: String,
+        /// Output sheet path (.png); the .json atlas and .gif preview go beside it
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Frame count (1-120); defaults to duration x fps
+        #[arg(long)]
+        frames: Option<u32>,
+        #[arg(long)]
+        fps: Option<u32>,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        /// Upscale the effect inside the frame
+        #[arg(long)]
+        scale: Option<f32>,
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Comma-separated hex ramp, dark to bright, e.g. "#102040,#3080ff,#e0f0ff"
+        #[arg(long)]
+        palette: Option<String>,
+        /// both, back or front
+        #[arg(long)]
+        layer: Option<String>,
+        /// Glow strength (default 1)
+        #[arg(long)]
+        light: Option<f32>,
+        #[arg(long)]
+        flip: bool,
+        /// Rotation in degrees
+        #[arg(long)]
+        angle: Option<f32>,
+        /// Sheet columns (0 = square-ish)
+        #[arg(long, default_value_t = 0)]
+        columns: u32,
+        /// Also write individual frame PNGs
+        #[arg(long)]
+        split: bool,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -542,6 +585,27 @@ async fn main() -> anyhow::Result<()> {
                 VfxAction::Delete { id } => {
                     let ok = vfx::delete_custom_script(&vfx_dir, &id)?;
                     println!("{}", json!({ "ok": ok, "id": id }));
+                    Ok(())
+                }
+                VfxAction::Render {
+                    id, out, frames, fps, width, height, scale, seed, palette, layer, light, flip, angle, columns, split,
+                } => {
+                    let opts = vfx_render::VfxRenderOpts {
+                        frames,
+                        fps,
+                        width,
+                        height,
+                        scale,
+                        seed,
+                        palette: palette.map(|p| p.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect()),
+                        layer,
+                        light,
+                        flip: Some(flip),
+                        angle,
+                    };
+                    let rendered = vfx_render::render(&id, &vfx_dir, &opts)?;
+                    let info = vfx_render::export(&rendered, &out, columns, split)?;
+                    println!("{}", serde_json::to_string_pretty(&info)?);
                     Ok(())
                 }
             }

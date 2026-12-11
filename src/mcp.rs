@@ -825,6 +825,26 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 "id": id,
             }))?)])
         }
+        "render_vfx" => {
+            let id = s_opt(&args, "id").ok_or_else(|| anyhow::anyhow!("missing id"))?;
+            let opts: crate::vfx_render::VfxRenderOpts = serde_json::from_value(args.clone())
+                .map_err(|e| anyhow::anyhow!("invalid render_vfx arguments: {e}"))?;
+            let (vfx_dir, data_dir) = {
+                let cfg = ctx.config.read().await;
+                (cfg.vfx_dir_path(), cfg.data_dir_path())
+            };
+            let name = s_opt(&args, "name").unwrap_or_else(|| id.replace('/', "-"));
+            let name = crate::vfx::validate_vfx_id(&name)?;
+            let out = data_dir.join("vfx_renders").join(&name).join(format!("{name}.png"));
+            let columns = u_opt(&args, "columns").unwrap_or(0);
+            let split = b_opt(&args, "split_frames").unwrap_or(false);
+            let info = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+                let rendered = crate::vfx_render::render(&id, &vfx_dir, &opts)?;
+                crate::vfx_render::export(&rendered, &out, columns, split)
+            })
+            .await??;
+            Ok(vec![text_block(format!("VFX rendered.\n{}", serde_json::to_string_pretty(&info)?))])
+        }
         "list_sfx_presets" => {
             let sfx_dir = ctx.config.read().await.data_dir_path().join("sfx");
             let payload = json!({
@@ -1137,6 +1157,27 @@ fn tool_schemas() -> Value {
             "properties": { "id": { "type": "string" } },
             "required": ["id"]
         })),
+        ("render_vfx", "Render a built-in (e.g. 'impacts/hit-spark') or custom pixelfx VFX headlessly (no browser, no GPU) to a sprite sheet PNG + Phaser atlas JSON + GIF preview in data/vfx_renders/NAME/.", json!({
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Effect id from list_vfx_scripts" },
+                "name": { "type": "string", "description": "Output folder/file slug (default: id with '/' replaced by '-')" },
+                "frames": { "type": "integer", "description": "1-120; default duration x fps" },
+                "fps": { "type": "integer" },
+                "width": { "type": "integer" },
+                "height": { "type": "integer" },
+                "scale": { "type": "number" },
+                "seed": { "type": "integer" },
+                "palette": { "type": "array", "items": { "type": "string" }, "description": "Hex ramp dark to bright to recolour the effect" },
+                "layer": { "type": "string", "enum": ["both", "back", "front"] },
+                "light": { "type": "number", "description": "Glow strength, default 1" },
+                "flip": { "type": "boolean" },
+                "angle": { "type": "number", "description": "Degrees" },
+                "columns": { "type": "integer", "description": "Sheet columns, 0 = square-ish" },
+                "split_frames": { "type": "boolean", "description": "Also write per-frame PNGs" }
+            },
+            "required": ["id"]
+        })),
         ("list_sfx_presets", "List zero-GPU procedural SFX presets and sound effects saved in data/sfx/.", json!({ "type": "object", "properties": {} })),
         ("generate_sfx", "Generate zero-GPU procedural retro sound effects (16-bit WAV) from a prompt or preset and save them to data/sfx/<id>.wav with a params .json. Reuse params + seed to reproduce or tweak a sound.", json!({
             "type": "object",
@@ -1240,7 +1281,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 31);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 32);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),
@@ -1350,6 +1391,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(vfx_del["result"]["isError"], false);
+
+        let vfx_render = handle_rpc(
+            json!({"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"render_vfx","arguments":{"id":"impacts/hit-spark","frames":4,"seed":2}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(vfx_render["result"]["isError"], false, "{vfx_render}");
+        assert!(vfx_render["result"]["content"][0]["text"].as_str().unwrap().contains("impacts-hit-spark.png"));
 
         let sfx_list = handle_rpc(
             json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"list_sfx_presets","arguments":{}}}),

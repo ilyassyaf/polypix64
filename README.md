@@ -1,6 +1,6 @@
 # PolyPix64
 
-> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 31-tool MCP server with a self-aware 1990s bootleg console aesthetic, Zero-GPU Procedural VFX Studio, Zero-GPU Procedural SFX, One-Prompt Character Packs, and decoupled ComfyUI / Cloud BYOK backends.
+> **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 32-tool MCP server with a self-aware 1990s bootleg console aesthetic, Zero-GPU Procedural VFX Studio, Zero-GPU Procedural SFX, One-Prompt Character Packs, and decoupled ComfyUI / Cloud BYOK backends.
 
 [![Release v1.9.1](https://img.shields.io/badge/release-v1.9.1-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Landing Page](https://img.shields.io/badge/site-GitHub%20Pages-38d958?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/)
@@ -71,7 +71,7 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 - **Prompted Sprite Generation**: 12 sprite styles, 10 retro eras, shading/lighting/view controls (`side`, `front`, `three_quarter`, `top`, `back`, `iso`) + 8-direction compass **Facing** (`N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW`), arbitrary `W×H` resolutions up to `1024×1024`, **Original (AI)** passthrough mode, 1–4 batch variants, editable prompt templates/presets, and `raw prompt` bypass.
 - **Wan 2.2 I2V-A14B MoE 4-Step Video Animation**: Default dual-stage High/Low `Q4_K_S` GGUF + `wan_2.1_vae` + LightX2V 4-step distilled LoRAs + `Wan2-2-pixel-animate` LoRA with **First+Last Frame Loop Lock** (`WanFirstLastFrameToVideo`), cyclic loop period locking (`21f`), stepped pixel-grid cadence, **1-click `✨ Enhance` motion prompt expansion**, 1–4 multi-take batch animation, and full custom video model / ComfyUI Video Workflow JSON support in **Settings → Models & Defaults**.
 - **360° Wan 2.2 Turntable Orbit & Interactive Direction Frame Picker (`v1.7.1`)**: Rotate characters, creatures, buildings (`49f`), vehicles, props, or items 360° clockwise (`mode: "video_360"`) preserving asymmetric weapons and true rear views, then pick/nudge each direction (`S/SE/E/NE/N/NW/W/SW` or `SE/SW/NW/NE`) inside **`🧭 Pick Dirs`** or chain passes with **`+ Continue Spin`** (`POST /api/assets/{id}/continue-spin`).
-- **Zero-GPU Procedural VFX Studio (`v1.8.0`, MIT `pixelfx`)**: Instant 60fps browser-rendered particle & shader VFX with 24 curated starter effects across 14 categories (fire, explosions, melee slashes, impacts, ice, lightning, water, arcane, holy, shadow, status, pickups, weather, nature), drag-to-offset sprite overlay, **Match Sprite** palette extraction, non-destructive **`VFX Back` / `VFX Front` layer compositing**, Vault saving, and an interactive **JS VFX Code Editor + Linter** (`data/vfx/`).
+- **Zero-GPU Procedural VFX Studio (`v1.8.0`, MIT `pixelfx`)**: Instant 60fps browser-rendered particle & shader VFX with 24 curated starter effects across 14 categories (fire, explosions, melee slashes, impacts, ice, lightning, water, arcane, holy, shadow, status, pickups, weather, nature), drag-to-offset sprite overlay, **Match Sprite** palette extraction, non-destructive **`VFX Back` / `VFX Front` layer compositing**, Vault saving, and an interactive **JS VFX Code Editor + Linter** (`data/vfx/`). The same effects render **headlessly** from the CLI and MCP (`polypix64 vfx render`, `render_vfx`) through an embedded QuickJS engine, producing a sprite sheet, Phaser atlas JSON, and animated WebP and GIF previews with no browser or GPU.
 - **Zero-GPU Procedural SFX**: Seeded retro sound synth (square/saw/triangle/sine/noise, pitch slide, vibrato, arpeggio, duty sweep, punchy envelope, low/high-pass, bit-crush) with 20 presets (coin, jump, hit, crit, explosion, laser, fireball, freeze, zap, heal, UI blips, ...). Describe a sound in words (`"deep 8-bit explosion"`) or pick a preset, get 1–16 variants as 16-bit WAV plus a params `.json` to reproduce or tweak it (`polypix64 sfx gen`, `generate_sfx`, `POST /api/sfx/generate`).
 - **One-Prompt Full Character Pack, Neutral Anchor & Pixel/Layout Guides (`v1.9.1`)**: Generate a clean **Neutral Anchor** (`neutral_pose` + B&W `grid_guide` to eliminate mixels), optional `4/8-dir` turnaround (`flip_east`), and hybrid **Idle / Walk / Attack** animations (`layout_guide` cell templates for sheets + clean-anchor Wan 2.2 / Seedance video for walks), bundled with `index.json` + `character_pack.zip` (`POST /api/character-pack`, `generate_character_pack`, `polypix64 character-pack`).
 - **Turnaround-Seeded 4-Dir / 8-Dir Packs & 1-Pass Grid Mode**: Generate consistent 4- or 8-direction packs in a single `2×2` / `4×2` Wan 2.2 pass (`grid_mode: true`) or Per-Dir HD (`--per-dir`) onto a shared locked palette with auto-populated timeline tags.
@@ -160,6 +160,7 @@ polypix64 repalette sprite.png --palette gameboy -o gb.png
 polypix64 export frame_00.png frame_01.png --format ase --fps 10 -o hero.ase
 polypix64 character-pack "arcane ranger" --attack-prompt "fires emerald arrow" --dirs 4 --flip-east -o ranger_pack.zip
 polypix64 vfx list | save <id> --file <path> | delete <id>
+polypix64 vfx render impacts/hit-spark --frames 12 --palette "#102040,#3080ff,#e0f0ff" -o fx/hit.png
 polypix64 sfx presets | list
 polypix64 sfx gen "deep 8-bit explosion" --variants 3 --seed 7 -o sfx/boom.wav
 polypix64 palettes | styles | models | settings | gallery | health
@@ -168,7 +169,7 @@ polypix64 mcp [--mock]
 
 ---
 
-## MCP Server (31 Tools + `polypix64://guide` + `skills/polypix64`)
+## MCP Server (32 Tools + `polypix64://guide` + `skills/polypix64`)
 
 Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) at the binary:
 
@@ -183,7 +184,7 @@ Point any stdio MCP client (Claude Desktop, Claude Code, Cursor, Codex, Hermes) 
 }
 ```
 
-Exposed tools: `generate_sprite`, `make_tileset`, `make_isometric_tile`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `animate_directional_pack`, `generate_character_pack`, `enhance_motion`, `reprocess_asset`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, `list_vfx_scripts`, `get_vfx_script`, `save_vfx_script`, `delete_vfx_script`, `list_sfx_presets`, `generate_sfx`, plus resource `polypix64://guide` and ready-to-install agent skill [`skills/polypix64/SKILL.md`](skills/polypix64/SKILL.md).
+Exposed tools: `generate_sprite`, `make_tileset`, `make_isometric_tile`, `generate_autotile`, `make_biome_tileset`, `animate_sprite`, `generate_turnaround`, `animate_with_video`, `animate_directional_pack`, `generate_character_pack`, `enhance_motion`, `reprocess_asset`, `edit_sprite`, `pixelate_image`, `recolour`, `export_asset`, `save_palette`, `list_palettes`, `list_presets`, `list_models`, `get_settings`, `update_settings`, `recent_work`, `engine_status`, `list_styles`, `list_vfx_scripts`, `get_vfx_script`, `save_vfx_script`, `delete_vfx_script`, `render_vfx`, `list_sfx_presets`, `generate_sfx`, plus resource `polypix64://guide` and ready-to-install agent skill [`skills/polypix64/SKILL.md`](skills/polypix64/SKILL.md).
 
 ---
 
@@ -207,8 +208,9 @@ src/
   studio.rs      Shared Studio service, video repack & asset storage
   sfx.rs         Zero-GPU procedural SFX synth, presets, prompt matching & WAV export
   vfx.rs         Built-in pixelfx catalog, JS meta extractor & custom script CRUD
+  vfx_render.rs  Headless pixelfx rendering via embedded QuickJS, outputs sheet + atlas + GIF
   server.rs      Axum REST API + embedded web/ static assets
-  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (31 tools)
+  mcp.rs         Line-delimited JSON-RPC 2.0 MCP stdio server (32 tools)
 web/             Retro 90s Studio UI (vanilla ES modules + HTML5 Canvas + ben3.js WebGPU ONNX)
 skills/          Official agent skill (skills/polypix64/SKILL.md + Phaser/Godot loaders)
 docs/            GitHub Pages landing page (index.html), progress log & screenshots

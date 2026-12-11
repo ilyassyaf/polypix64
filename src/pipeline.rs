@@ -383,34 +383,40 @@ pub fn add_swing_arc(frames: &mut [RgbaImage], facing: Option<f32>) -> Option<us
         }
     };
     let tips: Vec<Option<((f32, f32), (f32, f32))>> = masks.iter().map(|m| blade_tip(m, w, h, body_h)).collect();
-    let ang = |pv: (f32, f32), t: (f32, f32)| (t.1 - pv.1).atan2(t.0 - pv.0);
-    let mut pick: Option<(usize, f32, f32)> = None; // (frame, a0, a1)
-    let mut best_sweep = 0f32;
+    let mut pick: Option<(usize, f32, f32)> = None; // (frame, a0, a1) in screen angles
+    let mut best_end = f32::MIN;
     for i in 1..frames.len() {
         let (Some((p0, t0)), Some((p1, t1))) = (tips[i - 1], tips[i]) else { continue };
-        let (h0, h1) = (body_h, body_h);
         let (r0, r1) = (((t0.0 - p0.0).powi(2) + (t0.1 - p0.1).powi(2)).sqrt(), ((t1.0 - p1.0).powi(2) + (t1.1 - p1.1).powi(2)).sqrt());
         // Both tips must be weapon-length away from the shoulder.
-        if r0 < h0 * 0.35 || r1 < h1 * 0.35 {
+        if r0 < body_h * 0.35 || r1 < body_h * 0.35 {
             continue;
         }
-        let (a0, a1) = (ang(p0, t0), ang(p1, t1));
         let f = facing.unwrap_or(if t1.0 >= p1.0 { 1.0 } else { -1.0 });
-        let raised_or_behind = a0.sin() < -0.5 || (t0.0 - p0.0) * f < 0.0;
-        let low_in_front = a1.sin() > -0.35 && (t1.0 - p1.0) * f > h1 * 0.15;
-        if !(raised_or_behind && low_in_front) {
-            continue;
-        }
-        let mut sweep = a1 - a0;
+        // Work in a "facing right" frame: mirror x for left-facing figures.
+        let (b0, b1) = ((t0.1 - p0.1).atan2((t0.0 - p0.0) * f), (t1.1 - p1.1).atan2((t1.0 - p1.0) * f));
+        // Strike: from raised (or behind) to level-or-low in front, swinging
+        // clockwise (down and forward). The windup (forward -> behind the
+        // head) and the recovery (low -> raised) swing the other way and
+        // were picked by the earlier versions (GPU re-packs).
+        let raised_or_behind = b0.sin() < -0.3 || (t0.0 - p0.0) * f < 0.0;
+        let low_in_front = b1 >= (-30f32).to_radians() && b1 <= 75f32.to_radians() && (t1.0 - p1.0) * f > body_h * 0.15;
+        let mut sweep = b1 - b0;
         while sweep > std::f32::consts::PI {
             sweep -= std::f32::consts::TAU;
         }
         while sweep < -std::f32::consts::PI {
             sweep += std::f32::consts::TAU;
         }
-        if sweep.abs() >= 40f32.to_radians() && sweep.abs() > best_sweep {
-            best_sweep = sweep.abs();
-            pick = Some((i, a0, a0 + sweep));
+        if !(raised_or_behind && low_in_front && sweep >= 40f32.to_radians()) {
+            continue;
+        }
+        // Prefer the strike that ends lowest in front.
+        if b1 > best_end {
+            best_end = b1;
+            let a0 = (t0.1 - p0.1).atan2(t0.0 - p0.0);
+            // Screen-space sweep has the facing's sign.
+            pick = Some((i, a0, a0 + sweep * f));
         }
     }
     let (idx, a0, a1) = pick?;
@@ -3794,12 +3800,21 @@ mod tests {
         assert_eq!(frames[3], frame(35.0, 1));
         // Elf case: behind-the-head (-150) to raised (-80) is a big move that
         // ends pointing up, so the strike (raised -> forward-low) gets the arc.
-        let mut elf = vec![frame(70.0, 0), frame(-150.0, 0), frame(-80.0, 0), frame(35.0, 0)];
+        let mut elf = vec![frame(70.0, 0), frame(-150.0, 0), frame(-60.0, 0), frame(35.0, 0)];
         assert_eq!(add_swing_arc(&mut elf, Some(1.0)), Some(3));
         // Knight case: windup from raised-front (-60) to behind the back and
         // low (-200 = behind, down-ish) is not the strike; the strike is next.
         let mut knight = vec![frame(70.0, 0), frame(-60.0, 0), frame(160.0, 0), frame(-100.0, 0), frame(35.0, 0)];
         assert_eq!(add_swing_arc(&mut knight, Some(1.0)), Some(4));
+        // Recovery (low -> raised) swings the other way: the strike wins.
+        let mut rec = vec![frame(70.0, 0), frame(-100.0, 0), frame(20.0, 0), frame(45.0, 0), frame(-60.0, 0)];
+        assert_eq!(add_swing_arc(&mut rec, Some(1.0)), Some(2));
+        // Left-facing: mirrored frames, same pick.
+        let mut left: Vec<RgbaImage> = vec![frame(70.0, 0), frame(-100.0, 0), frame(20.0, 0), frame(45.0, 0), frame(-60.0, 0)]
+            .iter()
+            .map(image::imageops::flip_horizontal)
+            .collect();
+        assert_eq!(add_swing_arc(&mut left, Some(-1.0)), Some(2));
         // Small moves: no arc.
         let mut still = vec![frame(30.0, 0), frame(35.0, 1)];
         assert_eq!(add_swing_arc(&mut still, Some(1.0)), None);

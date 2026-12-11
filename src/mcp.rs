@@ -837,21 +837,30 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
             let req: crate::sfx::SfxRequest = serde_json::from_value(args.clone())
                 .map_err(|e| anyhow::anyhow!("invalid generate_sfx arguments: {e}"))?;
             let id = s_opt(&args, "id");
-            let sfx_dir = ctx.config.read().await.data_dir_path().join("sfx");
-            let results = tokio::task::spawn_blocking(move || crate::sfx::generate(&req)).await??;
-            let base = id.unwrap_or_else(|| {
-                crate::sfx::slug_from(s_opt(&args, "prompt").as_deref().unwrap_or(&results[0].preset))
-            });
-            let many = results.len() > 1;
-            let mut saved = Vec::new();
-            for (i, r) in results.iter().enumerate() {
-                let sid = if many { format!("{base}-{}", i + 1) } else { base.clone() };
-                let mut info = crate::sfx::save_sfx(&sfx_dir, &sid, r, s_opt(&args, "prompt").as_deref())?;
-                info["seed"] = json!(r.params.seed);
-                info["modifiers"] = json!(r.modifiers);
-                info["params"] = serde_json::to_value(&r.params)?;
-                saved.push(info);
+            let prompt_opt = s_opt(&args, "prompt");
+            let variants_n = req.variants.unwrap_or(1).clamp(1, crate::sfx::MAX_VARIANTS) as usize;
+            if let Some(explicit) = id.as_deref() {
+                crate::sfx::validate_variant_ids(explicit, variants_n)?;
             }
+            let sfx_dir = ctx.config.read().await.data_dir_path().join("sfx");
+            let (many, saved) = tokio::task::spawn_blocking(move || -> anyhow::Result<(bool, Vec<Value>)> {
+                let results = crate::sfx::generate(&req)?;
+                let base = id.unwrap_or_else(|| {
+                    crate::sfx::slug_from(prompt_opt.as_deref().unwrap_or(&results[0].preset))
+                });
+                let save_ids = crate::sfx::validate_variant_ids(&base, results.len())?;
+                let many = results.len() > 1;
+                let mut saved = Vec::with_capacity(results.len());
+                for (r, sid) in results.iter().zip(save_ids.iter()) {
+                    let mut info = crate::sfx::save_sfx(&sfx_dir, sid, r, prompt_opt.as_deref())?;
+                    info["seed"] = json!(r.params.seed);
+                    info["modifiers"] = json!(r.modifiers);
+                    info["params"] = serde_json::to_value(&r.params)?;
+                    saved.push(info);
+                }
+                Ok((many, saved))
+            })
+            .await??;
             Ok(vec![text_block(format!(
                 "Sound effect{} generated.\n{}",
                 if many { "s" } else { "" },

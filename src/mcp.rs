@@ -850,6 +850,42 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
             .await??;
             Ok(vec![text_block(format!("VFX rendered.\n{}", serde_json::to_string_pretty(&info)?))])
         }
+        "build_game" => {
+            let (vfx_dir, assets_dir, data_dir) = {
+                let cfg = ctx.config.read().await;
+                (cfg.vfx_dir_path(), cfg.assets_dir_path(), cfg.data_dir_path())
+            };
+            let (m, manifest_dir) = match (s_opt(&args, "manifest_path"), s_opt(&args, "manifest_yaml")) {
+                (Some(p), _) => {
+                    let p = std::path::PathBuf::from(p);
+                    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                    (crate::manifest::load(&p)?, dir)
+                }
+                (None, Some(text)) => {
+                    let m = crate::manifest::parse(&text)?;
+                    let slug = crate::sfx::slug_from(&m.game.name);
+                    (m, data_dir.join("games").join(slug))
+                }
+                (None, None) => anyhow::bail!("provide manifest_path or manifest_yaml"),
+            };
+            if b_opt(&args, "check").unwrap_or(false) {
+                return Ok(vec![text_block(format!(
+                    "Manifest is valid: {} characters, {} sprites, {} tilesets, {} vfx, {} sfx.",
+                    m.characters.len(), m.sprites.len(), m.tilesets.len(), m.vfx.len(), m.sfx.len()
+                ))]);
+            }
+            let opts = crate::manifest::BuildOpts {
+                force: b_opt(&args, "force").unwrap_or(false),
+                only: args["only"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()),
+                out_dir: s_opt(&args, "out_dir").map(std::path::PathBuf::from),
+            };
+            let env = crate::manifest::BuildEnv { studio: &ctx.studio, assets_dir, vfx_dir };
+            let report = crate::manifest::build(&m, &manifest_dir, &env, &opts).await?;
+            Ok(vec![text_block(format!(
+                "Game assets built.\n{}",
+                serde_json::to_string_pretty(&report)?
+            ))])
+        }
         "list_sfx_presets" => {
             let sfx_dir = ctx.config.read().await.data_dir_path().join("sfx");
             let payload = json!({
@@ -1192,6 +1228,17 @@ fn tool_schemas() -> Value {
             },
             "required": ["id"]
         })),
+        ("build_game", "Build every asset in a game manifest (YAML: game defaults + characters, sprites, tilesets, vfx, sfx, and per-frame events binding vfx/sfx to animations). Unchanged entries are reused from cache. Writes game_index.json for engines.", json!({
+            "type": "object",
+            "properties": {
+                "manifest_path": { "type": "string", "description": "Path to game.yaml" },
+                "manifest_yaml": { "type": "string", "description": "Inline manifest text (used if no path); output goes to data/games/<name>/" },
+                "out_dir": { "type": "string" },
+                "force": { "type": "boolean" },
+                "only": { "type": "array", "items": { "type": "string" }, "description": "Ids to rebuild; others reused from cache" },
+                "check": { "type": "boolean", "description": "Validate only" }
+            }
+        })),
         ("list_sfx_presets", "List zero-GPU procedural SFX presets and sound effects saved in data/sfx/.", json!({ "type": "object", "properties": {} })),
         ("generate_sfx", "Generate zero-GPU procedural retro sound effects (16-bit WAV) from a prompt or preset and save them to data/sfx/<id>.wav with a params .json. Reuse params + seed to reproduce or tweak a sound.", json!({
             "type": "object",
@@ -1295,7 +1342,7 @@ mod tests {
         let list = handle_rpc(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}), &ctx)
             .await
             .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 32);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 33);
 
         let gen = handle_rpc(
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"generate_sprite","arguments":{"prompt":"blue wizard","size":32}}}),
@@ -1414,6 +1461,15 @@ mod tests {
         .unwrap();
         assert_eq!(vfx_render["result"]["isError"], false, "{vfx_render}");
         assert!(vfx_render["result"]["content"][0]["text"].as_str().unwrap().contains("impacts-hit-spark.png"));
+
+        let game = handle_rpc(
+            json!({"jsonrpc":"2.0","id":28,"method":"tools/call","params":{"name":"build_game","arguments":{"manifest_yaml":"game: {name: MCP Game, size: 32}\nvfx: [{id: spark, effect: impacts/hit-spark, frames: 3}]\nsfx: [{id: hit, preset: hit}]\nsprites: [{id: gem, prompt: \"blue gem\"}]"}}}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(game["result"]["isError"], false, "{game}");
+        assert!(game["result"]["content"][0]["text"].as_str().unwrap().contains("game_index.json"));
 
         let sfx_list = handle_rpc(
             json!({"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"list_sfx_presets","arguments":{}}}),

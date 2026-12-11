@@ -5,6 +5,7 @@ mod comfy;
 mod config;
 mod downloader;
 mod exporters;
+mod manifest;
 mod mcp;
 mod meta;
 mod mock;
@@ -79,9 +80,11 @@ enum Commands {
     Vfx(VfxArgs),
     /// Generate zero-GPU procedural retro sound effects (WAV)
     Sfx(SfxArgs),
+    /// Build every asset listed in a game.yaml manifest (cached, with frame-bound SFX/VFX)
+    Build(BuildArgs),
     /// One-prompt full character pack: neutral anchor + turnaround + idle/walk/attack + index.json & zip
     CharacterPack(CharacterPackArgs),
-    /// Start the stdio MCP JSON-RPC server (32 tools + polypix64://guide)
+    /// Start the stdio MCP JSON-RPC server (33 tools + polypix64://guide)
     Mcp(McpArgs),
 }
 
@@ -175,6 +178,31 @@ struct AnimateArgs {
     mock: bool,
     #[arg(short = 'o', long = "out")]
     out: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct BuildArgs {
+    /// Path to the game manifest
+    #[arg(default_value = "game.yaml")]
+    manifest: PathBuf,
+    /// Output folder (default: game.out_dir from the manifest, relative to it)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// Rebuild everything, ignoring the cache
+    #[arg(long)]
+    force: bool,
+    /// Comma-separated ids to (re)build; the rest are reused from the cache
+    #[arg(long)]
+    only: Option<String>,
+    /// Validate the manifest without generating anything
+    #[arg(long)]
+    check: bool,
+    /// Write a commented starter manifest to the given path and exit
+    #[arg(long)]
+    init: bool,
+    /// Use the offline demo chip instead of ComfyUI/cloud
+    #[arg(long)]
+    mock: bool,
 }
 
 #[derive(Args, Debug)]
@@ -852,6 +880,55 @@ async fn main() -> anyhow::Result<()> {
                 if is_png { "sheet.png" } else { "anim.gif" },
                 args.out.as_deref(),
             )
+        }
+        Commands::Build(args) => {
+            if args.init {
+                if args.manifest.exists() {
+                    anyhow::bail!("{} already exists; not overwriting", args.manifest.display());
+                }
+                std::fs::write(&args.manifest, manifest::TEMPLATE)?;
+                println!("Wrote starter manifest to {}", args.manifest.display());
+                return Ok(());
+            }
+            let m = manifest::load(&args.manifest)?;
+            if args.check {
+                println!(
+                    "{} is valid: {} characters, {} sprites, {} tilesets, {} vfx, {} sfx",
+                    args.manifest.display(),
+                    m.characters.len(),
+                    m.sprites.len(),
+                    m.tilesets.len(),
+                    m.vfx.len(),
+                    m.sfx.len()
+                );
+                return Ok(());
+            }
+            let vfx_dir = cfg.vfx_dir_path();
+            let (studio, assets_dir) = make_studio(cfg, args.mock);
+            let manifest_dir = args
+                .manifest
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let env = manifest::BuildEnv { studio: &studio, assets_dir, vfx_dir };
+            let opts = manifest::BuildOpts {
+                force: args.force,
+                only: args.only.map(|o| o.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()),
+                out_dir: args.out,
+            };
+            let report = manifest::build(&m, &manifest_dir, &env, &opts).await?;
+            println!(
+                "Built {} · cached {} · skipped {}\nIndex: {}",
+                report.built.len(),
+                report.cached.len(),
+                report.skipped.len(),
+                report.index.display()
+            );
+            for k in &report.built {
+                println!("  built   {k}");
+            }
+            Ok(())
         }
         Commands::CharacterPack(args) => {
             let (studio, assets_dir) = make_studio(cfg, args.mock);

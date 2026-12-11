@@ -165,6 +165,9 @@ pub async fn api_open_game(State(st): State<AppState>, Json(body): Json<OpenGame
 
 pub async fn api_init_game(State(st): State<AppState>, Json(body): Json<OpenGameIn>) -> Result<Json<Value>, ApiError> {
     let p = if body.path.trim().is_empty() { st.game.path() } else { check_yaml_path(&body.path)? };
+    if st.game.progress().running {
+        return Err(conflict("a build is running; wait for it to finish before creating a new game"));
+    }
     if p.exists() {
         return Err(conflict(format!("{} already exists", p.display())));
     }

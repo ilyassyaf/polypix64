@@ -96,3 +96,20 @@ async fn game_manifest_round_trip_and_build() {
     assert_eq!(v["exists"], true);
     assert!(v["error"].is_null(), "{v}");
 }
+
+#[tokio::test]
+async fn game_init_and_open_refused_while_building() {
+    let (mut st, dir) = test_state(ConnectionMode::Mock);
+    st.game = crate::server::game::GameSlot::new(dir.path().join("game.yaml"));
+    st.game.0.lock().unwrap().build.running = true;
+    let app = build_router(st.clone());
+
+    let other = dir.path().join("new.yaml").display().to_string();
+    let (s, _) = send(&app, "POST", "/api/game/init", Some(json!({ "path": other }))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(!dir.path().join("new.yaml").exists());
+    let (s, _) = send(&app, "POST", "/api/game/open", Some(json!({ "path": other }))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    // The running build's progress is left alone.
+    assert!(st.game.0.lock().unwrap().build.running);
+}

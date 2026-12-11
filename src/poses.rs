@@ -111,10 +111,27 @@ const POSE_STILLS: &[(&str, KeyPose, &str)] = &[
     ),
     (
         "run",
-        kp("mid-stride", 18.0, 0.0, (-35.0, 10.0, 70.0), (60.0, 10.0, 80.0), (60.0, 75.0), (-40.0, 70.0), 1),
+        // Front knee driven up, back leg extended pushing off: the first
+        // version (both knees bent) was drawn as the same squat as the crouch
+        // (GPU round 12).
+        kp("mid-stride", 20.0, 0.0, (-40.0, 10.0, 70.0), (65.0, 10.0, 85.0), (70.0, 90.0), (-30.0, 25.0), 1),
         "running mid-stride, torso leaning forward, front knee raised high, back leg pushing off far behind, arms swinging",
     ),
 ];
+
+/// Head of a pose in body units, as drawn (x right, y up-negative from the
+/// ground): the nose's x and the head top's y.
+pub fn pose_head_top(k: &KeyPose, view: PoseView) -> (f32, f32) {
+    let (pts, _) = project_pose(k, view, false);
+    let top = pts.iter().flatten().map(|p| p.1).fold(f32::MAX, f32::min) - 0.08;
+    let x = pts[0].or(pts[1]).map(|p| p.0).unwrap_or(0.0);
+    (x, top)
+}
+
+/// The standing reference pose (arms down, legs straight).
+pub fn standing_pose() -> KeyPose {
+    kp("stand", 0.0, 0.0, (0.0, 5.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0), (0.0, 0.0), 1)
+}
 
 /// Height of a pose (feet to head top) over a standing pose's, as drawn.
 pub fn pose_height_ratio(k: &KeyPose, view: PoseView) -> f32 {
@@ -570,6 +587,10 @@ mod tests {
         let rr = pose_height_ratio(&run, PoseView::Side);
         assert!((0.5..0.8).contains(&rc), "crouch {rc}");
         assert!((0.8..1.0).contains(&rr), "run {rr}");
+        // The crouch's head drops and moves forward of the standing head.
+        let (sx, sy) = pose_head_top(&standing_pose(), PoseView::Side);
+        let (hx, hy) = pose_head_top(&crouch, PoseView::Side);
+        assert!(hy > sy + 0.2 && hx > sx, "{hx},{hy} vs {sx},{sy}");
         // draw_pose_at puts the feet at the given ground line.
         let mut img = RgbaImage::from_pixel(200, 200, Rgba([0, 0, 0, 255]));
         draw_pose_at(&mut img, &stand, PoseView::Side, false, (0, 0, 200, 200), 100.0, 180.0, 150.0, 2.0, false);

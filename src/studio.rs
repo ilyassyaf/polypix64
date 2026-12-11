@@ -3295,8 +3295,9 @@ impl StudioService {
         anchor: &str,
         fill: f32,
         seed: u64,
-    ) -> Result<(RgbaImage, f32)> {
+    ) -> Result<(RgbaImage, f32, Vec<RgbaImage>, f32)> {
         const GEN: u32 = 768;
+        let mut passes: Vec<RgbaImage> = Vec::new();
         let (key, cue) = poses::pose_still(pose).ok_or_else(|| anyhow::anyhow!("Unknown pose still '{pose}'"))?;
         let s = &cfg.pipeline;
         let sz = video_size.max(64);
@@ -3341,18 +3342,23 @@ impl StudioService {
                 &s.prompt_suffix,
             );
             let control_image = Some(self.comfy.upload_image(pipeline::encode(&control)?, None).await?);
-            // The anchor at the skeleton's standing size and feet: below full
-            // denoise it keeps the side view, cape and colours.
+            // Guide: only the anchor's head and torso, at the skeleton's
+            // standing scale, moved to where the pose puts the head; the leg
+            // area stays key colour. The whole standing anchor as the guide
+            // made the pass fit the folded legs inside the standing height
+            // (GPU round 12), and no guide lost the character (round 10).
             let mut guide = RgbaImage::from_pixel(GEN, GEN, Rgba([bg[0], bg[1], bg[2], 255]));
             let gk = unit / hero.height().max(1) as f32;
             let (gw, gh) = (((hero.width() as f32 * gk).round() as u32).max(1), (unit.round() as u32).max(1));
             let g = image::imageops::resize(hero, gw, gh, image::imageops::FilterType::Lanczos3);
-            image::imageops::overlay(
-                &mut guide,
-                &g,
-                (GEN as i64 - gw as i64) / 2,
-                (GEN as f32 * 0.94) as i64 - gh as i64,
-            );
+            let upper = image::imageops::crop_imm(&g, 0, 0, gw, ((gh as f32) * 0.55) as u32).to_image();
+            let (sx, sy) = poses::pose_head_top(&poses::standing_pose(), view);
+            let (hx, hy) = poses::pose_head_top(&key, view);
+            let gx = (GEN as f32 - gw as f32) / 2.0 + (hx - sx) * unit;
+            let gy = GEN as f32 * 0.94 - gh as f32 + (hy - sy) * unit;
+            image::imageops::overlay(&mut guide, &upper, gx.round() as i64, gy.round() as i64);
+            passes.push(guide.clone());
+            passes.push(control.clone());
             let out = self
                 .run_image_gen_with_guide(
                     cfg,
@@ -3374,9 +3380,10 @@ impl StudioService {
                 )
                 .await?;
             let mut posed = out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No pose still generated"))?;
-            // Lighter than key poses: the full refine turned the elf's auburn
-            // hair blond (GPU round 11).
-            let refine = s.krea_refine_denoise.clamp(0.0, 0.5);
+            passes.push(posed.clone());
+            // Much lighter than key poses: 0.65 turned the elf's hair blond
+            // (round 11) and 0.5 stood a squat back up (round 12).
+            let refine = s.krea_refine_denoise.clamp(0.0, 0.3);
             let krea_anchor = cfg.pipeline.workflow_profile == "krea2"
                 || image_profile(cfg, &req.style, req.image_model.as_deref()).as_deref() == Some("krea2");
             if refine > 0.0 && krea_anchor {
@@ -3400,6 +3407,7 @@ impl StudioService {
                     .await?;
                 if let Some(r) = out.into_iter().next() {
                     posed = r;
+                    passes.push(posed.clone());
                 }
             }
             let bgk = pipeline::dominant_border_color(&posed);
@@ -3409,13 +3417,8 @@ impl StudioService {
             let work = pipeline::defringe_matte(&pipeline::strip_floor_line(&keyed), bgk, 0.85);
             let k = pipeline::keep_main(&work, 0.12);
             let d = pipeline::drop_islands(&k, 0.004);
-            let fig = pipeline::trim(&pipeline::defringe_matte(&d, bgk, 0.85), 0);
-            // Snap to the anchor's colours: hair and eyes drifted (blond,
-            // magenta) in the refine (GPU round 11).
-            match palette_from_ref_image(hero, 48, "oklab") {
-                Some(pal) => pipeline::quantize(&fig, 48, Some(&pal), "oklab", "none", 0.0).0,
-                None => fig,
-            }
+            // No palette snap: it mapped drifted blond hair to skin (round 12).
+            pipeline::trim(&pipeline::defringe_matte(&d, bgk, 0.85), 0)
         };
         if fig.width() < 3 || fig.height() < 3 {
             bail!("No figure found in the pose still");
@@ -3428,9 +3431,10 @@ impl StudioService {
         let want = poses::pose_height_ratio(&key, view);
         let drawn = fig.height() as f32 / unit;
         let ratio = drawn.clamp(want - 0.1, (want + 0.2).min(1.0));
+        tracing::info!("pose still {pose}: drawn {drawn:.2} of standing, wanted {want:.2}, used {ratio:.2}");
         let fig_scale = pl.h as f32 * ratio / fig.height() as f32;
         let plate = pipeline::place_pose_on_plate(&fig, fig_scale, px, sz, cx, ground, bg);
-        Ok((plate, fig.height() as f32 * fig_scale / pl.h.max(1) as f32))
+        Ok((plate, fig.height() as f32 * fig_scale / pl.h.max(1) as f32, passes, drawn))
     }
 
     pub async fn animate_video(&self, req: VideoReq) -> Result<Value> {
@@ -3724,11 +3728,15 @@ impl StudioService {
         }
         let mut pose_plate: Option<RgbaImage> = None;
         let mut pose_ratio = 1.0f32;
+        let mut pose_passes: Vec<RgbaImage> = Vec::new();
+        let mut pose_drawn = 0f32;
         if let (Some(pid), Some(hero)) = (pose_id.as_deref(), start_hero.as_ref()) {
             match self.pose_still_plate(&cfg, &req, pid, hero, video_size, eff_anchor, plate_fill, seed).await {
-                Ok((pl, r)) => {
+                Ok((pl, r, ps, d)) => {
                     pose_plate = Some(pl);
                     pose_ratio = r;
+                    pose_passes = ps;
+                    pose_drawn = d;
                 }
                 Err(e) => tracing::warn!("pose still '{pid}' failed, animating from the anchor: {e:#}"),
             }
@@ -3739,10 +3747,15 @@ impl StudioService {
             std::fs::create_dir_all(&dir)?;
             let path = dir.join(format!("{}-{}.png", pose_id.as_deref().unwrap_or("pose"), seed));
             std::fs::write(&path, pipeline::encode(pp)?)?;
+            let stem = format!("{}-{}", pose_id.as_deref().unwrap_or("pose"), seed);
             if let Some(sp) = start_plate.as_ref() {
-                std::fs::write(dir.join(format!("{}-{}-start.png", pose_id.as_deref().unwrap_or("pose"), seed)), pipeline::encode(sp)?)?;
+                std::fs::write(dir.join(format!("{stem}-start.png")), pipeline::encode(sp)?)?;
             }
-            return Ok(json!({ "pose_plate": path.to_string_lossy(), "pose_ratio": pose_ratio, "seed": seed }));
+            // Guide, skeleton, ControlNet pass, refine: for tuning.
+            for (i, ps) in pose_passes.iter().enumerate() {
+                std::fs::write(dir.join(format!("{stem}-pass{i}.png")), pipeline::encode(ps)?)?;
+            }
+            return Ok(json!({ "pose_plate": path.to_string_lossy(), "pose_ratio": pose_ratio, "pose_drawn": pose_drawn, "seed": seed }));
         }
         let pose_mode: Option<&str> = pose_plate.as_ref().and(pose_id.as_deref());
         let pose_is_end = pose_mode == Some("crouch");

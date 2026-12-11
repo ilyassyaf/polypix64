@@ -463,6 +463,7 @@ pub struct AnimateIn {
     pub keypose_mode: String,
     pub weapon_guide: Option<bool>,
     pub reference_cell: Option<bool>,
+    pub refine_model: Option<String>,
     pub image_b64: Option<String>,
 }
 
@@ -508,6 +509,7 @@ impl Default for AnimateIn {
             keypose_mode: "strip".into(),
             weapon_guide: None,
             reference_cell: None,
+            refine_model: None,
             image_b64: None,
         }
     }
@@ -1333,6 +1335,7 @@ async fn api_animate(
             keypose_mode: body.keypose_mode,
             weapon_guide: body.weapon_guide,
             reference_cell: body.reference_cell,
+            refine_model: body.refine_model,
             ref_image_bytes,
         })
         .await

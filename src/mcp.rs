@@ -370,6 +370,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
                 weapon_guide: b_opt(&args, "weapon_guide"),
                 reference_cell: b_opt(&args, "reference_cell"),
+                refine_model: s_opt(&args, "refine_model"),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
@@ -1076,7 +1077,8 @@ fn tool_schemas() -> Value {
                 "pose_template": { "type": "string", "enum": ["slash", "thrust", "overhead", "cast", "hurt"], "description": "Key-pose animation: authored skeletons drive the Z-Image Fun ControlNet (needs the controlnet patch); frames = key poses, holds set timing" },
                 "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
                 "weapon_guide": { "type": "boolean" },
-                "reference_cell": { "type": "boolean", "description": "Key poses with a source sprite: lock the sprite in a first cell so every pose copies its look (default true)" }
+                "reference_cell": { "type": "boolean", "description": "Key poses with a source sprite: experimental, lock the sprite in a first cell beside the poses (default false)" },
+                "refine_model": { "type": "string", "enum": ["krea2"], "description": "Key poses: light img2img pass with this model so the frames take a Krea anchor's look (strength = settings krea_refine_denoise)" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),

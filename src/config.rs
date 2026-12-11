@@ -223,6 +223,10 @@ pub struct PipelineSettings {
     /// Comma-separated asset kinds that use Krea 2 while the main profile
     /// stays Z-Image, e.g. `tile,prop,item`. Empty = only when requested.
     pub krea_kinds: String,
+    /// Key-pose attacks with a Krea anchor: denoise of the Krea img2img pass
+    /// over the Z-Image pose strip so the frames take the anchor's look.
+    /// 0 turns the pass off.
+    pub krea_refine_denoise: f64,
 }
 
 impl Default for PipelineSettings {
@@ -270,7 +274,7 @@ impl Default for PipelineSettings {
             custom_video_workflow_json: String::new(),
             custom_video_save_node: String::new(),
             controlnet_patch: "Z-Image-Turbo-Fun-Controlnet-Union.safetensors".to_string(),
-            controlnet_strength: 1.0,
+            controlnet_strength: 0.75,
             krea_unet: "krea2_turbo-Q4_K_S.gguf".to_string(),
             krea_clip: "qwen3vl_4b_fp8_scaled.safetensors".to_string(),
             krea_vae: "qwen_image_vae.safetensors".to_string(),
@@ -281,6 +285,7 @@ impl Default for PipelineSettings {
             krea_sampler: "euler".to_string(),
             krea_scheduler: "simple".to_string(),
             krea_kinds: String::new(),
+            krea_refine_denoise: 0.5,
         }
     }
 }
@@ -571,6 +576,9 @@ impl AppConfig {
             if let Some(v) = map.get(key).and_then(|v| v.as_str()) {
                 *slot = v.trim().to_string();
             }
+        }
+        if let Some(v) = map.get("krea_refine_denoise").and_then(|v| v.as_f64()) {
+            self.pipeline.krea_refine_denoise = v.clamp(0.0, 1.0);
         }
         if let Some(v) = map.get("krea_lora_strength").and_then(|v| v.as_f64()) {
             self.pipeline.krea_lora_strength = v.clamp(-2.0, 2.0);
@@ -951,6 +959,7 @@ mod tests {
                 "krea_steps": 0,
                 "krea_lora": "k2-pixel32.safetensors",
                 "controlnet_strength": 9.0,
+                "krea_refine_denoise": 1.7,
                 "comfy": {
                     "mode": "managed",
                     "url": "http://127.0.0.1:8199/",
@@ -975,6 +984,7 @@ mod tests {
         assert_eq!(reloaded.pipeline.krea_lora, "k2-pixel32.safetensors");
         assert_eq!(reloaded.pipeline.krea_unet, "krea2_turbo-Q4_K_S.gguf");
         assert_eq!(reloaded.pipeline.controlnet_strength, 2.0);
+        assert_eq!(reloaded.pipeline.krea_refine_denoise, 1.0);
         assert_eq!(reloaded.comfy.mode, ConnectionMode::Managed);
         assert_eq!(reloaded.comfy.url, "http://127.0.0.1:8199");
         assert_eq!(reloaded.comfy.comfy_dir, "E:\\ComfyUI");

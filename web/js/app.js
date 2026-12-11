@@ -3660,7 +3660,8 @@ function wireModals() {
     if ($('setKreaLoraStr')) $('setKreaLoraStr').value = s.krea_lora_strength ?? 1.0;
     if ($('setKreaKinds')) $('setKreaKinds').value = s.krea_kinds || '';
     if ($('setControlnetPatch')) $('setControlnetPatch').value = s.controlnet_patch || '';
-    if ($('setControlnetStr')) $('setControlnetStr').value = s.controlnet_strength ?? 1.0;
+    if ($('setControlnetStr')) $('setControlnetStr').value = s.controlnet_strength ?? 0.75;
+    if ($('setKreaRefine')) $('setKreaRefine').value = s.krea_refine_denoise ?? 0.5;
     $('setSteps').value = s.steps;
     $('setCfg').value = s.cfg;
     $('setShift').value = s.shift;
@@ -3735,6 +3736,7 @@ function wireModals() {
       krea_kinds: $('setKreaKinds')?.value.trim() ?? undefined,
       controlnet_patch: $('setControlnetPatch')?.value.trim() || undefined,
       controlnet_strength: $('setControlnetStr')?.value ? parseFloat($('setControlnetStr').value) : undefined,
+      krea_refine_denoise: $('setKreaRefine')?.value ? parseFloat($('setKreaRefine').value) : undefined,
       steps: parseInt($('setSteps').value, 10),
       cfg: parseFloat($('setCfg').value),
       sampler: $('setSampler').value,

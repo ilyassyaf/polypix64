@@ -202,8 +202,11 @@ pub struct AnimateReq {
     /// Override the template's weapon line in the pose guide.
     pub weapon_guide: Option<bool>,
     /// With an anchor sprite and pose control: put the anchor in a locked
-    /// first cell so the pose cells copy its look (default on).
+    /// first cell beside the pose cells (experimental, default off).
     pub reference_cell: Option<bool>,
+    /// Image model of the anchor (`krea2`): key poses get a light img2img
+    /// pass with it so the frames take the anchor's look.
+    pub refine_model: Option<String>,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
 }
@@ -250,6 +253,7 @@ impl Default for AnimateReq {
             keypose_mode: "strip".into(),
             weapon_guide: None,
             reference_cell: None,
+            refine_model: None,
             ref_image_bytes: None,
         }
     }
@@ -2794,13 +2798,14 @@ impl StudioService {
         let (cols, rows) = if per_pose { (1, 1) } else { poses::key_grid(n) };
         let ref_anchor_im = req.ref_image_bytes.as_ref().and_then(|b| pipeline::decode(b).ok());
         let use_control = !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock) && !s.controlnet_patch.trim().is_empty();
-        // In-context identity: the anchor sits in a locked first cell (noise
-        // mask keeps it) and the pose cells are drawn beside it, so a Krea
-        // anchor's armor and proportions carry over to the Z-Image pose pass.
+        // Opt-in in-context identity: the anchor sits in a locked first cell
+        // (noise mask keeps it) and the pose cells are drawn beside it. Off by
+        // default: on the GPU (Krea anchor, Z-Image pose pass) it flattened the
+        // figures into plain silhouettes and pulled in background clutter.
         // Mock runs exercise the same layout so tests cover the crop.
         let ref_cell = ref_anchor_im.is_some()
             && rows == 1
-            && req.reference_cell.unwrap_or(true)
+            && req.reference_cell.unwrap_or(false)
             && (use_control || cfg.comfy.mode == ConnectionMode::Mock);
         let cue_list = keys
             .iter()
@@ -2904,6 +2909,16 @@ impl StudioService {
         let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
         let seed = random_seed(req.seed);
         let white = Rgba([255, 255, 255, 255]);
+        let refine_model = req
+            .refine_model
+            .as_deref()
+            .map(|m| m.trim().to_ascii_lowercase())
+            .filter(|m| m == "krea2" || m == "krea");
+        let refine_denoise = s.krea_refine_denoise.clamp(0.0, 1.0);
+        let refine_krea = refine_model.is_some()
+            && refine_denoise > 0.0
+            && !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock);
+        let mut pose_raws: Vec<RgbaImage> = Vec::new();
 
         // One generation per pass: the whole strip, or one pass per key.
         let passes: Vec<(usize, usize)> = if per_pose { (0..n).map(|i| (i, i + 1)).collect() } else { vec![(0, n)] };
@@ -2990,7 +3005,38 @@ impl StudioService {
                         Some(&init),
                     )
                     .await?;
-                out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No key-pose image generated"))?
+                let posed = out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No key-pose image generated"))?;
+                if refine_krea {
+                    // The pose pass is Z-Image (the ControlNet patch is Z-Image
+                    // only); a light Krea pass on the same prompt and seed
+                    // repaints it in the Krea anchor's look and keeps the poses.
+                    if passes.len() > 1 {
+                        self.comfy
+                            .set_batch_stage(pi as u32 + 1, passes.len() as u32, &format!("Refine {}", keys[*a].name))
+                            .await;
+                    }
+                    pose_raws.push(posed.clone());
+                    let out = self
+                        .run_image_gen_with_guide(
+                            &cfg,
+                            WorkflowParams {
+                                prompt: pass_prompt.clone(),
+                                width: posed.width(),
+                                height: posed.height(),
+                                seed,
+                                batch: 1,
+                                denoise: refine_denoise,
+                                negative_prompt: eff_neg.clone(),
+                                profile: Some("krea2".into()),
+                                ..Default::default()
+                            },
+                            Some(&posed),
+                        )
+                        .await?;
+                    out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No refined key-pose image generated"))?
+                } else {
+                    posed
+                }
             };
             // Drop the reference cell: only the pose cells are frames.
             let poses_raw = if ref_cell && raw.width() > cell_w {
@@ -3036,6 +3082,11 @@ impl StudioService {
         };
 
         let source = if sources.len() == 1 { sources[0].clone() } else { pipeline::strip(&sources, 0) };
+        let pose_source = match pose_raws.len() {
+            0 => None,
+            1 => Some(pose_raws[0].clone()),
+            _ => Some(pipeline::strip(&pose_raws, 0)),
+        };
         let control_sheet = if controls.len() == 1 { controls[0].clone() } else { pipeline::strip(&controls, 0) };
         let sheet_img = pipeline::strip(&out_frames, 0);
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
@@ -3051,6 +3102,9 @@ impl StudioService {
             ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
             ("anim.gif".to_string(), gif),
         ];
+        if let Some(ps) = pose_source.as_ref() {
+            files.push(("pose_pass.png".to_string(), pipeline::encode(ps)?));
+        }
         for (i, f) in out_frames.iter().enumerate() {
             let fnm = format!("frame_{i:02}.png");
             owned_names.push(fnm.clone());
@@ -3078,6 +3132,8 @@ impl StudioService {
                 "image_model": z_image_profile(&cfg).unwrap_or_else(|| cfg.pipeline.workflow_profile.clone()),
                 "key_names": key_names, "holds": holds, "weapon_guide": weapon, "pose_control": use_control,
                 "reference_cell": ref_cell,
+                "refine_model": refine_model, "refined": refine_krea,
+                "refine_denoise": if refine_krea { Some(refine_denoise) } else { None },
                 "grid_cols": cols, "grid_rows": rows,
                 "seed": seed, "width": sheet_img.width(), "height": sheet_img.height(),
                 "frame_files": owned_names,
@@ -6628,6 +6684,12 @@ impl StudioService {
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
             .or_else(|| req.source_asset_id.clone());
+        // Krea anchor (generated here, or a supplied one the request says is
+        // Krea): key-pose attacks get a Krea refine pass to match its look.
+        let anchor_is_krea = match anchor_rec.get("image_model").and_then(|v| v.as_str()) {
+            Some(m) => m == "krea2",
+            None => req.image_model.as_deref().map(|m| m.trim().to_ascii_lowercase()).is_some_and(|m| m == "krea2" || m == "krea"),
+        };
 
         // Stage 2: Directional Anchors (optional 4/8-dir turnaround)
         let mut turnaround_rec = Value::Null;
@@ -6762,6 +6824,7 @@ impl StudioService {
                         non_humanoid: req.non_humanoid,
                         pose_template: tpl.id.to_string(),
                         keypose_mode: req.keypose_mode.clone(),
+                        refine_model: anchor_is_krea.then(|| "krea2".to_string()),
                         ..Default::default()
                     })
                     .await;
@@ -8214,6 +8277,23 @@ mod tests {
                 assert_eq!(prompts[0].contains("the first cell is the character reference"), ref_cell);
             }
         }
+
+        // Krea refine is requested and recorded; Mock has no Krea pass to run.
+        let anim = studio
+            .animate(AnimateReq {
+                prompt: "ember knight".into(),
+                size: 32,
+                ref_image_bytes: Some(anchor.clone()),
+                pose_template: "slash".into(),
+                refine_model: Some("Krea2".into()),
+                seed: Some(3),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(anim["refine_model"], "krea2");
+        assert_eq!(anim["refined"], false);
+        assert_eq!(anim["reference_cell"], false);
 
         let err = studio
             .animate(AnimateReq { prompt: "x".into(), pose_template: "moonwalk".into(), ..Default::default() })

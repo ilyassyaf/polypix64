@@ -2911,6 +2911,42 @@ impl StudioService {
             )
         };
 
+        // Prompt-only keys: the pose has to lead, short and concrete. The long
+        // sheet/sprite wording buried the cues at the end and Krea drew the
+        // anchor's neutral stance in every key (GPU test).
+        let facing_phrase = if pose_view == poses::PoseView::Side {
+            if mirror { "side view facing left" } else { "side view facing right" }
+        } else {
+            "three-quarter front view"
+        };
+        let prompt_keys_prompt = |ks: &[poses::KeyPose]| -> String {
+            let character = req.prompt.trim();
+            let cue_of = |k: &poses::KeyPose| {
+                let c = poses::key_cue(tpl.id, k.name);
+                if c.is_empty() { k.name.to_string() } else { c.to_string() }
+            };
+            let body = if ks.len() == 1 {
+                format!(
+                    "{}, {} key pose of a {motion}. Character: {character}. One full-body figure, {facing_phrase}, whole weapon visible, small in frame with empty margin around it, pixel art game sprite, flat colors, plain white background",
+                    cue_of(&ks[0]),
+                    ks[0].name,
+                )
+            } else {
+                let panels = ks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| format!("panel {}: {}, {}", i + 1, k.name, cue_of(k)))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!(
+                    "{} different poses of one {motion}, {panels}. {} panels in one row, every panel shows the same character in a different pose. Character: {character}. {facing_phrase}, full body, whole weapon visible, empty margin around each figure, pixel art game sprites, flat colors, plain white background",
+                    ks.len(),
+                    ks.len(),
+                )
+            };
+            prompt::apply_prompt_template(body, &s.prompt_prefix, &s.prompt_suffix)
+        };
+
         let mut fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut palette_locked = false;
         let mut locked_palette_vec: Option<Vec<String>> = None;
@@ -2959,7 +2995,13 @@ impl StudioService {
                     .await;
             }
             let control = poses::render_pose_sheet(&keys[*a..*b], pose_view, mirror, cols, rows, cell_w, cell_h, weapon);
-            let pass_prompt = if per_pose { single_pose_prompt(keys[*a].name) } else { eff_p.clone() };
+            let pass_prompt = if prompt_only && !custom {
+                prompt_keys_prompt(&keys[*a..*b])
+            } else if per_pose {
+                single_pose_prompt(keys[*a].name)
+            } else {
+                eff_p.clone()
+            };
             let gen_cols = if ref_cell { cols + 1 } else { cols };
             let (init, mask) = match (ref_cell, ref_anchor_im.as_ref()) {
                 (true, Some(anchor)) => {
@@ -3125,10 +3167,12 @@ impl StudioService {
         let mut owned_names = Vec::new();
         let mut files = vec![
             ("source.png".to_string(), pipeline::encode(&source)?),
-            ("pose_guide.png".to_string(), pipeline::encode(&control_sheet)?),
             ("sheet.png".to_string(), pipeline::encode(&sheet_img)?),
             ("anim.gif".to_string(), gif),
         ];
+        if !prompt_only {
+            files.push(("pose_guide.png".to_string(), pipeline::encode(&control_sheet)?));
+        }
         if let Some(ps) = pose_source.as_ref() {
             files.push(("pose_pass.png".to_string(), pipeline::encode(ps)?));
         }
@@ -3139,7 +3183,7 @@ impl StudioService {
         }
         let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         let mut meta = json!({
-                "prompt": if per_pose { pass_prompts.first().cloned().unwrap_or_default() } else { eff_p.clone() },
+                "prompt": if per_pose || prompt_only { pass_prompts.first().cloned().unwrap_or_default() } else { eff_p.clone() },
                 "motion": motion, "style": req.style, "view": req.view, "era": req.era,
                 "frames": out_frames.len(), "fps": req.fps, "size": size, "colors": colors,
                 "frame_width": fw, "frame_height": fh,
@@ -3154,7 +3198,7 @@ impl StudioService {
                 "anti_boil": req.anti_boil, "non_humanoid": req.non_humanoid,
         });
         let extra = json!({
-                "method": "keyposes", "pose_template": tpl.id, "keypose_mode": if per_pose { "per_pose" } else { "strip" },
+                "method": if prompt_only { "prompt_keys" } else { "keyposes" }, "pose_template": tpl.id, "keypose_mode": if per_pose { "per_pose" } else { "strip" },
                 "pass_prompts": pass_prompts,
                 "image_model": pose_model, "prompt_only": prompt_only,
                 "key_names": key_names, "holds": holds, "weapon_guide": weapon, "pose_control": use_control,
@@ -8346,7 +8390,12 @@ mod tests {
         assert_eq!(anim["pose_control"], false);
         assert_eq!(anim["image_model"], "krea2");
         assert_eq!(anim["frames"], 4);
-        assert!(anim["prompt"].as_str().unwrap().contains("follow-through (sword swung through and down low"));
+        let p = anim["prompt"].as_str().unwrap();
+        assert!(p.starts_with("4 different poses of one horizontal sword slash attack, panel 1: windup, sword raised high"), "{p}");
+        assert!(p.contains("panel 3: follow-through, sword swung through and down low"));
+        assert!(!p.contains("sprite sheet"));
+        let files = std::fs::read_dir(dir.join("assets").join(anim["id"].as_str().unwrap())).unwrap();
+        assert!(!files.flatten().any(|e| e.file_name() == "pose_guide.png"));
 
         let err = studio
             .animate(AnimateReq { prompt: "x".into(), pose_template: "moonwalk".into(), ..Default::default() })

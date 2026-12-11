@@ -285,7 +285,7 @@ impl Default for PipelineSettings {
             krea_sampler: "euler".to_string(),
             krea_scheduler: "simple".to_string(),
             krea_kinds: String::new(),
-            krea_refine_denoise: 0.5,
+            krea_refine_denoise: 0.65,
         }
     }
 }

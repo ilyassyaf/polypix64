@@ -3661,7 +3661,7 @@ function wireModals() {
     if ($('setKreaKinds')) $('setKreaKinds').value = s.krea_kinds || '';
     if ($('setControlnetPatch')) $('setControlnetPatch').value = s.controlnet_patch || '';
     if ($('setControlnetStr')) $('setControlnetStr').value = s.controlnet_strength ?? 0.75;
-    if ($('setKreaRefine')) $('setKreaRefine').value = s.krea_refine_denoise ?? 0.5;
+    if ($('setKreaRefine')) $('setKreaRefine').value = s.krea_refine_denoise ?? 0.65;
     $('setSteps').value = s.steps;
     $('setCfg').value = s.cfg;
     $('setShift').value = s.shift;

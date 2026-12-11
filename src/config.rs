@@ -270,7 +270,7 @@ impl Default for PipelineSettings {
             custom_video_workflow_json: String::new(),
             custom_video_save_node: String::new(),
             controlnet_patch: "Z-Image-Turbo-Fun-Controlnet-Union.safetensors".to_string(),
-            controlnet_strength: 0.75,
+            controlnet_strength: 1.0,
             krea_unet: "krea2_turbo-Q4_K_S.gguf".to_string(),
             krea_clip: "qwen3vl_4b_fp8_scaled.safetensors".to_string(),
             krea_vae: "qwen_image_vae.safetensors".to_string(),

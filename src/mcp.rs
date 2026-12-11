@@ -369,6 +369,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 pose_template: s_opt(&args, "pose_template").unwrap_or_default(),
                 keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
                 weapon_guide: b_opt(&args, "weapon_guide"),
+                reference_cell: b_opt(&args, "reference_cell"),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
@@ -1074,7 +1075,8 @@ fn tool_schemas() -> Value {
                 "view": { "type": "string", "enum": ["side", "front"] },
                 "pose_template": { "type": "string", "enum": ["slash", "thrust", "overhead", "cast", "hurt"], "description": "Key-pose animation: authored skeletons drive the Z-Image Fun ControlNet (needs the controlnet patch); frames = key poses, holds set timing" },
                 "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
-                "weapon_guide": { "type": "boolean" }
+                "weapon_guide": { "type": "boolean" },
+                "reference_cell": { "type": "boolean", "description": "Key poses with a source sprite: lock the sprite in a first cell so every pose copies its look (default true)" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),

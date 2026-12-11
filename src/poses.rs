@@ -52,7 +52,12 @@ const fn kp(
 const SLASH: &[KeyPose] = &[
     kp("windup", -8.0, -30.0, (160.0, 20.0, 60.0), (60.0, 10.0, 40.0), (-15.0, 10.0), (20.0, 15.0), 2),
     kp("contact", 15.0, 20.0, (95.0, 10.0, 10.0), (-25.0, 15.0, 30.0), (-30.0, 10.0), (35.0, 35.0), 1),
-    kp("follow-through", 22.0, 35.0, (25.0, -30.0, 15.0), (-35.0, 20.0, 35.0), (-30.0, 15.0), (40.0, 45.0), 2),
+    // Arm swung through and straight, wrist low and well forward, so the
+    // blade continues down toward the ground. Arm pitch is relative to the
+    // leaning torso, so 70 here is ~45 deg below horizontal in the world; the
+    // old 25 left the arm hanging straight down, which the model read as
+    // "sword raised" on both GPU seeds.
+    kp("follow-through", 28.0, 40.0, (70.0, -10.0, 5.0), (-40.0, 20.0, 35.0), (-35.0, 15.0), (45.0, 55.0), 2),
     kp("recover", 5.0, 5.0, (60.0, 15.0, 60.0), (40.0, 10.0, 45.0), (-12.0, 8.0), (15.0, 12.0), 1),
 ];
 
@@ -66,7 +71,7 @@ const THRUST: &[KeyPose] = &[
 const OVERHEAD: &[KeyPose] = &[
     kp("windup", -12.0, -5.0, (195.0, 5.0, 45.0), (195.0, 5.0, 45.0), (-10.0, 8.0), (15.0, 12.0), 3),
     kp("smash", 25.0, 5.0, (75.0, 5.0, 5.0), (75.0, 5.0, 5.0), (-25.0, 20.0), (35.0, 45.0), 1),
-    kp("impact", 32.0, 5.0, (35.0, 5.0, 5.0), (35.0, 5.0, 5.0), (-25.0, 30.0), (40.0, 60.0), 2),
+    kp("impact", 32.0, 5.0, (80.0, 5.0, 5.0), (80.0, 5.0, 5.0), (-25.0, 30.0), (40.0, 60.0), 2),
     kp("recover", 6.0, 0.0, (70.0, 10.0, 50.0), (70.0, 10.0, 50.0), (-10.0, 8.0), (15.0, 12.0), 1),
 ];
 
@@ -90,6 +95,34 @@ pub const TEMPLATES: &[PoseTemplate] = &[
     PoseTemplate { id: "cast", label: "Spell cast", motion: "casting a spell with both hands", weapon: false, keys: CAST },
     PoseTemplate { id: "hurt", label: "Hurt / knockback", motion: "recoiling from a hit", weapon: false, keys: HURT },
 ];
+
+/// Plain-words description of a key pose for the prompt. The ControlNet only
+/// sees the body skeleton (OpenPose has no weapon limb), so the prompt has to
+/// say where the weapon is.
+pub fn key_cue(template_id: &str, key: &str) -> &'static str {
+    match (template_id, key) {
+        ("slash", "windup") => "sword raised high behind the head, body coiled back",
+        ("slash", "contact") => "sword swung level straight forward at chest height, sword arm fully extended",
+        ("slash", "follow-through") => "sword swung through and down low in front, blade pointing at the ground ahead, deep forward lunge",
+        ("slash", "recover") => "sword held ready in front at waist height, guard stance",
+        ("thrust", "windup") => "sword pulled back beside the hip, point aimed forward",
+        ("thrust", "lunge") => "sword arm and blade thrust straight forward, deep lunge",
+        ("thrust", "extend") => "sword arm fully extended forward with the blade level, holding the lunge",
+        ("thrust", "recover") => "sword pulled back to a guard stance",
+        ("overhead", "windup") => "weapon raised high above the head with both hands",
+        ("overhead", "smash") => "weapon swinging down in front with both hands",
+        ("overhead", "impact") => "weapon slammed into the ground in front, body bent forward",
+        ("overhead", "recover") => "weapon lifted back to a ready stance",
+        ("cast", "gather") => "hands drawn together at the chest gathering energy",
+        ("cast", "release") => "both arms thrust forward with palms open",
+        ("cast", "hold") => "both arms held forward, palms out",
+        ("cast", "recover") => "arms lowered back to a relaxed stance",
+        ("hurt", "hit") => "flinching backward, head snapped back, arms flung out",
+        ("hurt", "recoil") => "staggering back, off balance",
+        ("hurt", "recover") => "regaining balance, upright stance",
+        _ => "",
+    }
+}
 
 pub fn find_template(id: &str) -> Option<&'static PoseTemplate> {
     let id = id.trim().to_ascii_lowercase();
@@ -437,6 +470,21 @@ mod tests {
         assert!(wind[4][1] > wind[0][1]);
         // Contact: right wrist reaches forward of the neck.
         assert!(hit[4][2] > hit[1][2] + 0.15);
+        // Follow-through: wrist forward of the body and the blade tip below
+        // the wrist (sword low, not raised).
+        let (fol, tip) = rig_joints(&SLASH[2]);
+        assert!(fol[4][2] > fol[1][2] + 0.1);
+        assert!(tip[1] < fol[4][1]);
+        assert!(fol[4][1] < fol[8][1] + 0.15);
+    }
+
+    #[test]
+    fn every_key_has_a_prompt_cue() {
+        for t in TEMPLATES {
+            for k in t.keys {
+                assert!(!key_cue(t.id, k.name).is_empty(), "{} / {}", t.id, k.name);
+            }
+        }
     }
 
     #[test]

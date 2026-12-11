@@ -3660,7 +3660,7 @@ function wireModals() {
     if ($('setKreaLoraStr')) $('setKreaLoraStr').value = s.krea_lora_strength ?? 1.0;
     if ($('setKreaKinds')) $('setKreaKinds').value = s.krea_kinds || '';
     if ($('setControlnetPatch')) $('setControlnetPatch').value = s.controlnet_patch || '';
-    if ($('setControlnetStr')) $('setControlnetStr').value = s.controlnet_strength ?? 0.75;
+    if ($('setControlnetStr')) $('setControlnetStr').value = s.controlnet_strength ?? 1.0;
     $('setSteps').value = s.steps;
     $('setCfg').value = s.cfg;
     $('setShift').value = s.shift;

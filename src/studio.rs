@@ -2850,7 +2850,12 @@ impl StudioService {
                             steps: req.steps,
                             cfg: req.cfg,
                             batch: 1,
-                            denoise: if ref_anchor_im.is_some() { 0.9 } else { 0.95 },
+                            // With pose control the skeleton must win: an anchor
+                            // plate at 0.9 kept its neutral arms and view (GPU test),
+                            // so identity comes from the one-pass strip, the prompt
+                            // and the palette lock instead. Without control the
+                            // anchor plate is the only guidance, so keep it.
+                            denoise: if use_control { 1.0 } else if ref_anchor_im.is_some() { 0.9 } else { 0.95 },
                             lora_strength: req.lora_strength,
                             negative_prompt: eff_neg.clone(),
                             control_image,
@@ -2920,7 +2925,8 @@ impl StudioService {
         }
         let file_refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         let mut meta = json!({
-                "prompt": eff_p, "motion": motion, "style": req.style, "view": req.view, "era": req.era,
+                "prompt": if per_pose { pass_prompts.first().cloned().unwrap_or_default() } else { eff_p.clone() },
+                "motion": motion, "style": req.style, "view": req.view, "era": req.era,
                 "frames": out_frames.len(), "fps": req.fps, "size": size, "colors": colors,
                 "frame_width": fw, "frame_height": fh,
                 "original_resolution": req.original_resolution,

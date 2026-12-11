@@ -3181,6 +3181,126 @@ pub fn slice_grid_cells(img: &RgbaImage, cols: u32, rows: u32) -> Vec<RgbaImage>
     out
 }
 
+/// Pull the poses out of a keyed layout sheet by finding the figures themselves rather than
+/// trusting the `cols x rows` grid. Image models often ignore the cell grid (one row instead of
+/// two, poses straddling a cell edge), and fixed grid slicing then puts two figures in one frame
+/// or leaves a frame empty. Detached bits such as a sword tip or a cape edge are joined to their
+/// figure by a small dilation before labelling. Figures come back in reading order (rows top to
+/// bottom, then left to right), capped at `frames`. Falls back to plain grid cells when fewer
+/// than two figures are found.
+pub fn extract_layout_figures(img: &RgbaImage, cols: u32, rows: u32, frames: usize) -> Vec<RgbaImage> {
+    let grid = || slice_grid_cells(img, cols, rows).into_iter().take(frames).collect::<Vec<_>>();
+    let (w, h) = img.dimensions();
+    if w < 8 || h < 8 || frames == 0 {
+        return grid();
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let solid: Vec<bool> = img.pixels().map(|p| p[3] > 20).collect();
+    let cell = (w / cols.max(1)).min(h / rows.max(1)).max(1);
+    let r = (cell / 40).clamp(2, 8) as usize;
+    // Separable box dilation: horizontal, then vertical.
+    let mut horiz = vec![false; wu * hu];
+    for y in 0..hu {
+        let row = &solid[y * wu..(y + 1) * wu];
+        if !row.iter().any(|&b| b) {
+            continue;
+        }
+        let mut count = 0usize;
+        for x in 0..wu + r {
+            if x < wu && row[x] {
+                count += 1;
+            }
+            if x > 2 * r && row[x - 2 * r - 1] {
+                count -= 1;
+            }
+            if x >= r && x - r < wu {
+                horiz[y * wu + x - r] = count > 0;
+            }
+        }
+    }
+    let mut grown = vec![false; wu * hu];
+    for x in 0..wu {
+        let mut count = 0usize;
+        for y in 0..hu + r {
+            if y < hu && horiz[y * wu + x] {
+                count += 1;
+            }
+            if y > 2 * r && horiz[(y - 2 * r - 1) * wu + x] {
+                count -= 1;
+            }
+            if y >= r && y - r < hu {
+                grown[(y - r) * wu + x] = count > 0;
+            }
+        }
+    }
+    let comps = components(&grown, wu, hu);
+    // Label map so each crop keeps only its own figure's pixels.
+    let mut label = vec![usize::MAX; wu * hu];
+    struct Fig {
+        id: usize,
+        mass: usize,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    }
+    let mut figs: Vec<Fig> = Vec::new();
+    for (id, c) in comps.iter().enumerate() {
+        let (mut x0, mut y0, mut x1, mut y1, mut mass) = (usize::MAX, usize::MAX, 0, 0, 0);
+        for &(x, y) in c {
+            label[y * wu + x] = id;
+            if solid[y * wu + x] {
+                mass += 1;
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+        if mass > 0 {
+            figs.push(Fig { id, mass, x0, y0, x1, y1 });
+        }
+    }
+    let max_mass = figs.iter().map(|f| f.mass).max().unwrap_or(0);
+    figs.retain(|f| f.mass * 100 >= max_mass * 15);
+    if figs.len() < 2 {
+        return grid();
+    }
+    // Reading order: cluster into rows by vertical centre, then sort each row by x.
+    let mut heights: Vec<usize> = figs.iter().map(|f| f.y1 - f.y0 + 1).collect();
+    heights.sort_unstable();
+    let row_gap = (heights[heights.len() / 2] / 2).max(1);
+    figs.sort_by_key(|f| (f.y0 + f.y1) / 2);
+    let mut rows_of: Vec<Vec<Fig>> = Vec::new();
+    for f in figs {
+        let cy = (f.y0 + f.y1) / 2;
+        match rows_of.last_mut() {
+            Some(row) if cy.saturating_sub((row[0].y0 + row[0].y1) / 2) <= row_gap => row.push(f),
+            _ => rows_of.push(vec![f]),
+        }
+    }
+    let mut out = Vec::new();
+    for mut row in rows_of {
+        row.sort_by_key(|f| f.x0 + f.x1);
+        for f in row {
+            if out.len() >= frames {
+                break;
+            }
+            let (fw, fh) = ((f.x1 - f.x0 + 1) as u32, (f.y1 - f.y0 + 1) as u32);
+            let mut crop = RgbaImage::new(fw, fh);
+            for y in f.y0..=f.y1 {
+                for x in f.x0..=f.x1 {
+                    if label[y * wu + x] == f.id {
+                        crop.put_pixel((x - f.x0) as u32, (y - f.y0) as u32, *img.get_pixel(x as u32, y as u32));
+                    }
+                }
+            }
+            out.push(crop);
+        }
+    }
+    out
+}
+
 fn place_sprite_in_slot(
     canvas: &mut RgbaImage,
     sprite: &RgbaImage,
@@ -3236,7 +3356,10 @@ pub fn make_pixel_grid_guide(width: u32, height: u32, cell_px: u32) -> RgbaImage
 }
 
 /// Generate a `(cols * cell_w) × (rows * cell_h)` layout canvas guide with subtle 1px corner
-/// registration ticks per cell and optional `anchor` sprite placed cleanly in cell `(0, 0)`.
+/// registration ticks per cell and an optional `anchor` sprite placed in every cell. With the
+/// anchor only in cell `(0, 0)` the model was free to redraw the sheet at any scale and layout
+/// (tiny figures, one row instead of two); a copy per cell pins one full-size pose to each cell
+/// while the img2img denoise still leaves room for the motion.
 pub fn make_sheet_layout_guide(
     cols: u32,
     rows: u32,
@@ -3278,7 +3401,11 @@ pub fn make_sheet_layout_guide(
         }
     }
     if let Some(a) = anchor {
-        place_sprite_in_slot(&mut canvas, a, 0, 0, cw, ch, 0.72, "bottom_center");
+        for r in 0..rows {
+            for c in 0..cols {
+                place_sprite_in_slot(&mut canvas, a, c * cw, r * ch, cw, ch, 0.72, "bottom_center");
+            }
+        }
     }
     canvas
 }
@@ -3998,15 +4125,57 @@ mod tests {
         anchor.put_pixel(8, 8, Rgba([220, 40, 40, 255]));
         let sheet = make_sheet_layout_guide(5, 2, 64, 64, Some(&anchor), Rgba([255, 255, 255, 255]));
         assert_eq!(sheet.dimensions(), (320, 128));
-        let mut cell0_red = false;
-        for y in 0..64 {
-            for x in 0..64 {
+        let has_red = |x0: u32, y0: u32| {
+            (y0..y0 + 64).any(|y| (x0..x0 + 64).any(|x| {
                 let p = sheet.get_pixel(x, y);
-                if p[0] > 180 && p[1] < 80 {
-                    cell0_red = true;
-                }
+                p[0] > 180 && p[1] < 80
+            }))
+        };
+        for (cx, cy) in [(0, 0), (4, 0), (0, 1), (4, 1)] {
+            assert!(has_red(cx * 64, cy * 64), "anchor should be placed inside cell ({cx}, {cy})");
+        }
+    }
+
+    fn blob(img: &mut RgbaImage, x0: u32, y0: u32, w: u32, h: u32, c: [u8; 3]) {
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                img.put_pixel(x, y, Rgba([c[0], c[1], c[2], 255]));
             }
         }
-        assert!(cell0_red, "anchor should be placed inside cell (0, 0)");
+    }
+
+    #[test]
+    fn layout_figures_follow_the_figures_not_the_grid() {
+        // 3x2 grid of 100px cells, but the model drew 5 poses in one row across the middle,
+        // straddling cell edges. Grid slicing would give split and empty frames.
+        let mut sheet = RgbaImage::new(300, 200);
+        for i in 0..5u32 {
+            blob(&mut sheet, 10 + i * 58, 80, 20, 40, [200, 40 + i as u8 * 30, 40]);
+        }
+        // A detached sword tip next to the second pose belongs to it, and a speck of noise is dropped.
+        blob(&mut sheet, 10 + 58 + 22, 85, 3, 6, [250, 250, 0]);
+        sheet.put_pixel(150, 10, Rgba([0, 0, 0, 255]));
+        let figs = extract_layout_figures(&sheet, 3, 2, 6);
+        assert_eq!(figs.len(), 5);
+        for (i, f) in figs.iter().enumerate() {
+            assert_eq!(f.height(), 40, "pose {i} is one whole figure");
+            let g = 40 + i as u8 * 30;
+            assert!(f.pixels().any(|p| p[3] > 0 && p[1] == g), "pose {i} is in reading order");
+        }
+        assert_eq!(figs[1].width(), 25, "detached sword tip joins its figure");
+
+        // Two rows: reading order is row by row, left to right, even when row 2 sits slightly higher at the right.
+        let mut two = RgbaImage::new(300, 200);
+        for (i, (x, y)) in [(20, 20), (120, 24), (220, 18), (20, 120), (120, 118), (220, 122)].into_iter().enumerate() {
+            blob(&mut two, x, y, 30, 50, [10 * i as u8 + 100, 0, 0]);
+        }
+        let figs = extract_layout_figures(&two, 3, 2, 6);
+        assert_eq!(figs.len(), 6);
+        for (i, f) in figs.iter().enumerate() {
+            assert!(f.pixels().any(|p| p[3] > 0 && p[0] == 10 * i as u8 + 100), "pose {i} out of order");
+        }
+
+        // Nothing usable: fall back to the grid cells.
+        assert_eq!(extract_layout_figures(&RgbaImage::new(300, 200), 3, 2, 6).len(), 6);
     }
 }

@@ -207,6 +207,12 @@ pub struct AnimateReq {
     /// Image model of the anchor (`krea2`): key poses get a light img2img
     /// pass with it so the frames take the anchor's look.
     pub refine_model: Option<String>,
+    /// `false`: prompt-only key poses. No skeleton or ControlNet; each key is
+    /// drawn from its written cue by `image_model` (e.g. Krea 2), on a blank
+    /// canvas so the anchor's neutral pose doesn't pin the arms.
+    pub pose_control: Option<bool>,
+    /// Image model for prompt-only key poses (`krea2`, `z_image`).
+    pub image_model: Option<String>,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
 }
@@ -254,6 +260,8 @@ impl Default for AnimateReq {
             weapon_guide: None,
             reference_cell: None,
             refine_model: None,
+            pose_control: None,
+            image_model: None,
             ref_image_bytes: None,
         }
     }
@@ -288,7 +296,8 @@ pub struct CharacterPackReq {
     pub non_humanoid: bool,
     pub anti_boil: f32,
     /// `keyposes` (authored skeletons + ControlNet, falls back to the layout
-    /// sheet if it fails) or `sheet` (layout-guide sheet only).
+    /// sheet if it fails), `prompt` (same keys from written cues only, drawn
+    /// by the anchor's model) or `sheet` (layout-guide sheet only).
     pub attack_mode: String,
     pub keypose_mode: String,
     /// Image model for the neutral anchor (`krea2` / `z_image`); key-pose and
@@ -2797,7 +2806,18 @@ impl StudioService {
         };
         let (cols, rows) = if per_pose { (1, 1) } else { poses::key_grid(n) };
         let ref_anchor_im = req.ref_image_bytes.as_ref().and_then(|b| pipeline::decode(b).ok());
-        let use_control = !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock) && !s.controlnet_patch.trim().is_empty();
+        let prompt_only = req.pose_control == Some(false);
+        let use_control = !prompt_only
+            && !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock)
+            && !s.controlnet_patch.trim().is_empty();
+        // The Fun ControlNet patch is Z-Image only; prompt-only keys use the
+        // requested model (a Krea anchor -> Krea keys, no refine needed).
+        let pose_profile = if prompt_only {
+            image_profile(&cfg, &req.style, req.image_model.as_deref())
+        } else {
+            z_image_profile(&cfg)
+        };
+        let pose_model = pose_profile.clone().unwrap_or_else(|| cfg.pipeline.workflow_profile.clone());
         // Opt-in in-context identity: the anchor sits in a locked first cell
         // (noise mask keeps it) and the pose cells are drawn beside it. Off by
         // default: on the GPU (Krea anchor, Z-Image pose pass) it flattened the
@@ -2916,6 +2936,7 @@ impl StudioService {
             .filter(|m| m == "krea2" || m == "krea");
         let refine_denoise = s.krea_refine_denoise.clamp(0.0, 1.0);
         let refine_krea = refine_model.is_some()
+            && pose_model != "krea2"
             && refine_denoise > 0.0
             && !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock);
         let mut pose_raws: Vec<RgbaImage> = Vec::new();
@@ -2947,7 +2968,14 @@ impl StudioService {
                     );
                     (plate, Some(mask))
                 }
-                _ => (pipeline::make_sheet_layout_guide(cols, rows, cell_w, cell_h, ref_anchor_im.as_ref(), white), None),
+                _ => (
+                    pipeline::make_sheet_layout_guide(
+                        cols, rows, cell_w, cell_h,
+                        if prompt_only { None } else { ref_anchor_im.as_ref() },
+                        white,
+                    ),
+                    None,
+                ),
             };
             let gen_control = if ref_cell {
                 hcat(&RgbaImage::from_pixel(cell_w, cell_h, Rgba([0, 0, 0, 255])), &control)
@@ -2993,13 +3021,12 @@ impl StudioService {
                             // so identity comes from the one-pass strip, the prompt
                             // and the palette lock instead. Without control the
                             // anchor plate is the only guidance, so keep it.
-                            denoise: if use_control { 1.0 } else if ref_anchor_im.is_some() { 0.9 } else { 0.95 },
+                            denoise: if use_control || prompt_only { 1.0 } else if ref_anchor_im.is_some() { 0.9 } else { 0.95 },
                             lora_strength: req.lora_strength,
                             negative_prompt: eff_neg.clone(),
                             control_image,
                             mask_image,
-                            // The Fun ControlNet patch is Z-Image only.
-                            profile: z_image_profile(&cfg),
+                            profile: pose_profile.clone(),
                             ..Default::default()
                         },
                         Some(&init),
@@ -3129,7 +3156,7 @@ impl StudioService {
         let extra = json!({
                 "method": "keyposes", "pose_template": tpl.id, "keypose_mode": if per_pose { "per_pose" } else { "strip" },
                 "pass_prompts": pass_prompts,
-                "image_model": z_image_profile(&cfg).unwrap_or_else(|| cfg.pipeline.workflow_profile.clone()),
+                "image_model": pose_model, "prompt_only": prompt_only,
                 "key_names": key_names, "holds": holds, "weapon_guide": weapon, "pose_control": use_control,
                 "reference_cell": ref_cell,
                 "refine_model": refine_model, "refined": refine_krea,
@@ -6800,7 +6827,11 @@ impl StudioService {
                 req.frames_idle.clamp(4, 12)
             };
 
-            let use_keyposes = (is_attack || act == "hurt") && !req.attack_mode.trim().eq_ignore_ascii_case("sheet");
+            let attack_mode = req.attack_mode.trim().to_ascii_lowercase();
+            let use_keyposes = (is_attack || act == "hurt") && attack_mode != "sheet";
+            // `prompt`: the same key poses from written cues only, drawn by the
+            // anchor's model (no skeleton, no Z-Image, no refine pass).
+            let prompt_keys = attack_mode == "prompt";
             let mut keypose_rec: Option<Value> = None;
             if use_keyposes {
                 let tpl = poses::template_for_action(act, &req.attack_prompt);
@@ -6824,7 +6855,9 @@ impl StudioService {
                         non_humanoid: req.non_humanoid,
                         pose_template: tpl.id.to_string(),
                         keypose_mode: req.keypose_mode.clone(),
-                        refine_model: anchor_is_krea.then(|| "krea2".to_string()),
+                        refine_model: (anchor_is_krea && !prompt_keys).then(|| "krea2".to_string()),
+                        pose_control: prompt_keys.then_some(false),
+                        image_model: (prompt_keys && anchor_is_krea).then(|| "krea2".to_string()),
                         ..Default::default()
                     })
                     .await;
@@ -6835,7 +6868,7 @@ impl StudioService {
             }
 
             let (rec, method) = if let Some(r) = keypose_rec {
-                (r, "keyposes")
+                (r, if prompt_keys { "prompt_keys" } else { "keyposes" })
             } else if is_walk && req.use_video_for_walk {
                 // Video models receive ONLY the clean neutral anchor (never grid guides).
                 let v = self
@@ -8295,6 +8328,26 @@ mod tests {
         assert_eq!(anim["refined"], false);
         assert_eq!(anim["reference_cell"], false);
 
+        // Prompt-only keys: no skeleton, drawn by the requested model.
+        let anim = studio
+            .animate(AnimateReq {
+                prompt: "ember knight".into(),
+                size: 32,
+                ref_image_bytes: Some(anchor.clone()),
+                pose_template: "slash".into(),
+                pose_control: Some(false),
+                image_model: Some("krea2".into()),
+                seed: Some(3),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(anim["prompt_only"], true);
+        assert_eq!(anim["pose_control"], false);
+        assert_eq!(anim["image_model"], "krea2");
+        assert_eq!(anim["frames"], 4);
+        assert!(anim["prompt"].as_str().unwrap().contains("follow-through (sword swung through and down low"));
+
         let err = studio
             .animate(AnimateReq { prompt: "x".into(), pose_template: "moonwalk".into(), ..Default::default() })
             .await
@@ -8666,6 +8719,19 @@ mod tests {
         assert!(cp["animations"]["attack"]["asset_id"].as_str().is_some());
         assert_eq!(cp["animations"]["attack"]["method"], "keyposes");
         assert_eq!(cp["animations"]["idle"]["method"], "layout_sheet");
+
+        let cp = studio
+            .generate_character_pack(CharacterPackReq {
+                prompt: "ember knight".into(),
+                actions: vec!["attack".into()],
+                size: 32,
+                attack_mode: "prompt".into(),
+                image_model: Some("krea2".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(cp["animations"]["attack"]["method"], "prompt_keys");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -187,6 +187,12 @@ struct AnimateArgs {
     /// Key-pose generation: strip (one pass) or per_pose
     #[arg(long, default_value = "strip")]
     keypose_mode: String,
+    /// Key poses from written cues only (no skeleton / ControlNet)
+    #[arg(long)]
+    prompt_only: bool,
+    /// Image model for --prompt-only key poses: z_image or krea2
+    #[arg(long)]
+    image_model: Option<String>,
     /// side or front (used by key-pose skeletons)
     #[arg(long, default_value = "side")]
     view: String,
@@ -250,7 +256,8 @@ struct CharacterPackArgs {
     seed: Option<u64>,
     #[arg(long)]
     no_video_walk: bool,
-    /// Attack/cast/hurt animation: keyposes (skeleton + ControlNet) or sheet
+    /// Attack/cast/hurt animation: keyposes (skeleton + ControlNet), prompt
+    /// (same key poses from written cues, drawn by the anchor model) or sheet
     #[arg(long, default_value = "keyposes")]
     attack_mode: String,
     /// Image model for the neutral anchor: z_image or krea2
@@ -892,6 +899,8 @@ async fn main() -> anyhow::Result<()> {
                         view: args.view,
                         pose_template: args.pose_template.unwrap_or_default(),
                         keypose_mode: args.keypose_mode,
+                        pose_control: args.prompt_only.then_some(false),
+                        image_model: args.image_model,
                         ..Default::default()
                     })
                     .await?

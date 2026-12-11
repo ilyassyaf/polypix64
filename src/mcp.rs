@@ -371,6 +371,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 weapon_guide: b_opt(&args, "weapon_guide"),
                 reference_cell: b_opt(&args, "reference_cell"),
                 refine_model: s_opt(&args, "refine_model"),
+                pose_control: b_opt(&args, "pose_control"),
+                image_model: s_opt(&args, "image_model"),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
@@ -1078,7 +1080,9 @@ fn tool_schemas() -> Value {
                 "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
                 "weapon_guide": { "type": "boolean" },
                 "reference_cell": { "type": "boolean", "description": "Key poses with a source sprite: experimental, lock the sprite in a first cell beside the poses (default false)" },
-                "refine_model": { "type": "string", "enum": ["krea2"], "description": "Key poses: light img2img pass with this model so the frames take a Krea anchor's look (strength = settings krea_refine_denoise)" }
+                "refine_model": { "type": "string", "enum": ["krea2"], "description": "Key poses: light img2img pass with this model so the frames take a Krea anchor's look (strength = settings krea_refine_denoise)" },
+                "pose_control": { "type": "boolean", "description": "Key poses: false = prompt-only (no skeleton), each key drawn from its written cue by image_model" },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model for prompt-only key poses" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),
@@ -1311,7 +1315,7 @@ fn tool_schemas() -> Value {
                 "grid_guide": { "type": "boolean" },
                 "image_path": { "type": "string" },
                 "non_humanoid": { "type": "boolean" },
-                "attack_mode": { "type": "string", "enum": ["keyposes", "sheet"], "description": "keyposes (default): authored key-pose skeletons drive the ControlNet for attack/cast/hurt; sheet: legacy layout-guide sheet" },
+                "attack_mode": { "type": "string", "enum": ["keyposes", "prompt", "sheet"], "description": "keyposes (default): authored key-pose skeletons drive the ControlNet for attack/cast/hurt; prompt: the same key poses from written cues only, drawn by the anchor's model (Krea with image_model krea2); sheet: legacy layout-guide sheet" },
                 "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
                 "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model for the neutral anchor; default follows settings" }
             },

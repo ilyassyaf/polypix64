@@ -1443,6 +1443,7 @@ async fn api_animate_video(
             non_humanoid: body.non_humanoid,
             source_asset_id: body.source_asset_id,
             iso_diagonals: body.iso_diagonals,
+            body_px: None,
         })
         .await
         .map(Json)

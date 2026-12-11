@@ -524,6 +524,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                 source_asset_id: None,
                 iso_diagonals: false,
+                body_px: None,
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;

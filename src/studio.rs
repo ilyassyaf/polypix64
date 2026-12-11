@@ -639,6 +639,9 @@ pub struct VideoReq {
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
+    /// Pin the pixel scale: frame 0's figure is this many px tall (packs pass
+    /// the anchor's height so every clip matches).
+    pub body_px: Option<u32>,
 }
 
 impl Default for VideoReq {
@@ -682,6 +685,7 @@ impl Default for VideoReq {
             non_humanoid: false,
             source_asset_id: None,
             iso_diagonals: false,
+            body_px: None,
         }
     }
 }
@@ -1047,6 +1051,7 @@ fn source_or_canvas(assets_dir: &Path, source: Option<AssetId<'_>>, canvas: Opti
     Ok(Some(raw))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finalize_anim_frames(
     pieces: Vec<RgbaImage>,
     size: u32,
@@ -1063,6 +1068,36 @@ fn finalize_anim_frames(
     anti_boil: f32,
     majority_passes: u32,
     despeckle_strength: u32,
+) -> (Vec<RgbaImage>, Vec<String>) {
+    finalize_anim_frames_scaled(
+        pieces, size, colors, fixed_pal, use_cs, use_dm, omode, outline_color, bg_key, eff_anchor,
+        original_resolution, fill_inner_holes, anti_boil, majority_passes, despeckle_strength, None,
+    )
+}
+
+/// `body_px`: pin the pixel scale so frame 0's figure is this tall (the
+/// anchor's height), instead of fitting each clip's largest frame into
+/// `size`. Keeps one character the same size across a pack's clips (GPU
+/// test: a jump clip came out at 70% and attacks at 87% of idle). The
+/// canvas grows past `size` when a pose needs more room.
+#[allow(clippy::too_many_arguments)]
+fn finalize_anim_frames_scaled(
+    pieces: Vec<RgbaImage>,
+    size: u32,
+    colors: usize,
+    fixed_pal: Option<Vec<String>>,
+    use_cs: &str,
+    use_dm: &str,
+    omode: &str,
+    outline_color: &str,
+    bg_key: pipeline::Rgb,
+    eff_anchor: &str,
+    original_resolution: bool,
+    fill_inner_holes: bool,
+    anti_boil: f32,
+    majority_passes: u32,
+    despeckle_strength: u32,
+    body_px: Option<u32>,
 ) -> (Vec<RgbaImage>, Vec<String>) {
     if original_resolution {
         let fixed = fixed_pal.unwrap_or_else(|| {
@@ -1091,10 +1126,21 @@ fn finalize_anim_frames(
     } else {
         0
     };
-    let inner = size.saturating_sub(2 * margin).max(8);
+    let mut inner = size.saturating_sub(2 * margin).max(8);
     let mw = pieces.iter().map(|f| f.width()).max().unwrap_or(1).max(1);
     let mh = pieces.iter().map(|f| f.height()).max().unwrap_or(1).max(1);
-    let r = (inner as f32 / mw as f32).min(inner as f32 / mh as f32);
+    let fit = (inner as f32 / mw as f32).min(inner as f32 / mh as f32);
+    let r = match (body_px, pieces.first()) {
+        (Some(bp), Some(f0)) if bp > 0 && f0.height() > 0 => {
+            let r = bp as f32 / f0.height() as f32;
+            // Grow the square canvas for poses that no longer fit.
+            let need = ((mw as f32 * r).ceil() as u32).max((mh as f32 * r).ceil() as u32);
+            inner = inner.max(need);
+            r
+        }
+        _ => fit,
+    };
+    let size = inner + 2 * margin;
     let resized: Vec<RgbaImage> = pieces
         .into_iter()
         .map(|f| {
@@ -3570,7 +3616,12 @@ impl StudioService {
             // Run and channel loops start from the standing anchor and build up;
             // picking from frame 0 made the loop pop at the wrap (GPU test).
             let build_up = if eff_loop && is_cyclic && has_build_up && raw_frames.len() > frames as usize * 2 {
-                raw_frames.len() / 5
+                // The channel orb only appears ~30% in (GPU test); runs settle sooner.
+                if m_low.contains("channel") || m_low.contains("meditat") {
+                    raw_frames.len() * 3 / 10
+                } else {
+                    raw_frames.len() / 5
+                }
             } else {
                 0
             };
@@ -3579,7 +3630,7 @@ impl StudioService {
                     .into_iter()
                     .map(|i| i + build_up)
                     .collect();
-            let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection(
+            let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection_scaled(
                 &raw_frames,
                 &selected_indices,
                 &req.motion,
@@ -3606,6 +3657,7 @@ impl StudioService {
                 None,
                 0,
                 0,
+                req.body_px,
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -3664,6 +3716,7 @@ impl StudioService {
                     "selected_indices": selected_indices,
                     "rev": 1,
                     "video_frames": raw_frames.len(), "warnings": Vec::<String>::new(),
+                    "body_px": req.body_px,
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
                 }),
             )?;
@@ -6788,6 +6841,12 @@ impl StudioService {
             .or_else(|| req.source_asset_id.clone());
         // Krea anchor (generated here, or a supplied one the request says is
         // Krea): key-pose attacks get a Krea refine pass to match its look.
+        // One pixel scale per character: video clips pin frame 0 to the
+        // anchor's figure height.
+        let anchor_body_px = pipeline::decode(&anchor_bytes)
+            .ok()
+            .map(|im| pipeline::trim(&im, 0).height())
+            .filter(|&h| h >= 8);
         let anchor_is_krea = match anchor_rec.get("image_model").and_then(|v| v.as_str()) {
             Some(m) => m == "krea2",
             None => req.image_model.as_deref().map(|m| m.trim().to_ascii_lowercase()).is_some_and(|m| m == "krea2" || m == "krea"),
@@ -6968,6 +7027,7 @@ impl StudioService {
                         era: req.era.clone(),
                         init_bytes: Some(anchor_bytes.clone()),
                         source_asset_id: anchor_id.clone(),
+                        body_px: anchor_body_px,
                         // One-shot moves play once and end back at the ready stance.
                         loop_anim: looping,
                         loop_lock: looping,
@@ -7980,6 +8040,7 @@ fn make_version_label(kind: &str, meta: &Value) -> String {
 
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn pack_video_selection(
     raw_frames: &[RgbaImage],
     selected_indices: &[usize],
@@ -8007,6 +8068,43 @@ fn pack_video_selection(
     ai_masks: Option<&[Option<RgbaImage>]>,
     majority_passes: u32,
     despeckle_strength: u32,
+) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
+    pack_video_selection_scaled(
+        raw_frames, selected_indices, motion, fps, size, colors, fixed_pal, use_cs, use_dm, omode, outline_col,
+        eff_anchor, original_resolution, stabilize, impact, is_jump, is_destroy, use_tol, use_erode, anti_boil,
+        explicit_key, key_mode_override, matte_mask, ai_masks, majority_passes, despeckle_strength, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_video_selection_scaled(
+    raw_frames: &[RgbaImage],
+    selected_indices: &[usize],
+    motion: &str,
+    fps: u32,
+    size: u32,
+    colors: usize,
+    fixed_pal: Option<Vec<String>>,
+    use_cs: &str,
+    use_dm: &str,
+    omode: &str,
+    outline_col: &str,
+    eff_anchor: &str,
+    original_resolution: bool,
+    stabilize: bool,
+    impact: bool,
+    is_jump: bool,
+    is_destroy: bool,
+    use_tol: u32,
+    use_erode: u32,
+    anti_boil: f32,
+    explicit_key: Option<pipeline::Rgb>,
+    key_mode_override: Option<&str>,
+    matte_mask: Option<&RgbaImage>,
+    ai_masks: Option<&[Option<RgbaImage>]>,
+    majority_passes: u32,
+    despeckle_strength: u32,
+    body_px: Option<u32>,
 ) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
     let picked: Vec<RgbaImage> = selected_indices
         .iter()
@@ -8087,7 +8185,7 @@ fn pack_video_selection(
     let norm_h = stabilize && !is_jump && !is_destroy && !posture_change;
     let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, is_jump, 2);
 
-    let (out_frames, fixed) = finalize_anim_frames(
+    let (out_frames, fixed) = finalize_anim_frames_scaled(
         pieces,
         size,
         colors,
@@ -8103,6 +8201,7 @@ fn pack_video_selection(
         anti_boil,
         majority_passes,
         despeckle_strength,
+        body_px,
     );
     let beat_durations = prompt::compute_beat_durations(motion, out_frames.len(), fps, impact);
     let sheet_img = pipeline::strip(&out_frames, 0);
@@ -8141,6 +8240,29 @@ mod tests {
         for invalid in [".", "name.", "aux", "two words", "bad:label", "", "line\nbreak"] {
             assert!(validate_asset_id(invalid).is_err(), "invalid ID accepted: {invalid:?}");
         }
+    }
+
+    #[test]
+    fn body_px_pins_scale_and_grows_canvas() {
+        let block = |w: u32, h: u32| RgbaImage::from_pixel(w, h, Rgba([180, 40, 40, 255]));
+        let fit = |pieces: Vec<RgbaImage>, bp: Option<u32>| {
+            finalize_anim_frames_scaled(
+                pieces, 64, 8, None, "oklab", "none", "none", "#000000", [255, 255, 255], "bottom_center",
+                false, false, 0.0, 0, 0, bp,
+            )
+            .0
+        };
+        let h_of = |f: &RgbaImage| pipeline::trim(f, 0).height();
+        // Same standing figure, one clip with a tall jump frame.
+        let idle = fit(vec![block(40, 100), block(42, 100)], Some(50));
+        let jump = fit(vec![block(40, 100), block(40, 160)], Some(50));
+        assert_eq!(h_of(&idle[0]), 50);
+        assert_eq!(h_of(&jump[0]), 50, "jump keeps the character's scale");
+        assert_eq!(h_of(&jump[1]), 80);
+        assert!(jump[1].height() >= 84 && jump[1].height() > 64, "canvas grew: {}", jump[1].height());
+        // Without a pin the jump clip shrinks the figure.
+        let jump_fit = fit(vec![block(40, 100), block(40, 160)], None);
+        assert!(h_of(&jump_fit[0]) < 50);
     }
 
     #[tokio::test]

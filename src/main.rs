@@ -211,6 +211,9 @@ struct AnimateArgs {
     /// --video: play once (attacks) instead of looping
     #[arg(long)]
     no_loop: bool,
+    /// --video: pin frame 0's figure to this height in px (one scale per character)
+    #[arg(long)]
+    body_px: Option<u32>,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -899,6 +902,7 @@ async fn main() -> anyhow::Result<()> {
                         },
                         custom_prompt: args.video_prompt.clone().unwrap_or_default(),
                         negative_prompt: args.video_negative.clone(),
+                        body_px: args.body_px,
                         ..Default::default()
                     })
                     .await?

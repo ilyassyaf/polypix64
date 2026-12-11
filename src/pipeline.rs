@@ -388,7 +388,9 @@ pub fn add_swing_arc(frames: &mut [RgbaImage]) -> Option<usize> {
         while sweep < -std::f32::consts::PI {
             sweep += std::f32::consts::TAU;
         }
-        if sweep.abs() < 40f32.to_radians() {
+        // The strike must end level or low: a sword coming back up from
+        // behind the head is a big move too (elf test) but not the strike.
+        if sweep.abs() < 40f32.to_radians() || a1.sin() < -0.5 {
             continue;
         }
         let mut dists: Vec<f32> = newp
@@ -415,7 +417,7 @@ pub fn add_swing_arc(frames: &mut [RgbaImage]) -> Option<usize> {
         for c in col.iter_mut() {
             *c /= nn as f32;
         }
-        let score = ng + nn;
+        let score = ((ng + nn) as f32 * sweep.abs()) as usize;
         if best.as_ref().map_or(true, |c| score > c.score) {
             best = Some(Cand { idx: i, score, pivot, a0, sweep, r_in, r_out, col });
         }
@@ -452,8 +454,9 @@ pub fn add_swing_arc(frames: &mut [RgbaImage]) -> Option<usize> {
             if !(0.0..=1.0).contains(&t) {
                 continue;
             }
-            // Tapered crescent: thin at the start of the swing, full at the end.
-            let inner = c.r_out - (c.r_out - c.r_in) * t;
+            // Hollow tapered crescent along the tip's path: thin at the start
+            // of the swing, thickest at the end (a filled wedge read as a fan).
+            let inner = c.r_out - (c.r_out - c.r_in).min(c.r_out * 0.32) * t;
             if d < inner {
                 continue;
             }
@@ -3764,13 +3767,20 @@ mod tests {
         assert_eq!(idx, Some(1));
         // Arc passes through "forward and up" (about -30 deg) at a good radius.
         let a = (-30f32).to_radians();
-        let (x, y) = (77.0 + a.cos() * 40.0, 73.0 + a.sin() * 40.0);
+        let (x, y) = (77.0 + a.cos() * 47.0, 73.0 + a.sin() * 47.0);
         let p = frames[1].get_pixel(x as u32, y as u32);
         assert_eq!(p[3], 255, "crescent at forward-up");
         assert!(p[0] > 200 && p[2] > 150, "light blade tint {p:?}");
+        // Hollow: nothing near the shoulder.
+        let (hx, hy) = (77.0 + a.cos() * 25.0, 73.0 + a.sin() * 25.0);
+        assert_eq!(frames[1].get_pixel(hx as u32, hy as u32)[3], 0);
         // Nothing behind the back (left of the body) and recover frame untouched.
         assert_eq!(frames[1].get_pixel(20, 73)[3], 0);
         assert_eq!(frames[2], frame(35.0, 1));
+        // Elf case: behind-the-head (-150) to raised (-80) is a big move that
+        // ends pointing up, so the strike (raised -> forward-low) gets the arc.
+        let mut elf = vec![frame(-150.0, 0), frame(-80.0, 0), frame(35.0, 0)];
+        assert_eq!(add_swing_arc(&mut elf), Some(2));
         // Small moves: no arc.
         let mut still = vec![frame(30.0, 0), frame(35.0, 1)];
         assert_eq!(add_swing_arc(&mut still), None);

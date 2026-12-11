@@ -444,6 +444,8 @@ pub struct EntryStatus {
     /// Output files of the last build, relative to the output folder.
     pub outputs: Vec<String>,
     pub meta: Value,
+    /// The entry as the build sees it: game defaults filled in, seed resolved.
+    pub spec: Value,
 }
 
 /// Compare every entry with the build cache without building anything.
@@ -460,7 +462,7 @@ pub fn status(m: &GameManifest, manifest_dir: &Path, out_override: Option<&Path>
             None => "new",
         };
         let (outputs, meta) = cached.map(|c| (c.outputs.clone(), c.meta.clone())).unwrap_or_default();
-        list.push(EntryStatus { kind, id, state, outputs, meta });
+        list.push(EntryStatus { kind, id, state, outputs, meta, spec });
     }
     Ok((out, list))
 }

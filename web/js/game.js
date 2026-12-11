@@ -1,6 +1,7 @@
 // Game workspace: the assets rail (every entry of game.yaml with its build
 // state), the Asset inspector that edits one entry, and Build game.
-import { api, gameFileUrl, loadImage } from './api.js';
+import { api, gameFileUrl } from './api.js';
+import { initWorkspace, showAsset, hideWorkspace } from './workspace.js';
 
 const $ = (id) => document.getElementById(id);
 // Bind a handler only if the element is there (tests run with a stub DOM).
@@ -90,6 +91,18 @@ let commentsWarned = false;
 
 export async function initGame(context) {
   ctx = context;
+  initWorkspace({
+    toast: ctx.toast,
+    openSprite: ctx.openSprite,
+    openFrames: ctx.openFrames,
+    saveEntry: patchEntry,
+    buildOne: (id, force = false) => startBuild({ only: [id], force }),
+    close: () => { selected = null; render(); },
+    sfxUrl: (id) => {
+      const e = (view?.entries || []).find((x) => x.kind === 'sfx' && x.id === id);
+      return e?.meta?.wav ? gameFileUrl(e.meta.wav) : '';
+    },
+  });
   $('btnBuildGame')?.addEventListener('click', () => startBuild());
   loadCatalogs();
   await refresh();
@@ -261,6 +274,20 @@ function select(sel) {
 
 // ---------------------------------------------------------------- inspector
 function renderInspector() {
+  renderInspectorBody();
+  syncWorkspace();
+}
+
+function syncWorkspace() {
+  const k = selected?.section && bySection[selected.section];
+  const entry = k && view?.manifest ? findEntry(selected.section, selected.id) : null;
+  if (!entry) { hideWorkspace(); return; }
+  const status = (view.entries || []).find((x) => x.kind === k.kind && x.id === entry.id) || null;
+  const st = entryStatus(k.kind, entry.id);
+  showAsset({ section: selected.section, kind: k.kind, id: entry.id, entry, status: status && { ...status, state: st === 'built' || st === 'changed' || st === 'new' ? status.state : st } });
+}
+
+function renderInspectorBody() {
   const el = $('assetInspector');
   if (!el) return;
   const tabBtn = $('rtabAsset');
@@ -437,8 +464,7 @@ function renderEntry(el, section, id) {
       <button type="button" class="btn primary" id="aiBuild">${st === 'built' ? 'Rebuild' : 'Save &amp; build'}</button>
     </div>
     ${events}
-    <div class="sec-head">Result</div>
-    <div class="ai-outputs" id="aiOutputs">${outputsHtml(k.kind, id)}</div>
+    <p class="hint">The result is shown in the middle. ${k.kind === 'sfx' ? 'Shape and try variations of the sound there too.' : 'Use Edit in canvas there to touch up pixels.'}</p>
     <div class="ai-danger"><button type="button" class="link" id="aiDelete">Remove from game.yaml</button></div>`;
   const form = $('aiForm');
   on('aiSave', () => saveEntry(section, id, form));
@@ -446,7 +472,6 @@ function renderEntry(el, section, id) {
     if (await saveEntry(section, id, form, true)) startBuild({ only: [id], force: st === 'built' });
   });
   on('aiDelete', () => deleteEntry(section, id));
-  wireOutputs(k.kind, id);
 }
 
 function eventSummary(entry) {
@@ -457,79 +482,7 @@ function eventSummary(entry) {
   }));
   return `<div class="sec-head">Frame events</div>
     ${rows.length ? `<ul class="ai-events">${rows.join('')}</ul>` : '<p class="hint">None yet.</p>'}
-    <p class="hint">Events tie VFX and sounds to animation frames. For now, edit them in game.yaml as text.</p>`;
-}
-
-function outputsHtml(kind, id) {
-  const e = (view.entries || []).find((x) => x.kind === kind && x.id === id);
-  if (!e || !e.outputs?.length) return '<p class="hint">Not built yet. Build it to see the result here.</p>';
-  const m = e.meta || {};
-  const stale = e.state === 'changed' ? '<p class="hint">This is the last build. The settings above have changed since then.</p>' : '';
-  if (kind === 'sfx') {
-    return stale + `<audio controls preload="none" src="${gameFileUrl(m.wav)}"></audio>
-      <p class="hint">${m.preset ? esc(m.preset) + ' · ' : ''}${m.duration_s ? Number(m.duration_s).toFixed(2) + ' s' : ''}</p>`;
-  }
-  if (kind === 'sprite' || kind === 'tileset') {
-    return stale + `<button type="button" class="ai-thumb" data-open="image"><img src="${gameFileUrl(m.image)}" alt="${esc(id)}" /></button>
-      <div class="btn-row"><button type="button" class="btn ghost tiny" data-open="image">Open in editor</button></div>`;
-  }
-  if (kind === 'vfx') {
-    return stale + `<div class="ai-thumb"><img src="${gameFileUrl(m.webp || m.gif)}" alt="${esc(id)}" /></div>
-      <p class="hint">${esc(m.frames)} frames · ${esc(m.fps)} fps</p>
-      <div class="btn-row"><button type="button" class="btn ghost tiny" data-open="vfx">Open frames in editor</button></div>`;
-  }
-  if (kind === 'character') {
-    const anims = Object.entries(m.animations || {});
-    return stale + (anims.length ? `<div class="ai-anims">${anims.map(([name, a]) => `
-      <div class="ai-anim">
-        ${a.gif ? `<img src="${gameFileUrl(a.gif)}" alt="${esc(name)}" />` : ''}
-        <span>${esc(name)} · ${esc(a.frames)}f</span>
-        ${a.sheet ? `<button type="button" class="btn ghost tiny" data-open="anim" data-anim="${esc(name)}">Open</button>` : ''}
-      </div>`).join('')}</div>` : `<p class="hint">${e.outputs.length} files in the build folder.</p>`);
-  }
-  return '';
-}
-
-function wireOutputs(kind, id) {
-  const e = (view.entries || []).find((x) => x.kind === kind && x.id === id);
-  if (!e) return;
-  const m = e.meta || {};
-  each(document, '#aiOutputs [data-open]', (b) => {
-    b.onclick = async () => {
-      try {
-        if (b.dataset.open === 'image') {
-          const [w, h] = m.size || [];
-          await ctx.openSprite({ url: gameFileUrl(m.image), width: w, height: h, title: id });
-        } else if (b.dataset.open === 'vfx') {
-          const [fw, fh] = m.frame_size || [];
-          await openSheet(gameFileUrl(m.sheet), m.frames, fw, fh, m.fps, id);
-        } else if (b.dataset.open === 'anim') {
-          const a = m.animations[b.dataset.anim];
-          const [fw, fh] = a.frame_size || [];
-          await openSheet(gameFileUrl(a.sheet), a.frames, fw, fh, a.fps, `${id}_${b.dataset.anim}`);
-        }
-      } catch (err) { ctx.toast(err.message, true); }
-    };
-  });
-}
-
-/** Cut a sprite sheet into frames and open them as an animation. */
-async function openSheet(url, frames, fw, fh, fps, title) {
-  const img = await loadImage(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now());
-  const w = fw || img.naturalHeight;
-  const h = fh || img.naturalHeight;
-  const cols = Math.max(1, Math.floor(img.naturalWidth / w));
-  const n = frames || cols * Math.max(1, Math.floor(img.naturalHeight / h));
-  const urls = [];
-  for (let i = 0; i < n; i++) {
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    const x = c.getContext('2d');
-    x.imageSmoothingEnabled = false;
-    x.drawImage(img, (i % cols) * w, Math.floor(i / cols) * h, w, h, 0, 0, w, h);
-    urls.push(c.toDataURL('image/png'));
-  }
-  await ctx.openFrames({ frame_urls: urls, fps: fps || 10, title, width: w, height: h });
+    <p class="hint">They're also shown on the frames in the middle. For now, edit them in game.yaml as text.</p>`;
 }
 
 async function saveEntry(section, id, form, quiet = false) {
@@ -541,6 +494,15 @@ async function saveEntry(section, id, form, quiet = false) {
     list[idx] = readFields(form, { ...list[idx] });
   } catch (e) { ctx.toast(e.message, true); return false; }
   return saveManifest(m, quiet ? '' : `Saved ${id}`);
+}
+
+/** Apply field changes (undefined deletes) to one entry and save. */
+async function patchEntry(section, id, patch) {
+  const m = clone(view.manifest);
+  const e = (m[section] || []).find((x) => x.id === id);
+  if (!e) return false;
+  for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete e[k]; else e[k] = v; }
+  return saveManifest(m, '');
 }
 
 async function saveManifest(m, msg) {

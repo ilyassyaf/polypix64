@@ -140,6 +140,7 @@ export const api = {
   vfxDeleteScript: (id) => req(`/api/vfx/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   vfxSave: (body) => req('/api/vfx/save', { method: 'POST', body: JSON.stringify(body) }),
   sfxPresets: () => req('/api/sfx/presets'),
+  sfxGenerate: (body) => req('/api/sfx/generate', { method: 'POST', body: JSON.stringify(body) }),
   game: () => req('/api/game'),
   saveGame: (body) => req('/api/game', { method: 'PUT', body: JSON.stringify(body) }),
   openGame: (path) => req('/api/game/open', { method: 'POST', body: JSON.stringify({ path }) }),

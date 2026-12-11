@@ -253,6 +253,9 @@ struct CharacterPackArgs {
     /// Attack/cast/hurt animation: keyposes (skeleton + ControlNet) or sheet
     #[arg(long, default_value = "keyposes")]
     attack_mode: String,
+    /// Image model for the neutral anchor: z_image or krea2
+    #[arg(long)]
+    image_model: Option<String>,
     #[arg(long)]
     no_layout_guide: bool,
     #[arg(long)]
@@ -984,6 +987,7 @@ async fn main() -> anyhow::Result<()> {
                     grid_guide: !args.no_grid_guide,
                     non_humanoid: args.non_humanoid,
                     attack_mode: args.attack_mode,
+                    image_model: args.image_model,
                     ..Default::default()
                 })
                 .await?;

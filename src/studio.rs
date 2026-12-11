@@ -283,6 +283,9 @@ pub struct CharacterPackReq {
     /// sheet if it fails) or `sheet` (layout-guide sheet only).
     pub attack_mode: String,
     pub keypose_mode: String,
+    /// Image model for the neutral anchor (`krea2` / `z_image`); key-pose and
+    /// sheet animations stay on Z-Image.
+    pub image_model: Option<String>,
 }
 
 impl Default for CharacterPackReq {
@@ -314,6 +317,7 @@ impl Default for CharacterPackReq {
             anti_boil: 0.25,
             attack_mode: "keyposes".into(),
             keypose_mode: "strip".into(),
+            image_model: None,
         }
     }
 }
@@ -6516,6 +6520,7 @@ impl StudioService {
                     backdrop: "chroma_auto".into(),
                     neutral_pose: true,
                     grid_guide: req.grid_guide,
+                    image_model: req.image_model.clone(),
                     ..Default::default()
                 })
                 .await?;

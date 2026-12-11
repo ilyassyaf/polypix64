@@ -1778,6 +1778,7 @@ async function animate() {
         use_video_for_walk: $('cpVideoWalk')?.checked ?? true,
         layout_guide: $('cpLayoutGuide')?.checked ?? true,
         attack_mode: ($('cpKeyposes')?.checked ?? true) ? 'keyposes' : 'sheet',
+        image_model: $('genImageModel')?.value || null,
         grid_guide: $('genGridGuide')?.checked || false,
         image_b64: $('cpFromCanvas')?.checked ? frameDataURL() : null,
         source_asset_id: ($('cpFromCanvas')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,

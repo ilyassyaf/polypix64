@@ -415,6 +415,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 grid_guide: b_opt(&args, "grid_guide").unwrap_or(true),
                 attack_mode: s_opt(&args, "attack_mode").unwrap_or_else(|| "keyposes".into()),
                 keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
+                image_model: s_opt(&args, "image_model"),
                 source_asset_id: s_opt(&args, "source_asset_id"),
                 image_bytes,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
@@ -1307,7 +1308,8 @@ fn tool_schemas() -> Value {
                 "image_path": { "type": "string" },
                 "non_humanoid": { "type": "boolean" },
                 "attack_mode": { "type": "string", "enum": ["keyposes", "sheet"], "description": "keyposes (default): authored key-pose skeletons drive the ControlNet for attack/cast/hurt; sheet: legacy layout-guide sheet" },
-                "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] }
+                "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model for the neutral anchor; default follows settings" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),

@@ -540,6 +540,7 @@ pub struct CharacterPackIn {
     pub anti_boil: f32,
     pub attack_mode: String,
     pub keypose_mode: String,
+    pub image_model: Option<String>,
 }
 
 impl Default for CharacterPackIn {
@@ -571,6 +572,7 @@ impl Default for CharacterPackIn {
             anti_boil: 0.25,
             attack_mode: "keyposes".into(),
             keypose_mode: "strip".into(),
+            image_model: None,
         }
     }
 }
@@ -1374,6 +1376,7 @@ async fn api_character_pack(
             anti_boil: body.anti_boil,
             attack_mode: body.attack_mode,
             keypose_mode: body.keypose_mode,
+            image_model: body.image_model,
         })
         .await
         .map(Json)

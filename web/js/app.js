@@ -20,6 +20,7 @@ import {
 import { initPlaytest, openPlaytest, closePlaytest, isPlaytestOpen } from './playtest.js';
 import { runBen3OnImage } from './ben3.js';
 import { initVfxStudio, remixVfxAsset } from './vfx/studio.js';
+import { initGame } from './game.js';
 
 const $ = (id) => document.getElementById(id);
 const THEME_KEY = 'polypix64.theme.v1';
@@ -161,6 +162,7 @@ function fillSelect(el, items, selected) {
 
 function cacheBust(url) {
   if (!url) return '';
+  if (/^(data|blob):/.test(url)) return url;
   return url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
 }
 
@@ -289,6 +291,12 @@ async function boot() {
   refreshHealth();
   loadHistory();
   setInterval(refreshHealth, 20000);
+  initGame({
+    toast,
+    switchRightTab,
+    openSprite: (rec) => useSprite(rec),
+    openFrames: (rec) => useAnimation(rec),
+  });
 }
 
 function fillConfigUI() {
@@ -656,6 +664,7 @@ function wireTabs() {
     t.onclick = () => {
       document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
       document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.dataset.pane === t.dataset.tab));
+      switchRightTab('gen');
     };
   });
   if ($('animAdvanced')) {
@@ -773,7 +782,7 @@ function wireTabs() {
         });
         await useAnimation(rec);
         if ($('animPackUseTurn')) $('animPackUseTurn').checked = true;
-        toast(`Turnaround plates ready (${dirs} dirs) — inspect/edit frames, then click Animate Cart!`);
+        toast(`Turnaround plates ready (${dirs} dirs) — inspect/edit frames, then click Generate animation.`);
         loadHistory();
       });
     };
@@ -894,7 +903,7 @@ function readPostParams() {
 function switchRightTab(tab) {
   document.querySelectorAll('.rtab').forEach((b) => b.classList.toggle('active', b.dataset.rtab === tab));
   document.querySelectorAll('.rtabpane').forEach((p) => p.classList.toggle('active', p.dataset.rp === tab));
-  if (tab === 'post') $('rightPanel')?.classList.add('open');
+  if (tab === 'post' || tab === 'asset') $('rightPanel')?.classList.add('open');
 }
 
 function readPixelWidth() {
@@ -915,7 +924,7 @@ function updateMaskHint() {
 }
 
 function wireLeft() {
-  $('btnGenerate').dataset.label = 'Press Start: Generate';
+  $('btnGenerate').dataset.label = 'Generate sprite';
   $('btnGenerate').onclick = generate;
   $('btnCancelGen').onclick = async () => { await api.interrupt(); toast('Interrupt requested'); };
   $('btnPreviewPrompt').onclick = async () => {
@@ -937,7 +946,7 @@ function wireLeft() {
     el.hidden = false;
   };
 
-  $('btnAnimate').dataset.label = 'Animate Cart';
+  $('btnAnimate').dataset.label = 'Generate animation';
   $('btnAnimate').onclick = animate;
   if ($('btnCancelAnim')) {
     $('btnCancelAnim').onclick = async () => {
@@ -1079,7 +1088,7 @@ function wireLeft() {
   document.querySelectorAll('[data-open-pixel-lab]').forEach((b) => {
     b.onclick = () => switchRightTab('post');
   });
-  $('btnEdit').dataset.label = 'Patch ROM Sprite';
+  $('btnEdit').dataset.label = 'Apply edit';
   $('btnEdit').onclick = editSprite;
   $('btnMask').onclick = () => {
     const on = !maskActive();
@@ -1101,14 +1110,14 @@ function wireLeft() {
     if (comparing) setCompareImage(lastBeforeUrl); else clearCompare();
   };
 
-  $('btnPixelate').dataset.label = 'Downgrade to 64-Bit';
+  $('btnPixelate').dataset.label = 'Pixelate image';
   $('btnPixelate').onclick = pixelate;
   if ($('btnPixelateCanvas')) {
     $('btnPixelateCanvas').dataset.label = 'Pixelate Current Canvas';
     $('btnPixelateCanvas').onclick = pixelateCanvas;
   }
   if ($('btnReprocessPixel')) $('btnReprocessPixel').onclick = () => runReprocess($('btnReprocessPixel'), buildPixelReprocessPayload);
-  $('btnTile').dataset.label = 'Bake Stage Tile';
+  $('btnTile').dataset.label = 'Generate tile';
   $('btnTile').onclick = tileset;
   if ($('btnReprocessTile')) $('btnReprocessTile').onclick = () => runReprocess($('btnReprocessTile'), buildTileReprocessPayload);
   if ($('tileModeKind')) {
@@ -1122,7 +1131,7 @@ function wireLeft() {
       if ($('isoTileOpts')) $('isoTileOpts').hidden = !isIso;
       if ($('autoTileBgField')) $('autoTileBgField').hidden = isBiome;
       if ($('autoTileFromCanvasLabel')) $('autoTileFromCanvasLabel').hidden = isBiome;
-      const lbl = isIso ? 'Bake Isometric Tile' : (isBiome ? 'Bake Biome Sheet' : (isAuto ? 'Bake Auto-Tile Set' : 'Bake Stage Tile'));
+      const lbl = isIso ? 'Generate isometric tile' : (isBiome ? 'Generate biome sheet' : (isAuto ? 'Generate auto-tile set' : 'Generate tile'));
       $('btnTile').dataset.label = lbl;
       const span = $('btnTile').querySelector('.lbl');
       if (span) span.textContent = lbl;
@@ -1939,7 +1948,7 @@ async function pixelate() {
     if (useBen3) {
       const st = await refreshBen3Status();
       if (!st?.onnx_ready) {
-        toast('Download BEN3 ONNX (~217 MB) in Pixel Lab → Key: AI (BEN3) first', true);
+        toast('Download BEN3 ONNX (~217 MB) in Finish → Key: AI (BEN3) first', true);
         return;
       }
       const res = await runBen3OnImage(dataUrl, (msg) => {
@@ -2849,6 +2858,7 @@ function remixAsset(it) {
   const switchTab = (name) => {
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
     document.querySelectorAll('.tabpane').forEach((p) => p.classList.toggle('active', p.dataset.pane === name));
+    switchRightTab('gen');
   };
   if (it.kind === 'vfx') {
     switchTab('vfx');
@@ -3217,8 +3227,9 @@ function wireModals() {
     $('canvasModal').classList.remove('open');
   };
 
-  $('btnToggleRight').onclick = () => $('rightPanel').classList.toggle('open');
+  $('btnToggleRight').onclick = () => $('assetRail').classList.toggle('open');
   $('btnCloseRight').onclick = () => $('rightPanel').classList.remove('open');
+  if ($('btnCloseRail')) $('btnCloseRail').onclick = () => $('assetRail').classList.remove('open');
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);

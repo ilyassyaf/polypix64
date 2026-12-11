@@ -139,7 +139,18 @@ export const api = {
   vfxSaveScript: (body) => req('/api/vfx/scripts', { method: 'POST', body: JSON.stringify(body) }),
   vfxDeleteScript: (id) => req(`/api/vfx/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   vfxSave: (body) => req('/api/vfx/save', { method: 'POST', body: JSON.stringify(body) }),
+  sfxPresets: () => req('/api/sfx/presets'),
+  sfxGenerate: (body) => req('/api/sfx/generate', { method: 'POST', body: JSON.stringify(body) }),
+  game: () => req('/api/game'),
+  saveGame: (body) => req('/api/game', { method: 'PUT', body: JSON.stringify(body) }),
+  openGame: (path) => req('/api/game/open', { method: 'POST', body: JSON.stringify({ path }) }),
+  initGame: (path = '') => req('/api/game/init', { method: 'POST', body: JSON.stringify({ path }) }),
+  buildGame: (body = {}) => req('/api/game/build', { method: 'POST', body: JSON.stringify(body) }),
+  buildProgress: () => req('/api/game/build'),
 };
+
+/** URL of a file in the game's build folder (path relative to that folder). */
+export const gameFileUrl = (rel) => '/api/game/files/' + String(rel).split('/').map(encodeURIComponent).join('/');
 
 export function fileToDataURL(file) {
   return new Promise((resolve, reject) => {

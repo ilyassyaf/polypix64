@@ -409,7 +409,7 @@ async function saveVfxToVault() {
     });
     await ctx.loadHistory();
     await ctx.useAnimation(rec);
-    ctx.toast(`Saved "${title}" (${rec.frames}f) to Vault`);
+    ctx.toast(`Saved "${title}" (${rec.frames}f) to the library`);
   } catch (err) {
     ctx.toast(`Save VFX failed: ${err.message}`, true);
   } finally {

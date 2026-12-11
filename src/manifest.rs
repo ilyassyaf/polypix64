@@ -16,6 +16,10 @@ pub const INDEX_FORMAT: &str = "polypix64.game.v1";
 const CACHE_FILE: &str = ".polypix64-build.json";
 const INDEX_FILE: &str = "game_index.json";
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 // ---------------------------------------------------------------------------
 // Manifest schema
 // ---------------------------------------------------------------------------
@@ -24,10 +28,15 @@ const INDEX_FILE: &str = "game_index.json";
 #[serde(default, deny_unknown_fields)]
 pub struct GameManifest {
     pub game: GameDefaults,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub characters: Vec<CharacterSpec>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sprites: Vec<SpriteSpec>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tilesets: Vec<TilesetSpec>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub vfx: Vec<VfxSpec>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sfx: Vec<SfxSpec>,
 }
 
@@ -67,10 +76,13 @@ pub struct FrameEvent {
     /// 0-based frame index within the animation.
     pub frame: u32,
     /// Id of a `vfx` entry to spawn on this frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub vfx: Option<String>,
     /// Id of an `sfx` entry to play on this frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sfx: Option<String>,
     /// Free-form gameplay tag, e.g. "hitbox_on", "footstep".
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
 }
 
@@ -79,23 +91,37 @@ pub struct FrameEvent {
 pub struct CharacterSpec {
     pub id: String,
     pub prompt: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub attack_prompt: String,
     /// Default ["idle", "walk", "attack"].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,
     /// 1, 4 or 8. Default 4.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub directions: Option<u32>,
+    #[serde(skip_serializing_if = "is_false")]
     pub flip_east: bool,
+    #[serde(skip_serializing_if = "is_false")]
     pub iso: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub colors: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
     /// Use Wan video for the walk cycle (default true; needs a video model).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub video_walk: Option<bool>,
+    #[serde(skip_serializing_if = "is_false")]
     pub non_humanoid: bool,
     /// animation name -> frame events
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub events: BTreeMap<String, Vec<FrameEvent>>,
 }
 
@@ -104,11 +130,17 @@ pub struct CharacterSpec {
 pub struct SpriteSpec {
     pub id: String,
     pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub colors: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
 }
 
@@ -117,11 +149,16 @@ pub struct SpriteSpec {
 pub struct TilesetSpec {
     pub id: String,
     pub prompt: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub colors: Option<usize>,
     /// Seamless mode, e.g. "offset_blend" (default) or "none".
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
 }
 
@@ -131,16 +168,27 @@ pub struct VfxSpec {
     pub id: String,
     /// Built-in effect id ("impacts/hit-spark") or custom script id.
     pub effect: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub frames: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub light: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub flip: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub angle: Option<f32>,
 }
 
@@ -148,11 +196,17 @@ pub struct VfxSpec {
 #[serde(default, deny_unknown_fields)]
 pub struct SfxSpec {
     pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub variation: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
 }
 
@@ -161,6 +215,11 @@ pub fn parse(text: &str) -> Result<GameManifest> {
     let m: GameManifest = serde_yaml_ng::from_str(text).context("game manifest is not valid YAML for the expected format")?;
     validate(&m)?;
     Ok(m)
+}
+
+/// Write a manifest back as YAML, leaving out fields that are unset.
+pub fn to_yaml(m: &GameManifest) -> Result<String> {
+    Ok(serde_yaml_ng::to_string(m)?)
 }
 
 pub fn load(path: &Path) -> Result<GameManifest> {
@@ -314,26 +373,9 @@ fn rel(out: &Path, p: &Path) -> String {
     p.strip_prefix(out).unwrap_or(p).to_string_lossy().replace('\\', "/")
 }
 
-/// Build every entry of the manifest at `manifest_dir` into the output folder.
-pub async fn build(m: &GameManifest, manifest_dir: &Path, env: &BuildEnv<'_>, opts: &BuildOpts) -> Result<BuildReport> {
-    validate(m)?;
-    let out = match &opts.out_dir {
-        Some(p) => p.clone(),
-        None => manifest_dir.join(&m.game.out_dir),
-    };
-    std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
-    let cache_path = out.join(CACHE_FILE);
-    let mut cache: Cache = std::fs::read(&cache_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-
+/// One build job per manifest entry: (kind, id, resolved spec used for hashing).
+fn jobs(m: &GameManifest) -> Result<Vec<(&'static str, String, Value)>> {
     let g = &m.game;
-    let wanted = |id: &str| opts.only.as_ref().map(|o| o.iter().any(|x| x == id)).unwrap_or(true);
-    let mut report = BuildReport { out_dir: out.clone(), index: out.join(INDEX_FILE), built: vec![], cached: vec![], skipped: vec![] };
-    let mut metas: BTreeMap<String, Value> = BTreeMap::new();
-
-    // Each job: (kind, id, resolved spec used for hashing).
     let mut jobs: Vec<(&'static str, String, Value)> = Vec::new();
     for e in &m.sfx {
         let mut s = serde_json::to_value(e)?;
@@ -375,7 +417,83 @@ pub async fn build(m: &GameManifest, manifest_dir: &Path, env: &BuildEnv<'_>, op
         jobs.push(("character", e.id.clone(), s));
     }
 
-    for (kind, id, spec) in jobs {
+    Ok(jobs)
+}
+
+fn out_dir_for(m: &GameManifest, manifest_dir: &Path, out_override: Option<&Path>) -> PathBuf {
+    match out_override {
+        Some(p) => p.to_path_buf(),
+        None => manifest_dir.join(&m.game.out_dir),
+    }
+}
+
+fn read_cache(out: &Path) -> Cache {
+    std::fs::read(out.join(CACHE_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Where one manifest entry stands relative to the last build.
+#[derive(Debug, Clone, Serialize)]
+pub struct EntryStatus {
+    pub kind: &'static str,
+    pub id: String,
+    /// "built" (cached output matches the spec), "changed" (built from an older spec) or "new".
+    pub state: &'static str,
+    /// Output files of the last build, relative to the output folder.
+    pub outputs: Vec<String>,
+    pub meta: Value,
+    /// The entry as the build sees it: game defaults filled in, seed resolved.
+    pub spec: Value,
+}
+
+/// Compare every entry with the build cache without building anything.
+pub fn status(m: &GameManifest, manifest_dir: &Path, out_override: Option<&Path>) -> Result<(PathBuf, Vec<EntryStatus>)> {
+    let out = out_dir_for(m, manifest_dir, out_override);
+    let cache = read_cache(&out);
+    let mut list = Vec::new();
+    for (kind, id, spec) in jobs(m)? {
+        let key = format!("{kind}:{id}");
+        let cached = cache.entries.get(&key).filter(|c| c.outputs.iter().all(|o| out.join(o).exists()));
+        let state = match cached {
+            Some(c) if c.hash == spec_hash(kind, &spec) => "built",
+            Some(_) => "changed",
+            None => "new",
+        };
+        let (outputs, meta) = cached.map(|c| (c.outputs.clone(), c.meta.clone())).unwrap_or_default();
+        list.push(EntryStatus { kind, id, state, outputs, meta, spec });
+    }
+    Ok((out, list))
+}
+
+/// Progress notice from a running build: `phase` is "start", "built", "cached" or "skipped".
+pub type Progress<'a> = &'a (dyn Fn(&str, &str) + Send + Sync);
+
+/// Build every entry of the manifest at `manifest_dir` into the output folder.
+pub async fn build(m: &GameManifest, manifest_dir: &Path, env: &BuildEnv<'_>, opts: &BuildOpts) -> Result<BuildReport> {
+    build_with_progress(m, manifest_dir, env, opts, &|_, _| {}).await
+}
+
+/// Like [`build`], reporting each entry as it starts and finishes.
+pub async fn build_with_progress(
+    m: &GameManifest,
+    manifest_dir: &Path,
+    env: &BuildEnv<'_>,
+    opts: &BuildOpts,
+    progress: Progress<'_>,
+) -> Result<BuildReport> {
+    validate(m)?;
+    let out = out_dir_for(m, manifest_dir, opts.out_dir.as_deref());
+    std::fs::create_dir_all(&out).with_context(|| format!("creating {}", out.display()))?;
+    let cache_path = out.join(CACHE_FILE);
+    let mut cache = read_cache(&out);
+
+    let wanted = |id: &str| opts.only.as_ref().map(|o| o.iter().any(|x| x == id)).unwrap_or(true);
+    let mut report = BuildReport { out_dir: out.clone(), index: out.join(INDEX_FILE), built: vec![], cached: vec![], skipped: vec![] };
+    let mut metas: BTreeMap<String, Value> = BTreeMap::new();
+
+    for (kind, id, spec) in jobs(m)? {
         let key = format!("{kind}:{id}");
         let hash = spec_hash(kind, &spec);
         let cached = cache.entries.get(&key).filter(|c| c.outputs.iter().all(|o| out.join(o).exists())).cloned();
@@ -383,6 +501,7 @@ pub async fn build(m: &GameManifest, manifest_dir: &Path, env: &BuildEnv<'_>, op
         if !wanted(&id) {
             if let Some(c) = cached {
                 metas.insert(key.clone(), c.meta);
+                progress("skipped", &key);
                 report.skipped.push(key);
                 continue;
             }
@@ -390,9 +509,11 @@ pub async fn build(m: &GameManifest, manifest_dir: &Path, env: &BuildEnv<'_>, op
         }
         if up_to_date && !opts.force {
             metas.insert(key.clone(), cached.unwrap().meta);
+            progress("cached", &key);
             report.cached.push(key);
             continue;
         }
+        progress("start", &key);
         let (outputs, meta) = match kind {
             "sfx" => build_sfx(&out, &id, &spec),
             "vfx" => build_vfx(&out, &id, &spec, &env.vfx_dir),
@@ -406,6 +527,7 @@ pub async fn build(m: &GameManifest, manifest_dir: &Path, env: &BuildEnv<'_>, op
         // Save after every entry so an interrupted build keeps its progress.
         std::fs::write(&cache_path, serde_json::to_vec_pretty(&cache)?)?;
         metas.insert(key.clone(), meta);
+        progress("built", &key);
         report.built.push(key);
     }
 

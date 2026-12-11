@@ -100,6 +100,9 @@ struct ServeArgs {
     no_browser: bool,
     #[arg(long)]
     mock: bool,
+    /// Game manifest the Studio opens (default: ./game.yaml)
+    #[arg(long)]
+    game: Option<PathBuf>,
 }
 
 #[derive(Args, Debug)]
@@ -1290,6 +1293,7 @@ async fn run_serve(cfg_path: PathBuf, mut cfg: AppConfig, args: ServeArgs) -> an
         studio,
         downloads: crate::downloader::DownloadManager::new(),
         web_dir: args.web_dir,
+        game: crate::server::game::GameSlot::new(args.game.unwrap_or_else(|| PathBuf::from("game.yaml"))),
     };
 
     let router = build_router(state);

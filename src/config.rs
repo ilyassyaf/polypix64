@@ -257,7 +257,7 @@ impl Default for PipelineSettings {
             custom_video_workflow_json: String::new(),
             custom_video_save_node: String::new(),
             controlnet_patch: "Z-Image-Turbo-Fun-Controlnet-Union.safetensors".to_string(),
-            controlnet_strength: 0.75,
+            controlnet_strength: 1.0,
         }
     }
 }

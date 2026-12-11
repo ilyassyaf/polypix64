@@ -198,6 +198,9 @@ pub struct AnimateReq {
     pub keypose_mode: String,
     /// Override the template's weapon line in the pose guide.
     pub weapon_guide: Option<bool>,
+    /// With an anchor sprite and pose control: put the anchor in a locked
+    /// first cell so the pose cells copy its look (default on).
+    pub reference_cell: Option<bool>,
     #[serde(skip)]
     pub ref_image_bytes: Option<Vec<u8>>,
 }
@@ -243,6 +246,7 @@ impl Default for AnimateReq {
             pose_template: String::new(),
             keypose_mode: "strip".into(),
             weapon_guide: None,
+            reference_cell: None,
             ref_image_bytes: None,
         }
     }
@@ -2735,6 +2739,25 @@ impl StudioService {
             let base_neg = req.negative_prompt.as_deref().unwrap_or(&s.negative_prompt);
             Some(if base_neg.trim().is_empty() { nh_neg.to_string() } else { format!("{base_neg}, {nh_neg}") })
         };
+        let (cols, rows) = if per_pose { (1, 1) } else { poses::key_grid(n) };
+        let ref_anchor_im = req.ref_image_bytes.as_ref().and_then(|b| pipeline::decode(b).ok());
+        let use_control = !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock) && !s.controlnet_patch.trim().is_empty();
+        // In-context identity: the anchor sits in a locked first cell (noise
+        // mask keeps it) and the pose cells are drawn beside it, so a Krea
+        // anchor's armor and proportions carry over to the Z-Image pose pass.
+        // Mock runs exercise the same layout so tests cover the crop.
+        let ref_cell = ref_anchor_im.is_some()
+            && rows == 1
+            && req.reference_cell.unwrap_or(true)
+            && (use_control || cfg.comfy.mode == ConnectionMode::Mock);
+        let cue_list = keys
+            .iter()
+            .map(|k| {
+                let cue = poses::key_cue(tpl.id, k.name);
+                if cue.is_empty() { k.name.to_string() } else { format!("{} ({cue})", k.name) }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         let pose_motion = format!("{motion}, {n} distinct key poses: {}", key_names.join(", "));
         let p = if !req.custom_prompt.trim().is_empty() {
             req.custom_prompt.trim().to_string()
@@ -2762,21 +2785,43 @@ impl StudioService {
             }
             prompt::apply_prompt_template(base, &s.prompt_prefix, &s.prompt_suffix)
         };
-        let (cols, rows) = if per_pose { (1, 1) } else { poses::key_grid(n) };
+        let custom = !req.custom_prompt.trim().is_empty() || req.raw_prompt;
         let eff_p = if per_pose || req.raw_prompt {
             p.clone()
+        } else if ref_cell {
+            let mut x = prompt::build_layout_sheet_prompt(&p, cols + 1, rows, n as u32 + 1);
+            if !custom {
+                x.push_str(&format!(
+                    ", the first cell is the character reference sprite, the other {n} cells show the exact same character with the same armor, helmet, colors, proportions and weapon, key poses left to right: {cue_list}"
+                ));
+            }
+            x
         } else {
-            prompt::build_layout_sheet_prompt(&p, cols, rows, n as u32)
+            let mut x = prompt::build_layout_sheet_prompt(&p, cols, rows, n as u32);
+            if !custom {
+                x.push_str(&format!(", key poses left to right: {cue_list}"));
+            }
+            x
         };
         // Per-pose passes describe ONE figure; the sheet wording above made the
         // model tile many tiny figures into a single-pose canvas.
-        let custom = !req.custom_prompt.trim().is_empty() || req.raw_prompt;
         let single_pose_prompt = |key: &str| -> String {
             if custom {
                 return p.clone();
             }
+            let cue = poses::key_cue(tpl.id, key);
+            let cue = if cue.is_empty() { String::new() } else { format!(": {cue}") };
+            let lead = if ref_cell {
+                format!(
+                    "two cells side by side, the left cell is the character reference sprite, the right cell shows the exact same character with the same armor, helmet, colors, proportions and weapon, one full-body figure per cell, {motion}, {key} key pose{cue}, dynamic action pose, no other figures"
+                )
+            } else {
+                format!(
+                    "exactly one single full-body character centered alone in the frame, {motion}, {key} key pose{cue}, dynamic action pose, not a sprite sheet, no other figures"
+                )
+            };
             let extra = format!(
-                "exactly one single full-body character centered alone in the frame, {motion}, {key} key pose, dynamic action pose, not a sprite sheet, no other figures{}",
+                "{lead}{}",
                 if nh_pos.is_empty() { String::new() } else { format!(", {nh_pos}") }
             );
             prompt::apply_prompt_template(
@@ -2805,8 +2850,6 @@ impl StudioService {
         }
         let omode = req.outline_mode.as_deref().unwrap_or(if req.outline { "dark" } else { "none" });
         let outline_col = req.outline_color.as_deref().unwrap_or(&s.outline_color);
-        let ref_anchor_im = req.ref_image_bytes.as_ref().and_then(|b| pipeline::decode(b).ok());
-        let use_control = !matches!(cfg.comfy.mode, ConnectionMode::Cloud | ConnectionMode::Mock) && !s.controlnet_patch.trim().is_empty();
         let seed = random_seed(req.seed);
         let white = Rgba([255, 255, 255, 255]);
 
@@ -2815,6 +2858,7 @@ impl StudioService {
         let (cell_w, cell_h) = if per_pose { SOLO_CELL } else { STRIP_CELL };
         self.comfy.reset_cancel();
         let mut raws: Vec<RgbaImage> = Vec::new();
+        let mut sources: Vec<RgbaImage> = Vec::new();
         let mut controls: Vec<RgbaImage> = Vec::new();
         let mut pass_prompts: Vec<String> = Vec::new();
         for (pi, (a, b)) in passes.iter().enumerate() {
@@ -2828,23 +2872,50 @@ impl StudioService {
             }
             let control = poses::render_pose_sheet(&keys[*a..*b], pose_view, mirror, cols, rows, cell_w, cell_h, weapon);
             let pass_prompt = if per_pose { single_pose_prompt(keys[*a].name) } else { eff_p.clone() };
-            let init = pipeline::make_sheet_layout_guide(cols, rows, cell_w, cell_h, ref_anchor_im.as_ref(), white);
+            let gen_cols = if ref_cell { cols + 1 } else { cols };
+            let (init, mask) = match (ref_cell, ref_anchor_im.as_ref()) {
+                (true, Some(anchor)) => {
+                    let (plate, mask) = pipeline::compose_turnaround_ref_and_mask(
+                        anchor, gen_cols, 1, gen_cols * cell_w, cell_h, [255, 255, 255], "bottom_center",
+                    );
+                    (plate, Some(mask))
+                }
+                _ => (pipeline::make_sheet_layout_guide(cols, rows, cell_w, cell_h, ref_anchor_im.as_ref(), white), None),
+            };
+            let gen_control = if ref_cell {
+                hcat(&RgbaImage::from_pixel(cell_w, cell_h, Rgba([0, 0, 0, 255])), &control)
+            } else {
+                control.clone()
+            };
             let raw = if cfg.comfy.mode == ConnectionMode::Mock {
                 let row_raw = mock::generate_sheet(&pass_prompt, (b - a) as u32, (b - a) as u32 * 128, 128, Some(seed));
                 let row_cells = pipeline::slice_grid_cells(&row_raw, (b - a) as u32, 1);
-                pipeline::compose_grid_plate(&row_cells, cols, rows, cols * cell_w, rows * cell_h, [255, 255, 255], 0.72, "bottom_center")
+                let poses_plate = pipeline::compose_grid_plate(&row_cells, cols, rows, cols * cell_w, rows * cell_h, [255, 255, 255], 0.72, "bottom_center");
+                if ref_cell {
+                    let ref_plate = image::imageops::crop_imm(&init, 0, 0, cell_w, cell_h).to_image();
+                    hcat(&ref_plate, &poses_plate)
+                } else {
+                    poses_plate
+                }
             } else {
                 let control_image = if use_control {
-                    Some(self.comfy.upload_image(pipeline::encode(&control)?, None).await?)
+                    Some(self.comfy.upload_image(pipeline::encode(&gen_control)?, None).await?)
                 } else {
                     None
+                };
+                let mask_image = match mask.as_ref() {
+                    Some(m) => {
+                        let fname = format!("polypix_pose_mask_{}.png", &Uuid::new_v4().simple().to_string()[..10]);
+                        Some(self.comfy.upload_image(pipeline::encode(m)?, Some(&fname)).await?)
+                    }
+                    None => None,
                 };
                 let out = self
                     .run_image_gen_with_guide(
                         &cfg,
                         WorkflowParams {
                             prompt: pass_prompt.clone(),
-                            width: cols * cell_w,
+                            width: gen_cols * cell_w,
                             height: rows * cell_h,
                             seed,
                             steps: req.steps,
@@ -2859,6 +2930,7 @@ impl StudioService {
                             lora_strength: req.lora_strength,
                             negative_prompt: eff_neg.clone(),
                             control_image,
+                            mask_image,
                             ..Default::default()
                         },
                         Some(&init),
@@ -2866,8 +2938,15 @@ impl StudioService {
                     .await?;
                 out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No key-pose image generated"))?
             };
-            raws.push(raw);
-            controls.push(control);
+            // Drop the reference cell: only the pose cells are frames.
+            let poses_raw = if ref_cell && raw.width() > cell_w {
+                image::imageops::crop_imm(&raw, raw.width() - cols * cell_w, 0, cols * cell_w, raw.height()).to_image()
+            } else {
+                raw.clone()
+            };
+            sources.push(raw);
+            raws.push(poses_raw);
+            controls.push(gen_control);
             pass_prompts.push(pass_prompt);
         }
         if passes.len() > 1 {
@@ -2902,7 +2981,7 @@ impl StudioService {
             prompt::compute_beat_durations(&motion, out_frames.len(), req.fps, true)
         };
 
-        let source = if raws.len() == 1 { raws[0].clone() } else { pipeline::strip(&raws, 0) };
+        let source = if sources.len() == 1 { sources[0].clone() } else { pipeline::strip(&sources, 0) };
         let control_sheet = if controls.len() == 1 { controls[0].clone() } else { pipeline::strip(&controls, 0) };
         let sheet_img = pipeline::strip(&out_frames, 0);
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
@@ -2943,6 +3022,7 @@ impl StudioService {
                 "method": "keyposes", "pose_template": tpl.id, "keypose_mode": if per_pose { "per_pose" } else { "strip" },
                 "pass_prompts": pass_prompts,
                 "key_names": key_names, "holds": holds, "weapon_guide": weapon, "pose_control": use_control,
+                "reference_cell": ref_cell,
                 "grid_cols": cols, "grid_rows": rows,
                 "seed": seed, "width": sheet_img.width(), "height": sheet_img.height(),
                 "frame_files": owned_names,
@@ -7766,6 +7846,15 @@ mod directions_tests;
 #[cfg(test)]
 mod revision_tests;
 
+
+/// Place `b` right after `a` (unlike `pipeline::strip`, widths may differ).
+fn hcat(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
+    let mut out = RgbaImage::new(a.width() + b.width(), a.height().max(b.height()));
+    image::imageops::overlay(&mut out, a, 0, 0);
+    image::imageops::overlay(&mut out, b, a.width() as i64, 0);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7997,7 +8086,7 @@ mod tests {
         let studio = StudioService::new(shared, comfy);
         let anchor = pipeline::encode(&RgbaImage::from_pixel(32, 48, Rgba([200, 60, 40, 255]))).unwrap();
 
-        for mode in ["strip", "per_pose"] {
+        for (mode, ref_cell) in [("strip", true), ("per_pose", true), ("strip", false), ("per_pose", false)] {
             let anim = studio
                 .animate(AnimateReq {
                     prompt: "ember knight".into(),
@@ -8008,6 +8097,7 @@ mod tests {
                     ref_image_bytes: Some(anchor.clone()),
                     pose_template: "slash".into(),
                     keypose_mode: mode.into(),
+                    reference_cell: Some(ref_cell),
                     seed: Some(3),
                     ..Default::default()
                 })
@@ -8022,13 +8112,31 @@ mod tests {
             assert_eq!(anim["pose_control"], false);
             assert!(anim["palette_locked"].as_bool().unwrap());
             let prompts: Vec<&str> = anim["pass_prompts"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+            assert_eq!(anim["reference_cell"], ref_cell, "{mode}");
+            // Frames come from the pose cells only: the reference cell is cropped off.
+            let source = image::open(dir.join("assets").join(anim["id"].as_str().unwrap()).join("source.png"));
+            let src = source.unwrap();
+            let want = match (mode, ref_cell) {
+                ("per_pose", true) => 4 * 2 * 576,
+                ("per_pose", false) => 4 * 576,
+                (_, true) => 5 * 384,
+                _ => 4 * 384,
+            };
+            assert_eq!(src.width(), want, "{mode} ref={ref_cell}");
             if mode == "per_pose" {
                 assert_eq!(prompts.len(), 4);
-                assert!(prompts[0].contains("windup key pose") && prompts[1].contains("contact key pose"));
-                assert!(prompts.iter().all(|p| p.contains("exactly one single full-body character") && !p.contains("side by side")));
+                assert!(prompts[0].contains("windup key pose: sword raised high") && prompts[1].contains("contact key pose"));
+                assert!(prompts[2].contains("blade pointing at the ground"));
+                if ref_cell {
+                    assert!(prompts.iter().all(|p| p.contains("side by side") && p.contains("exact same character")));
+                } else {
+                    assert!(prompts.iter().all(|p| p.contains("exactly one single full-body character") && !p.contains("side by side")));
+                }
             } else {
                 assert_eq!(prompts.len(), 1);
                 assert!(prompts[0].contains("4 completely separated full-body poses"));
+                assert!(prompts[0].contains("follow-through (sword swung through and down low"));
+                assert_eq!(prompts[0].contains("the first cell is the character reference"), ref_cell);
             }
         }
 

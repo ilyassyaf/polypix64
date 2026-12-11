@@ -221,6 +221,37 @@ fn chroma_tinted(px: Rgb, key: Rgb) -> bool {
     }
 }
 
+/// Greys pale pixels that carry the plate's hue: dust, smoke and
+/// highlights that Wan mixed with the plate keep a pale key tint after
+/// keying (pale cyan dust on a landing, GPU round 7). Only pale pixels
+/// (luma >= 140) are touched, so the figure's saturated colours stay; the
+/// key is picked to contrast with the figure.
+pub fn despill_pale(img: &mut RgbaImage, key: Rgb) {
+    let (kr, kg, kb) = (key[0] as i32, key[1] as i32, key[2] as i32);
+    for p in img.pixels_mut() {
+        if p[3] == 0 {
+            continue;
+        }
+        let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        if 299 * r + 587 * g + 114 * b < 140_000 {
+            continue;
+        }
+        if kg > kr.max(kb) + 60 {
+            if g - r.max(b) >= 25 {
+                p[1] = r.max(b) as u8;
+            }
+        } else if kr.min(kb) > kg + 60 {
+            if r.min(b) - g >= 25 {
+                p[0] = r.min(g) as u8;
+                p[2] = b.min(g) as u8;
+            }
+        } else if kg.min(kb) > kr + 60 && g.min(b) - r >= 25 {
+            p[1] = g.min(r) as u8;
+            p[2] = b.min(r) as u8;
+        }
+    }
+}
+
 /// Removes enclosed opaque components that are tinted like a saturated
 /// chroma plate. Components touching the image edge are left alone (the
 /// border flood already handled what it could), as are huge ones.
@@ -451,6 +482,16 @@ pub fn add_swing_arc(frames: &mut [RgbaImage], facing: Option<f32>) -> Option<us
     }
     let (idx, a0, sweep, _) = pick?;
     let (pivot, tip, col) = segs[idx]?;
+    // Draw at least a 120 degree swoosh ending at the blade: the previous
+    // pick often already has the blade raised forward, and the true 55-70
+    // degree step read as a hook hanging off the tip (GPU round 7).
+    let min_sweep = 120f32.to_radians();
+    let (a0, sweep) = if sweep.abs() < min_sweep {
+        let s = min_sweep * sweep.signum();
+        (a0 + sweep - s, s)
+    } else {
+        (a0, sweep)
+    };
     let r_out = ((tip.0 - pivot.0).powi(2) + (tip.1 - pivot.1).powi(2)).sqrt() + 1.0;
     let thick = r_out * 0.35;
     let toward = |t: f32| -> Rgba<u8> {
@@ -3846,6 +3887,14 @@ mod tests {
         // Small moves: no arc.
         let mut still = vec![frame(30.0, 0), frame(35.0, 1), frame(32.0, 0)];
         assert_eq!(add_swing_arc(&mut still, Some(1.0)), None);
+        // Short step (raised forward -50 -> forward-low 35): the swoosh is
+        // still drawn over 120 degrees, reaching up above the hands.
+        let mut short = vec![frame(70.0, 0), frame(-50.0, 0), frame(35.0, 0), frame(35.0, 1)];
+        let got = add_swing_arc(&mut short, Some(1.0));
+        assert_eq!(got, Some(2));
+        let opaque = |f: &RgbaImage| (90..112).flat_map(|x| (20..40).map(move |y| (x, y))).filter(|&(x, y)| f.get_pixel(x, y)[3] == 255).count();
+        assert!(opaque(&short[2]) > 15, "swoosh reaches up");
+        assert_eq!(opaque(&frame(35.0, 0)), 0);
     }
 
     #[test]
@@ -3889,6 +3938,15 @@ mod tests {
         let fixed = remove_enclosed_chroma(&c, [0, 180, 255], 0.12);
         assert_eq!(fixed.get_pixel(12, 12)[3], 0);
         assert_eq!(fixed.get_pixel(21, 21)[3], 255);
+        // Pale cyan dust goes grey; a saturated figure colour and a dark
+        // blue-grey stay.
+        let mut d = RgbaImage::from_pixel(3, 1, Rgba([170, 225, 240, 200]));
+        d.put_pixel(1, 0, Rgba([40, 150, 60, 255]));
+        d.put_pixel(2, 0, Rgba([60, 90, 140, 255]));
+        despill_pale(&mut d, [0, 180, 255]);
+        assert_eq!(*d.get_pixel(0, 0), Rgba([170, 170, 170, 200]));
+        assert_eq!(*d.get_pixel(1, 0), Rgba([40, 150, 60, 255]));
+        assert_eq!(*d.get_pixel(2, 0), Rgba([60, 90, 140, 255]));
     }
 
     #[test]

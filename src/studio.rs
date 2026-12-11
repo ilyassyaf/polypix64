@@ -8157,6 +8157,7 @@ fn pack_video_selection_scaled(
                 // Wan blends the plate into enclosed gaps (between legs, under
                 // an arm) that the border flood can't reach.
                 keyed = pipeline::remove_enclosed_chroma(&keyed, fk, 0.12);
+                pipeline::despill_pale(&mut keyed, fk);
             }
             if let Some(mm) = matte_mask {
                 pipeline::apply_matte_overrides(f, &mut keyed, mm);

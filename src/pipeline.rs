@@ -310,7 +310,8 @@ fn box_morph(mask: &[bool], w: usize, h: usize, r: usize, dilate: bool) -> Vec<b
 /// darker rim. In-between video frames don't help here: Wan's strike happens
 /// between two consecutive raw frames, and diffing them smeared cape and
 /// plume motion into blobs (GPU test). Returns the smeared frame index.
-pub fn add_swing_arc(frames: &mut [RgbaImage]) -> Option<usize> {
+/// `facing`: +1 facing right, -1 left, `None` unknown (no front check).
+pub fn add_swing_arc(frames: &mut [RgbaImage], facing: Option<f32>) -> Option<usize> {
     if frames.len() < 2 {
         return None;
     }
@@ -378,7 +379,33 @@ pub fn add_swing_arc(frames: &mut [RgbaImage]) -> Option<usize> {
             }
             (sx / n, sy / n)
         };
-        let (cg, cn) = (centroid(&gone), centroid(&newp));
+        let _ = centroid;
+        // Blade tips: the farthest moved pixel from the shoulder. Centroids
+        // got pulled around by cape and plume motion (GPU test).
+        let tip = |m: &[bool]| -> (f32, f32) {
+            let mut best = (pivot.0, pivot.1);
+            let mut bd = -1f32;
+            for (k, &v) in m.iter().enumerate() {
+                if v {
+                    let (x, y) = ((k % w) as f32, (k / w) as f32);
+                    let d = (x - pivot.0).powi(2) + (y - pivot.1).powi(2);
+                    if d > bd {
+                        bd = d;
+                        best = (x, y);
+                    }
+                }
+            }
+            best
+        };
+        let (cg, cn) = (tip(&gone), tip(&newp));
+        if let Some(f) = facing {
+            // A strike ends in front of the body, coming from above or behind
+            // (the windup swing back behind the head is a big move too).
+            let fig_w = (right - left + 1) as f32;
+            if (cn.0 - pivot.0) * f < fig_w * 0.15 || !((cg.1 < pivot.1) || (cg.0 - pivot.0) * f < 0.0) {
+                continue;
+            }
+        }
         let a0 = (cg.1 - pivot.1).atan2(cg.0 - pivot.0);
         let a1 = (cn.1 - pivot.1).atan2(cn.0 - pivot.0);
         let mut sweep = a1 - a0;
@@ -3763,7 +3790,7 @@ mod tests {
         };
         // windup (blade up), strike (blade forward-down), recover (blade forward-down, 1 px jitter)
         let mut frames = vec![frame(-100.0, 0), frame(35.0, 0), frame(35.0, 1)];
-        let idx = add_swing_arc(&mut frames);
+        let idx = add_swing_arc(&mut frames, Some(1.0));
         assert_eq!(idx, Some(1));
         // Arc passes through "forward and up" (about -30 deg) at a good radius.
         let a = (-30f32).to_radians();
@@ -3780,10 +3807,14 @@ mod tests {
         // Elf case: behind-the-head (-150) to raised (-80) is a big move that
         // ends pointing up, so the strike (raised -> forward-low) gets the arc.
         let mut elf = vec![frame(-150.0, 0), frame(-80.0, 0), frame(35.0, 0)];
-        assert_eq!(add_swing_arc(&mut elf), Some(2));
+        assert_eq!(add_swing_arc(&mut elf, Some(1.0)), Some(2));
+        // Knight case: windup from raised-front (-60) to behind the back and
+        // low (-200 = behind, down-ish) is not the strike; the strike is next.
+        let mut knight = vec![frame(-60.0, 0), frame(160.0, 0), frame(-100.0, 0), frame(35.0, 0)];
+        assert_eq!(add_swing_arc(&mut knight, Some(1.0)), Some(3));
         // Small moves: no arc.
         let mut still = vec![frame(30.0, 0), frame(35.0, 1)];
-        assert_eq!(add_swing_arc(&mut still), None);
+        assert_eq!(add_swing_arc(&mut still, Some(1.0)), None);
     }
 
     #[test]

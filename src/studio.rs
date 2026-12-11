@@ -3658,6 +3658,8 @@ impl StudioService {
                 0,
                 0,
                 req.body_px,
+                // Side-view video prompts say "facing right".
+                (req.view == "side").then_some(1.0),
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -3949,7 +3951,7 @@ impl StudioService {
             }
         }
 
-        let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection(
+        let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection_scaled(
             &raw_frames,
             &selected_indices,
             &motion,
@@ -3976,6 +3978,9 @@ impl StudioService {
             Some(&ai_masks),
             req.majority_passes.unwrap_or(0),
             req.despeckle_strength.unwrap_or(0),
+            // Keep the generation's character scale and facing on repack.
+            meta.get("body_px").and_then(|v| v.as_u64()).map(|v| v as u32),
+            (meta.get("view").and_then(|v| v.as_str()) == Some("side")).then_some(1.0),
         )?;
         let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
         let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -8072,7 +8077,7 @@ fn pack_video_selection(
     pack_video_selection_scaled(
         raw_frames, selected_indices, motion, fps, size, colors, fixed_pal, use_cs, use_dm, omode, outline_col,
         eff_anchor, original_resolution, stabilize, impact, is_jump, is_destroy, use_tol, use_erode, anti_boil,
-        explicit_key, key_mode_override, matte_mask, ai_masks, majority_passes, despeckle_strength, None,
+        explicit_key, key_mode_override, matte_mask, ai_masks, majority_passes, despeckle_strength, None, None,
     )
 }
 
@@ -8105,6 +8110,7 @@ fn pack_video_selection_scaled(
     majority_passes: u32,
     despeckle_strength: u32,
     body_px: Option<u32>,
+    facing: Option<f32>,
 ) -> Result<(Vec<RgbaImage>, RgbaImage, Vec<u8>, Vec<u32>, Vec<String>)> {
     let picked: Vec<RgbaImage> = selected_indices
         .iter()
@@ -8162,7 +8168,7 @@ fn pack_video_selection_scaled(
         && !is_destroy
         && ["slash", "attack", "swing", "strike", "sword", "blade", "cleave"].iter().any(|k| m_low.contains(k));
     if swing {
-        pipeline::add_swing_arc(&mut keyed_frames);
+        pipeline::add_swing_arc(&mut keyed_frames, facing);
     }
     let elevations = pipeline::compute_frame_elevations(&keyed_frames);
     let pieces_pos: Vec<(RgbaImage, u32)> = keyed_frames

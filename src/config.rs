@@ -230,7 +230,8 @@ pub struct PipelineSettings {
     /// Posed stills for Wan crouch/run: denoise of the ControlNet pass over
     /// the anchor drawn at the skeleton's place. Below 1 keeps the anchor's
     /// side view, cape and colours; 1 lets the skeleton win alone (GPU round
-    /// 10: a front-view kneeling knight without its cape).
+    /// 10: a front-view kneeling knight without its cape). 0.8 kept the
+    /// knight and its cape (round 11).
     pub pose_still_denoise: f64,
 }
 
@@ -291,7 +292,7 @@ impl Default for PipelineSettings {
             krea_scheduler: "simple".to_string(),
             krea_kinds: String::new(),
             krea_refine_denoise: 0.65,
-            pose_still_denoise: 0.9,
+            pose_still_denoise: 0.8,
         }
     }
 }

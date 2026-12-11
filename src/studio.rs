@@ -3324,9 +3324,16 @@ impl StudioService {
                 (GEN as f32 / 128.0).max(2.0), false,
             );
             let facing = if view == poses::PoseView::Side { "side view facing right" } else { "three-quarter front view" };
+            // Drawn on the plate's key colour: on white, white highlights and
+            // eyes were keyed out (GPU round 11).
+            let bg_desc = match bg {
+                [240, 0, 240] => "plain solid bright magenta #F000F0 chroma background",
+                [0, 180, 255] => "plain solid bright cyan #00B4FF chroma background",
+                _ => "plain solid bright green #00E640 chroma background",
+            };
             let prompt = prompt::apply_prompt_template(
                 format!(
-                    "{cue}, {} pose. Character: {}. One full-body figure, {facing}, whole weapon visible, pixel art game sprite, flat colors, plain white background",
+                    "{cue}, {} pose. Character: {}. One full-body figure, {facing}, whole weapon visible, same hair, outfit and colours as the reference, pixel art game sprite, flat colors, no floor line, no ground shadow, no drop shadow, {bg_desc}",
                     key.name,
                     req.prompt.trim()
                 ),
@@ -3336,7 +3343,7 @@ impl StudioService {
             let control_image = Some(self.comfy.upload_image(pipeline::encode(&control)?, None).await?);
             // The anchor at the skeleton's standing size and feet: below full
             // denoise it keeps the side view, cape and colours.
-            let mut guide = RgbaImage::from_pixel(GEN, GEN, Rgba([255, 255, 255, 255]));
+            let mut guide = RgbaImage::from_pixel(GEN, GEN, Rgba([bg[0], bg[1], bg[2], 255]));
             let gk = unit / hero.height().max(1) as f32;
             let (gw, gh) = (((hero.width() as f32 * gk).round() as u32).max(1), (unit.round() as u32).max(1));
             let g = image::imageops::resize(hero, gw, gh, image::imageops::FilterType::Lanczos3);
@@ -3357,6 +3364,9 @@ impl StudioService {
                         batch: 1,
                         denoise: s.pose_still_denoise.clamp(0.3, 1.0),
                         control_image,
+                        // Full strength with the anchor guide kept the knight
+                        // and followed the skeleton best (GPU round 11).
+                        control_strength: Some(1.0),
                         profile: z_image_profile(cfg),
                         ..Default::default()
                     },
@@ -3364,7 +3374,9 @@ impl StudioService {
                 )
                 .await?;
             let mut posed = out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No pose still generated"))?;
-            let refine = s.krea_refine_denoise.clamp(0.0, 1.0);
+            // Lighter than key poses: the full refine turned the elf's auburn
+            // hair blond (GPU round 11).
+            let refine = s.krea_refine_denoise.clamp(0.0, 0.5);
             let krea_anchor = cfg.pipeline.workflow_profile == "krea2"
                 || image_profile(cfg, &req.style, req.image_model.as_deref()).as_deref() == Some("krea2");
             if refine > 0.0 && krea_anchor {
@@ -3391,19 +3403,32 @@ impl StudioService {
                 }
             }
             let bgk = pipeline::dominant_border_color(&posed);
-            let keyed = pipeline::chroma_key(&posed, Some(bgk), s.key_tolerance.max(48), s.erode_px, "smart");
+            let mut keyed = pipeline::chroma_key(&posed, Some(bgk), s.key_tolerance.max(68), s.erode_px, "global");
+            keyed = pipeline::remove_enclosed_chroma(&keyed, bgk, 0.12);
+            pipeline::despill_pale(&mut keyed, bgk);
             let work = pipeline::defringe_matte(&pipeline::strip_floor_line(&keyed), bgk, 0.85);
             let k = pipeline::keep_main(&work, 0.12);
             let d = pipeline::drop_islands(&k, 0.004);
-            pipeline::trim(&pipeline::defringe_matte(&d, bgk, 0.85), 0)
+            let fig = pipeline::trim(&pipeline::defringe_matte(&d, bgk, 0.85), 0);
+            // Snap to the anchor's colours: hair and eyes drifted (blond,
+            // magenta) in the refine (GPU round 11).
+            match palette_from_ref_image(hero, 48, "oklab") {
+                Some(pal) => pipeline::quantize(&fig, 48, Some(&pal), "oklab", "none", 0.0).0,
+                None => fig,
+            }
         };
         if fig.width() < 3 || fig.height() < 3 {
             bail!("No figure found in the pose still");
         }
-        // Size from the pose, not from what the model drew: a crouch is drawn
-        // as tall as the skeleton allows and came out 126% of the anchor at
-        // "skeleton = anchor" (GPU round 10).
-        let fig_scale = pl.h as f32 * poses::pose_height_ratio(&key, view) / fig.height() as f32;
+        // The pass draws the character at the guide's (anchor's) scale, so the
+        // head keeps its size while the legs fold; sizing the whole figure to
+        // the pose ratio read as the knight shrinking (GPU round 11). Clamp
+        // around the pose ratio: without a guide a crouch came out 126% tall
+        // (round 10).
+        let want = poses::pose_height_ratio(&key, view);
+        let drawn = fig.height() as f32 / unit;
+        let ratio = drawn.clamp(want - 0.1, (want + 0.2).min(1.0));
+        let fig_scale = pl.h as f32 * ratio / fig.height() as f32;
         let plate = pipeline::place_pose_on_plate(&fig, fig_scale, px, sz, cx, ground, bg);
         Ok((plate, fig.height() as f32 * fig_scale / pl.h.max(1) as f32))
     }

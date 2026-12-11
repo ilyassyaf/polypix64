@@ -200,6 +200,157 @@ pub fn remove_enclosed_bg(
     out
 }
 
+/// Loose "still looks like the plate" test for saturated chroma plates, used
+/// only on regions the border flood can't reach (gaps between legs, under an
+/// arm). Wan mixes the plate with nearby colours there, e.g. magenta plate +
+/// green elf gave (219, 90, 138), which the strict key rule rejects.
+fn chroma_tinted(px: Rgb, key: Rgb) -> bool {
+    let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
+    let (kr, kg, kb) = (key[0] as i32, key[1] as i32, key[2] as i32);
+    if kg > kr.max(kb) + 60 {
+        // green plate
+        g >= 90 && g - r.max(b) >= 40
+    } else if kr.min(kb) > kg + 60 {
+        // magenta plate
+        r.min(b) >= 90 && r.min(b) - g >= 40 && (r - b).abs() <= 95
+    } else if kg.min(kb) > kr + 60 {
+        // cyan / blue plate
+        b >= 110 && g.min(b) - r >= 50
+    } else {
+        false
+    }
+}
+
+/// Removes enclosed opaque components that are tinted like a saturated
+/// chroma plate. Components touching the image edge are left alone (the
+/// border flood already handled what it could), as are huge ones.
+pub fn remove_enclosed_chroma(img: &RgbaImage, key: Rgb, max_frac: f32) -> RgbaImage {
+    let mut out = img.clone();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w < 3 || h < 3 {
+        return out;
+    }
+    let total = w * h;
+    let max_area = ((total as f32) * max_frac) as usize;
+    let cand: Vec<bool> = img
+        .pixels()
+        .map(|p| p[3] > 0 && chroma_tinted([p[0], p[1], p[2]], key))
+        .collect();
+    if !cand.iter().any(|&c| c) {
+        return out;
+    }
+    let mut visited = vec![false; total];
+    let mut q = VecDeque::new();
+    for start in 0..total {
+        if visited[start] || !cand[start] {
+            continue;
+        }
+        visited[start] = true;
+        q.push_back(start);
+        let mut comp = Vec::new();
+        let mut touches_edge = false;
+        while let Some(i) = q.pop_front() {
+            comp.push(i);
+            let (x, y) = (i % w, i / w);
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                touches_edge = true;
+            }
+            let mut push = |j: usize| {
+                if !visited[j] && cand[j] {
+                    visited[j] = true;
+                    q.push_back(j);
+                }
+            };
+            if x > 0 { push(i - 1); }
+            if x + 1 < w { push(i + 1); }
+            if y > 0 { push(i - w); }
+            if y + 1 < h { push(i + w); }
+        }
+        if !touches_edge && comp.len() >= 4 && comp.len() <= max_area {
+            for i in comp {
+                out.put_pixel((i % w) as u32, (i / w) as u32, Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+    out
+}
+
+fn box_morph(mask: &[bool], w: usize, h: usize, r: usize, dilate: bool) -> Vec<bool> {
+    // Separable square min (erode) / max (dilate).
+    let pass = |src: &[bool], horizontal: bool| -> Vec<bool> {
+        let mut out = vec![false; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (lo, hi, fixed) = if horizontal { (x.saturating_sub(r), (x + r).min(w - 1), y) } else { (y.saturating_sub(r), (y + r).min(h - 1), x) };
+                let mut acc = !dilate;
+                for t in lo..=hi {
+                    let v = if horizontal { src[fixed * w + t] } else { src[t * w + fixed] };
+                    if dilate && v {
+                        acc = true;
+                        break;
+                    }
+                    if !dilate && !v {
+                        acc = false;
+                        break;
+                    }
+                }
+                out[y * w + x] = acc;
+            }
+        }
+        out
+    };
+    let a = pass(mask, true);
+    pass(&a, false)
+}
+
+/// Pixel-art swing smear: paints the area the in-between video frames swept
+/// through (opaque in `between`, empty in `frame`) in a light tint of the
+/// swept colours, behind the figure. An opening of `radius` drops thin
+/// slivers from body jitter so only the weapon arc remains. Returns true if a
+/// smear was drawn (swept area at least `min_frac` of the figure).
+pub fn add_motion_smear(frame: &mut RgbaImage, between: &[RgbaImage], radius: u32, min_frac: f32) -> bool {
+    let (w, h) = (frame.width() as usize, frame.height() as usize);
+    if w < 4 || h < 4 || between.is_empty() {
+        return false;
+    }
+    let solid: Vec<bool> = frame.pixels().map(|p| p[3] > 127).collect();
+    let fig_area = solid.iter().filter(|&&s| s).count();
+    if fig_area == 0 {
+        return false;
+    }
+    let mut swept = vec![false; w * h];
+    let mut sum = [0u64; 3];
+    let mut n = 0u64;
+    for b in between.iter().filter(|b| b.dimensions() == frame.dimensions()) {
+        for (i, p) in b.pixels().enumerate() {
+            if p[3] > 127 && !solid[i] {
+                if !swept[i] {
+                    swept[i] = true;
+                }
+                sum[0] += p[0] as u64;
+                sum[1] += p[1] as u64;
+                sum[2] += p[2] as u64;
+                n += 1;
+            }
+        }
+    }
+    let r = radius.max(1) as usize;
+    let opened = box_morph(&box_morph(&swept, w, h, r, false), w, h, r, true);
+    let area = opened.iter().zip(&solid).filter(|(&o, &s)| o && !s).count();
+    if n == 0 || (area as f32) < (fig_area as f32) * min_frac {
+        return false;
+    }
+    // Light tint of what swept through (blade colour), 55% toward white.
+    let tint = |c: u64| -> u8 { ((c / n) as f32 * 0.45 + 255.0 * 0.55).round().min(255.0) as u8 };
+    let col = Rgba([tint(sum[0]), tint(sum[1]), tint(sum[2]), 255]);
+    for i in 0..w * h {
+        if opened[i] && !solid[i] {
+            frame.put_pixel((i % w) as u32, (i / w) as u32, col);
+        }
+    }
+    true
+}
+
 pub fn remove_enclosed_pure_bg(img: &RgbaImage, key: Rgb, tol: i32) -> RgbaImage {
     let (w, h) = img.dimensions();
     if w < 4 || h < 4 {
@@ -3471,6 +3622,79 @@ pub fn compose_turnaround_ref_and_mask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swing_smear_paints_the_swept_arc_but_not_jitter() {
+        let body = |dx: u32| {
+            let mut f = RgbaImage::new(64, 64);
+            for y in 20..60 {
+                for x in (20 + dx)..(30 + dx) {
+                    f.put_pixel(x, y, Rgba([180, 30, 30, 255]));
+                }
+            }
+            f
+        };
+        let mut frame = body(0);
+        // In-betweens: body jitters by 1 px, blade sweeps a big block to the right.
+        let mut b1 = body(1);
+        for y in 10..22 {
+            for x in 32..58 {
+                b1.put_pixel(x, y, Rgba([230, 140, 40, 255]));
+            }
+        }
+        assert!(add_motion_smear(&mut frame, &[b1, body(1)], 2, 0.05));
+        let p = frame.get_pixel(45, 15);
+        assert_eq!(p[3], 255);
+        assert!(p[0] > 230 && p[2] > 130, "light tint of the blade: {p:?}");
+        // The 1 px jitter sliver next to the body is not smeared.
+        assert_eq!(frame.get_pixel(30, 40)[3], 0);
+        // Tiny motion only: no smear.
+        let mut still = body(0);
+        assert!(!add_motion_smear(&mut still, &[body(1)], 2, 0.05));
+    }
+
+    #[test]
+    fn enclosed_plate_tint_is_keyed_but_figure_colours_stay() {
+        // Magenta plate, green figure ring with a pink (plate-blended) hole and a red gem.
+        let mut img = RgbaImage::from_pixel(40, 40, Rgba([240, 0, 240, 255]));
+        for y in 8..32 {
+            for x in 8..32 {
+                img.put_pixel(x, y, Rgba([40, 150, 60, 255]));
+            }
+        }
+        for y in 14..20 {
+            for x in 14..20 {
+                img.put_pixel(x, y, Rgba([219, 90, 138, 255]));
+            }
+        }
+        for y in 24..28 {
+            for x in 24..28 {
+                img.put_pixel(x, y, Rgba([200, 30, 30, 255]));
+            }
+        }
+        let keyed = chroma_key(&img, Some([240, 0, 240]), 52, 0, "smart");
+        assert_eq!(keyed.get_pixel(0, 0)[3], 0);
+        assert_eq!(keyed.get_pixel(16, 16)[3], 255, "strict key leaves the blended hole");
+        let fixed = remove_enclosed_chroma(&keyed, [240, 0, 240], 0.12);
+        assert_eq!(fixed.get_pixel(16, 16)[3], 0);
+        assert_eq!(fixed.get_pixel(10, 10)[3], 255);
+        assert_eq!(fixed.get_pixel(25, 25)[3], 255);
+        // Cyan plate: a cyan-blended hole goes, a blue-grey armour patch stays.
+        let mut c = RgbaImage::from_pixel(30, 30, Rgba([200, 40, 40, 255]));
+        for y in 10..16 {
+            for x in 10..16 {
+                c.put_pixel(x, y, Rgba([60, 170, 220, 255]));
+            }
+        }
+        for y in 20..24 {
+            for x in 20..24 {
+                c.put_pixel(x, y, Rgba([110, 120, 140, 255]));
+            }
+        }
+        let fixed = remove_enclosed_chroma(&c, [0, 180, 255], 0.12);
+        assert_eq!(fixed.get_pixel(12, 12)[3], 0);
+        assert_eq!(fixed.get_pixel(21, 21)[3], 255);
+    }
 
     #[test]
     fn grid_slice_compose_and_turnaround_ref_mask_geometry() {

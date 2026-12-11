@@ -3261,6 +3261,7 @@ impl StudioService {
                 matches!(
                     w,
                     "walk" | "walking" | "stride" | "run" | "running" | "sprint" | "idle" | "breathing" | "fly" | "flying" | "hover" | "float" | "swim"
+                        | "channel" | "channeling" | "channelling" | "meditate" | "meditating"
                 )
             });
         let length = if is_moe && is_cyclic && eff_loop {
@@ -3721,6 +3722,7 @@ impl StudioService {
                 matches!(
                     w,
                     "walk" | "walking" | "stride" | "run" | "running" | "sprint" | "idle" | "breathing" | "fly" | "flying" | "hover" | "float" | "swim"
+                        | "channel" | "channeling" | "channelling" | "meditate" | "meditating"
                 )
             });
 
@@ -6888,8 +6890,12 @@ impl StudioService {
 
             let attack_mode = req.attack_mode.trim().to_ascii_lowercase();
             let action_anim = is_attack || act == "hurt";
-            // `video`: Wan 2.2 image-to-video from the anchor, like walks.
-            let video_action = action_anim && attack_mode == "video";
+            // `video` (default): every action is Wan 2.2 image-to-video from
+            // the anchor with a step prompt (attack, idle, jump, dodge, ...).
+            // Walks still follow the "video for walk" switch.
+            let video_action = attack_mode == "video" && !(is_walk && !req.use_video_for_walk);
+            let looping = is_walk
+                || matches!(act.as_str(), "idle" | "channel" | "channeling" | "channelling" | "fly" | "hover" | "swim");
             let use_keyposes = action_anim && attack_mode != "sheet" && !video_action;
             // `prompt`: the same key poses from written cues only, drawn by the
             // anchor's model (no skeleton, no Z-Image, no refine pass).
@@ -6936,8 +6942,8 @@ impl StudioService {
                     .animate_video(VideoReq {
                         prompt: req.prompt.clone(),
                         motion: motion.clone(),
-                        // A fast strike falls between picks at 6 frames.
-                        frames: if video_action { frames.max(8) } else { frames },
+                        // A fast strike / jump falls between picks at 6 frames.
+                        frames: if video_action && !looping { frames.max(8) } else { frames },
                         fps: req.fps.clamp(4, 30),
                         style: req.style.clone(),
                         view: req.view.clone(),
@@ -6948,9 +6954,9 @@ impl StudioService {
                         era: req.era.clone(),
                         init_bytes: Some(anchor_bytes.clone()),
                         source_asset_id: anchor_id.clone(),
-                        // Attacks play once and end back at the ready stance.
-                        loop_anim: !video_action,
-                        loop_lock: !video_action,
+                        // One-shot moves play once and end back at the ready stance.
+                        loop_anim: looping,
+                        loop_lock: looping,
                         keep_palette: true,
                         anti_boil: req.anti_boil,
                         non_humanoid: req.non_humanoid,
@@ -8019,6 +8025,11 @@ fn pack_video_selection(
             } else {
                 pipeline::chroma_key(f, Some(fk), use_tol, use_erode, "smart")
             };
+            if key_mode_override != Some("ai_ben3") {
+                // Wan blends the plate into enclosed gaps (between legs, under
+                // an arm) that the border flood can't reach.
+                keyed = pipeline::remove_enclosed_chroma(&keyed, fk, 0.12);
+            }
             if let Some(mm) = matte_mask {
                 pipeline::apply_matte_overrides(f, &mut keyed, mm);
             }
@@ -8032,6 +8043,37 @@ fn pack_video_selection(
             pipeline::drop_islands(&km, island_frac)
         })
         .collect();
+    let mut keyed_frames = keyed_frames;
+    // Swing smear: a fast strike happens between the picked frames, so draw
+    // the arc the in-between video frames swept through on the picked frame.
+    let m_low = motion.to_ascii_lowercase();
+    let swing = impact
+        && !is_destroy
+        && ["slash", "attack", "swing", "strike", "sword", "blade", "cleave"].iter().any(|k| m_low.contains(k));
+    if swing && key_mode_override != Some("ai_ben3") {
+        for i in 1..selected_indices.len().min(keyed_frames.len()) {
+            let (a, b) = (selected_indices[i - 1], selected_indices[i]);
+            if b <= a + 1 || b > raw_frames.len() {
+                continue;
+            }
+            let between: Vec<RgbaImage> = raw_frames[a + 1..b]
+                .iter()
+                .map(|f| {
+                    let fk = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(f));
+                    let k = pipeline::chroma_key(f, Some(fk), use_tol, use_erode, "smart");
+                    let k = pipeline::remove_enclosed_chroma(&k, fk, 0.12);
+                    pipeline::keep_main(&pipeline::strip_floor_line(&k), keep_frac)
+                })
+                .collect();
+            let fig_h = {
+                let f = &keyed_frames[i];
+                let rows: Vec<u32> = (0..f.height()).filter(|&y| (0..f.width()).any(|x| f.get_pixel(x, y)[3] > 127)).collect();
+                rows.last().zip(rows.first()).map(|(l, f)| l - f + 1).unwrap_or(0)
+            };
+            let radius = (fig_h / 45).clamp(2, 6);
+            pipeline::add_motion_smear(&mut keyed_frames[i], &between, radius, 0.05);
+        }
+    }
     let elevations = pipeline::compute_frame_elevations(&keyed_frames);
     let pieces_pos: Vec<(RgbaImage, u32)> = keyed_frames
         .into_iter()
@@ -8798,7 +8840,7 @@ mod tests {
         assert!(cp["animations"]["walk"]["asset_id"].as_str().is_some());
         assert!(cp["animations"]["attack"]["asset_id"].as_str().is_some());
         assert_eq!(cp["animations"]["attack"]["method"], "video");
-        assert_eq!(cp["animations"]["idle"]["method"], "layout_sheet");
+        assert_eq!(cp["animations"]["idle"]["method"], "video");
 
         let cp = studio
             .generate_character_pack(CharacterPackReq {

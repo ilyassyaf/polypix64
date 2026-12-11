@@ -953,6 +953,45 @@ pub fn build_turntable_video_prompt(
     parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
+/// Step-by-step action text for character video prompts, or `None` to use
+/// the older wording (fly, spin, shoot, death, explode, generic).
+pub fn character_motion_steps(m_low: &str, view: &str) -> Option<String> {
+    let side = view == "side";
+    let toward = if side { "toward the right" } else { "forward" };
+    let away = if side { "to the left" } else { "backward" };
+    let w = |ws: &[&str]| has_word(m_low, ws);
+    let steps = if w(&["walk", "walking", "stride", "striding"]) {
+        "walks in place with a steady stride: one leg steps forward while the other pushes back, then the legs pass each other and the other leg steps forward, arms swinging opposite to the legs, body bobbing slightly, returning to the starting pose. Same outfit throughout. Seamless loop.".to_string()
+    } else if w(&["run", "running", "sprint", "sprinting", "dash"]) {
+        "runs in place: leaning forward, knees driving high, legs alternating in quick long strides with arms pumping, returning to the starting pose. Same outfit throughout. Seamless loop.".to_string()
+    } else if w(&["idle", "breathing", "breathe", "stance"]) && !w(&["attack", "slash", "cast", "jump"]) {
+        "stands in a relaxed ready stance, breathing gently: the chest rises and falls slowly, a slight sway of the head and weapon, feet planted in place. Same outfit throughout. Seamless loop.".to_string()
+    } else if w(&["channel", "channeling", "channelling", "concentrate", "concentrating", "meditate", "meditating"]) {
+        "keeps channeling magic: both hands held up in front of the chest with a glowing orb of energy swirling between the palms, the glow pulsing brighter and dimmer, hair and clothes stirring gently in the magic wind, feet planted. Same outfit throughout. Seamless loop.".to_string()
+    } else if w(&["cast", "casting", "spell", "magic", "fireball", "conjure"]) {
+        format!("performs one spell cast: first they draw both hands back to the chest, a small glow gathering between the palms; then they thrust both hands forward {toward} releasing a bright burst of magic; finally they lower their hands back to a ready stance. Both feet stay planted, same outfit throughout.")
+    } else if w(&["jump", "jumping", "leap", "leaping", "hop"]) {
+        "performs one jump in place: first they bend their knees into a deep crouch; then they spring straight up off the ground, knees tucked at the top of the jump; then they fall back down and land on both feet, knees bending to absorb the landing; finally they stand back up in the starting stance. Same outfit throughout.".to_string()
+    } else if w(&["land", "landing", "lands"]) {
+        "lands from a high jump: first they are just above the ground with legs bent and arms raised for balance; then their feet hit the ground and they drop into a deep crouch absorbing the impact, a small puff of dust at the feet; finally they straighten back up to the starting stance. Same outfit throughout.".to_string()
+    } else if w(&["dodge", "dodging", "evade", "evading", "backstep", "sidestep"]) {
+        format!("performs one quick dodge: first they crouch slightly; then they hop quickly backward {away} a short step, leaning back with arms pulled in; then they land lightly on both feet; finally they step back to the starting spot in a ready stance. Same outfit throughout.")
+    } else if w(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) {
+        "crouches down: first they bend their knees and lower into a low crouch, back bent and head lowered, weapon held close to the body; they hold the crouch for a moment; finally they rise back up to the starting stance. Same outfit throughout.".to_string()
+    } else if w(&["hurt", "hit", "recoil", "stagger", "damage", "damaged"]) {
+        "reacts to a hit: first their body jolts backward, head snapping back and arms flung out; then they stagger half a step back, off balance; finally they recover to a ready stance. Same outfit throughout.".to_string()
+    } else if w(&["slash", "sword", "blade", "swing", "strike", "cleave", "melee"])
+        || (w(&["attack", "attacking"]) && !w(&["bow", "arrow", "shoot", "shoots", "fire", "fires", "gun", "punch", "kick", "spell", "magic"]))
+    {
+        // Windup "above the head": "behind the head" hid a short sword
+        // behind the body for a few frames (elf ranger test).
+        format!("performs one fast horizontal sword slash: first they raise the sword high above their head, the whole blade clearly visible above them and angled back, body coiled; then they swing it forward in a fast wide level arc at chest height with the sword arm fully extended {toward}; then the blade follows through down low in front of them, pointing at the ground ahead; finally they raise the sword back to a ready guard stance in front of the chest. Both feet stay planted, single sword, same outfit and armor throughout.")
+    } else {
+        return None;
+    };
+    Some(steps)
+}
+
 pub fn build_video_prompt(
     subject: &str,
     motion: &str,
@@ -1015,26 +1054,17 @@ pub fn build_video_prompt_ex(
         format!("{view_lbl}, full body, centred in frame, {base_align}, consistent scale, no floor line, no ground shadow")
     };
 
-    let is_slash = impact
-        && !is_non_char
-        && has_word(&m_low, &["slash", "attack", "swing", "strike", "sword", "blade"])
-        && !has_word(
-            &m_low,
-            &["explode", "explosion", "blast", "destroy", "crumble", "shatter", "walk", "walking", "stride", "run", "running", "sprint", "sprinting", "idle", "breathing", "stance", "fly", "flying", "hover", "hovering", "float", "floating", "spin", "spinning", "rotate", "rotating"],
-        );
-    if is_slash {
-        // Tuned on Wan 2.2 I2V (RTX 4060 test, Krea knight anchors, three
-        // seeds): a short prompt with the attack as timed steps gave windup,
-        // level strike, low follow-through and return to ready in order. The
-        // long style tail below buried the steps and the swing stalled.
-        let (facing, toward) = if view == "side" {
-            (format!("{view_lbl} facing right"), "toward the right")
-        } else {
-            (view_lbl.to_string(), "forward")
-        };
-        return format!(
-            "2D pixel art sprite animation of {subj}, {facing}. The {noun} performs one fast horizontal sword slash: first they pull the sword back and up behind their head, blade clearly visible pointing backward, body coiled; then they swing it forward in a fast wide level arc at chest height with the sword arm fully extended {toward}; then the blade follows through down low in front of them, pointing at the ground ahead; finally they raise the sword back to a ready guard stance in front of the chest. Both feet stay planted, single sword, same outfit and armor throughout. Fixed camera, no zoom, full body, plain solid pure white #FFFFFF background"
-        );
+    if !is_non_char {
+        if let Some(steps) = character_motion_steps(&m_low, view) {
+            // Short "timed steps" prompts, tuned on Wan 2.2 I2V (RTX 4060
+            // tests on Krea anchors): the action leads and the long style
+            // tail is dropped. The old long prompt buried the steps and the
+            // slash chopped once and stalled.
+            let facing = if view == "side" { format!("{view_lbl} facing right") } else { view_lbl.to_string() };
+            return format!(
+                "2D pixel art sprite animation of {subj}, {facing}. The {noun} {steps} Fixed camera, no zoom, full body, plain solid pure white #FFFFFF background"
+            );
+        }
     }
 
     let temporal_action = if has_word(&m_low, &["explode", "explosion", "blast", "destroy", "crumble", "shatter"]) {
@@ -1393,7 +1423,7 @@ mod tests {
     fn slash_video_prompt_is_short_timed_steps_on_white() {
         let p = build_video_prompt_ex("ember knight in red plate armor", "sword slash attack", 24, "16bit", "character", "side", true, "auto", "");
         assert!(p.starts_with("2D pixel art sprite animation of ember knight in red plate armor"), "{p}");
-        let first = p.find("first they pull the sword back").unwrap();
+        let first = p.find("first they raise the sword high above their head").unwrap();
         let level = p.find("fast wide level arc").unwrap();
         let low = p.find("follows through down low").unwrap();
         let ready = p.find("ready guard stance").unwrap();
@@ -1402,7 +1432,19 @@ mod tests {
         assert!(p.len() < 900, "{}", p.len());
         // Walks keep their own wording.
         let w = build_video_prompt_ex("knight", "walking with sword", 24, "16bit", "character", "side", true, "auto", "");
-        assert!(w.contains("walking cycle"));
+        assert!(w.contains("walks in place") && w.contains("Seamless loop"));
+        for (m, want) in [
+            ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "hop quickly backward to the left"),
+            ("crouch", "low crouch"), ("channeling", "glowing orb"), ("casting a fireball", "thrust both hands forward toward the right"),
+            ("hurt", "jolts backward"), ("idle", "breathing gently"), ("attacking: fires glowing emerald arrow", ""),
+        ] {
+            let p = build_video_prompt_ex("ranger", m, 24, "16bit", "character", "side", true, "auto", "");
+            if want.is_empty() {
+                assert!(!p.contains("sword slash"), "{m}: {p}");
+            } else {
+                assert!(p.contains(want), "{m}: {p}");
+            }
+        }
     }
 
     use super::*;
@@ -1505,7 +1547,7 @@ mod tests {
         assert!(walk.iter().all(|&d| d == 100));
 
         let vp = build_video_prompt("a knight", "walk", 24, "16bit", false, "auto", "");
-        assert!(vp.contains("single smooth side view two-step walking cycle"));
+        assert!(vp.contains("walks in place with a steady stride"));
 
         assert_eq!(pick_prompt_chroma_backdrop("a green slime"), "chroma_magenta");
         assert_eq!(pick_prompt_chroma_backdrop("a knight in silver armour"), "chroma_green");
@@ -1527,7 +1569,7 @@ mod tests {
 
         let top_w = build_video_prompt_ex("an RPG hero", "walk", 24, "16bit", "character", "top", false, "auto", "");
         assert!(top_w.contains("top-down view"));
-        assert!(top_w.contains("walking cycle"));
+        assert!(top_w.contains("walks in place"));
 
         let fly = build_video_prompt_ex("a red dragon", "fly", 24, "16bit", "creature", "side", false, "auto", "");
         assert!(fly.contains("flying smoothly"));
@@ -1626,7 +1668,11 @@ mod tests {
 
     #[test]
     fn test_video_prompt_includes_stepped_pixel_cadence() {
+        // Character moves with step prompts use the short ending; other
+        // subjects keep the stepped-cadence tail.
         let vp = build_video_prompt_ex("a knight", "walk", 24, "16bit", "character", "side", true, "auto", "");
+        assert!(vp.ends_with("Fixed camera, no zoom, full body, plain solid pure white #FFFFFF background"));
+        let vp = build_video_prompt_ex("a dragon", "flying", 24, "16bit", "character", "side", true, "auto", "");
         assert!(vp.contains("quantized stepped sprite animation cadence"));
         assert!(vp.contains("zero motion blur"));
     }

@@ -116,6 +116,17 @@ const POSE_STILLS: &[(&str, KeyPose, &str)] = &[
     ),
 ];
 
+/// Height of a pose (feet to head top) over a standing pose's, as drawn.
+pub fn pose_height_ratio(k: &KeyPose, view: PoseView) -> f32 {
+    let top = |k: &KeyPose| {
+        let (pts, _) = project_pose(k, view, false);
+        // y is up-negative from the ground; the head top sits ~0.08 above the face.
+        -pts.iter().flatten().map(|p| p.1).fold(f32::MAX, f32::min) + 0.08
+    };
+    let stand = kp("stand", 0.0, 0.0, (0.0, 5.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0), (0.0, 0.0), 1);
+    (top(k) / top(&stand).max(1e-3)).clamp(0.3, 1.2)
+}
+
 /// Posed still for `id` ("crouch" or "run"): the key pose and its prompt cue.
 pub fn pose_still(id: &str) -> Option<(KeyPose, &'static str)> {
     let id = id.trim().to_ascii_lowercase();
@@ -555,6 +566,10 @@ mod tests {
         assert!(neck.0 > hip.0 + 0.05);
         assert!((pts[10].unwrap().0 - pts[13].unwrap().0).abs() > 0.2);
         assert!(pose_still("slash").is_none());
+        let rc = pose_height_ratio(&crouch, PoseView::Side);
+        let rr = pose_height_ratio(&run, PoseView::Side);
+        assert!((0.5..0.8).contains(&rc), "crouch {rc}");
+        assert!((0.8..1.0).contains(&rr), "run {rr}");
         // draw_pose_at puts the feet at the given ground line.
         let mut img = RgbaImage::from_pixel(200, 200, Rgba([0, 0, 0, 255]));
         draw_pose_at(&mut img, &stand, PoseView::Side, false, (0, 0, 200, 200), 100.0, 180.0, 150.0, 2.0, false);

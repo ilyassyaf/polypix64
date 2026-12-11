@@ -227,6 +227,11 @@ pub struct PipelineSettings {
     /// over the Z-Image pose strip so the frames take the anchor's look.
     /// 0 turns the pass off.
     pub krea_refine_denoise: f64,
+    /// Posed stills for Wan crouch/run: denoise of the ControlNet pass over
+    /// the anchor drawn at the skeleton's place. Below 1 keeps the anchor's
+    /// side view, cape and colours; 1 lets the skeleton win alone (GPU round
+    /// 10: a front-view kneeling knight without its cape).
+    pub pose_still_denoise: f64,
 }
 
 impl Default for PipelineSettings {
@@ -286,6 +291,7 @@ impl Default for PipelineSettings {
             krea_scheduler: "simple".to_string(),
             krea_kinds: String::new(),
             krea_refine_denoise: 0.65,
+            pose_still_denoise: 0.9,
         }
     }
 }
@@ -579,6 +585,9 @@ impl AppConfig {
         }
         if let Some(v) = map.get("krea_refine_denoise").and_then(|v| v.as_f64()) {
             self.pipeline.krea_refine_denoise = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = map.get("pose_still_denoise").and_then(|v| v.as_f64()) {
+            self.pipeline.pose_still_denoise = v.clamp(0.3, 1.0);
         }
         if let Some(v) = map.get("krea_lora_strength").and_then(|v| v.as_f64()) {
             self.pipeline.krea_lora_strength = v.clamp(-2.0, 2.0);

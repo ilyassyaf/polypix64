@@ -646,6 +646,10 @@ pub struct VideoReq {
     /// anchor down into it; "run": the run loops on it). Drawn with the
     /// key-pose ControlNet (see `Studio::pose_still_plate`).
     pub pose_start: Option<String>,
+    /// Image model of the anchor ("krea2" adds the Krea refine to pose stills).
+    pub image_model: Option<String>,
+    /// Stop after the posed still (tuning): returns its path, no Wan clip.
+    pub pose_only: bool,
 }
 
 impl Default for VideoReq {
@@ -691,6 +695,8 @@ impl Default for VideoReq {
             iso_diagonals: false,
             body_px: None,
             pose_start: None,
+            image_model: None,
+            pose_only: false,
         }
     }
 }
@@ -3328,7 +3334,18 @@ impl StudioService {
                 &s.prompt_suffix,
             );
             let control_image = Some(self.comfy.upload_image(pipeline::encode(&control)?, None).await?);
-            let white = RgbaImage::from_pixel(GEN, GEN, Rgba([255, 255, 255, 255]));
+            // The anchor at the skeleton's standing size and feet: below full
+            // denoise it keeps the side view, cape and colours.
+            let mut guide = RgbaImage::from_pixel(GEN, GEN, Rgba([255, 255, 255, 255]));
+            let gk = unit / hero.height().max(1) as f32;
+            let (gw, gh) = (((hero.width() as f32 * gk).round() as u32).max(1), (unit.round() as u32).max(1));
+            let g = image::imageops::resize(hero, gw, gh, image::imageops::FilterType::Lanczos3);
+            image::imageops::overlay(
+                &mut guide,
+                &g,
+                (GEN as i64 - gw as i64) / 2,
+                (GEN as f32 * 0.94) as i64 - gh as i64,
+            );
             let out = self
                 .run_image_gen_with_guide(
                     cfg,
@@ -3338,17 +3355,19 @@ impl StudioService {
                         height: GEN,
                         seed,
                         batch: 1,
-                        denoise: 1.0,
+                        denoise: s.pose_still_denoise.clamp(0.3, 1.0),
                         control_image,
                         profile: z_image_profile(cfg),
                         ..Default::default()
                     },
-                    Some(&white),
+                    Some(&guide),
                 )
                 .await?;
             let mut posed = out.into_iter().next().ok_or_else(|| anyhow::anyhow!("No pose still generated"))?;
             let refine = s.krea_refine_denoise.clamp(0.0, 1.0);
-            if refine > 0.0 && cfg.pipeline.workflow_profile == "krea2" {
+            let krea_anchor = cfg.pipeline.workflow_profile == "krea2"
+                || image_profile(cfg, &req.style, req.image_model.as_deref()).as_deref() == Some("krea2");
+            if refine > 0.0 && krea_anchor {
                 // Same as key poses: a light Krea pass repaints the Z-Image
                 // figure in the Krea anchor's look and keeps the pose.
                 let out = self
@@ -3381,7 +3400,10 @@ impl StudioService {
         if fig.width() < 3 || fig.height() < 3 {
             bail!("No figure found in the pose still");
         }
-        let fig_scale = pl.h as f32 / unit;
+        // Size from the pose, not from what the model drew: a crouch is drawn
+        // as tall as the skeleton allows and came out 126% of the anchor at
+        // "skeleton = anchor" (GPU round 10).
+        let fig_scale = pl.h as f32 * poses::pose_height_ratio(&key, view) / fig.height() as f32;
         let plate = pipeline::place_pose_on_plate(&fig, fig_scale, px, sz, cx, ground, bg);
         Ok((plate, fig.height() as f32 * fig_scale / pl.h.max(1) as f32))
     }
@@ -3685,6 +3707,17 @@ impl StudioService {
                 }
                 Err(e) => tracing::warn!("pose still '{pid}' failed, animating from the anchor: {e:#}"),
             }
+        }
+        if req.pose_only {
+            let pp = pose_plate.as_ref().ok_or_else(|| anyhow::anyhow!("No pose still (pose_start crouch|run and an anchor are needed)"))?;
+            let dir = data_dir.join("_pose_previews");
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(format!("{}-{}.png", pose_id.as_deref().unwrap_or("pose"), seed));
+            std::fs::write(&path, pipeline::encode(pp)?)?;
+            if let Some(sp) = start_plate.as_ref() {
+                std::fs::write(dir.join(format!("{}-{}-start.png", pose_id.as_deref().unwrap_or("pose"), seed)), pipeline::encode(sp)?)?;
+            }
+            return Ok(json!({ "pose_plate": path.to_string_lossy(), "pose_ratio": pose_ratio, "seed": seed }));
         }
         let pose_mode: Option<&str> = pose_plate.as_ref().and(pose_id.as_deref());
         let pose_is_end = pose_mode == Some("crouch");
@@ -7220,6 +7253,7 @@ impl StudioService {
                         // Chibi crouches and runs stay shallow and upright from a
                         // standing anchor: build them around a posed still.
                         pose_start: pack_pose_still(&motion),
+                        image_model: req.image_model.clone(),
                         // One-shot moves play once and end back at the ready stance.
                         loop_anim: looping,
                         loop_lock: looping,
@@ -8869,7 +8903,12 @@ mod tests {
         assert_eq!(run["pose_start"], "run");
         // The run starts on the (shorter) stride pose: its height pin is scaled.
         let bp = run["body_px"].as_u64().unwrap();
-        assert!((55..64).contains(&bp), "{bp}");
+        assert!((45..62).contains(&bp), "{bp}");
+        let mut only = req("crouch", "crouch", false);
+        only.pose_only = true;
+        let po = studio.animate_video(only).await.unwrap();
+        assert!(std::path::Path::new(po["pose_plate"].as_str().unwrap()).exists());
+        assert!(po["pose_ratio"].as_f64().unwrap() < 0.8);
         // Unknown poses are ignored.
         let slash = studio.animate_video(req("slash", "slash", false)).await.unwrap();
         assert!(slash["pose_start"].is_null());

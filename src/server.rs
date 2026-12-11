@@ -376,6 +376,7 @@ pub struct VideoIn {
     pub iso_diagonals: bool,
     /// "crouch" or "run": draw that pose first and let Wan animate from it.
     pub pose_start: Option<String>,
+    pub image_model: Option<String>,
 }
 
 impl Default for VideoIn {
@@ -420,6 +421,7 @@ impl Default for VideoIn {
             source_asset_id: None,
             iso_diagonals: false,
             pose_start: None,
+            image_model: None,
         }
     }
 }
@@ -1448,6 +1450,8 @@ async fn api_animate_video(
             iso_diagonals: body.iso_diagonals,
             body_px: None,
             pose_start: body.pose_start,
+            image_model: body.image_model,
+            pose_only: false,
         })
         .await
         .map(Json)

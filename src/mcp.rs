@@ -526,6 +526,8 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 iso_diagonals: false,
                 body_px: None,
                 pose_start: s_opt(&args, "pose_start"),
+                image_model: s_opt(&args, "image_model"),
+                pose_only: false,
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;

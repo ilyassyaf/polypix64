@@ -217,6 +217,9 @@ struct AnimateArgs {
     /// --video: draw this pose first (crouch|run) and let Wan animate from it
     #[arg(long)]
     pose_start: Option<String>,
+    /// --video --pose-start: only make the posed still (tuning), no clip
+    #[arg(long)]
+    pose_only: bool,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -907,6 +910,8 @@ async fn main() -> anyhow::Result<()> {
                         negative_prompt: args.video_negative.clone(),
                         body_px: args.body_px,
                         pose_start: args.pose_start.clone(),
+                        image_model: args.image_model.clone(),
+                        pose_only: args.pose_only,
                         ..Default::default()
                     })
                     .await?

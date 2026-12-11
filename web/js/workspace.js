@@ -19,6 +19,8 @@ let player = null;       // active frame player
 let anim = '';           // selected character animation (or 'turnaround')
 let backdrop = 'checker';
 let sfx = null;          // SFX workspace state
+let events = {};         // frame-event editing: { drafts: {anim: [..]}, frame, sound, showVfx }
+const eventDrafts = {};  // unsaved event drafts per asset, kept while you look at other assets
 
 export function initWorkspace(context) {
   ctx = context;
@@ -31,14 +33,14 @@ export function showAsset(a) {
   const same = cur && cur.kind === a.kind && cur.id === a.id;
   cur = a;
   curKey = key;
-  if (!same) { editing = false; anim = ''; sfx = null; }
+  if (!same) { editing = false; anim = ''; sfx = null; events = { drafts: (eventDrafts[`${a.kind}:${a.id}`] ||= {}) }; }
   render();
 }
 
 export function hideWorkspace() {
   stopPlayer();
   stopSound();
-  cur = null; curKey = ''; editing = false; sfx = null;
+  cur = null; curKey = ''; editing = false; sfx = null; events = {};
   const bar = $('workspaceBar'); if (bar) { bar.hidden = true; bar.innerHTML = ''; }
   const pane = $('workspacePane'); if (pane) { pane.hidden = true; pane.innerHTML = ''; }
 }
@@ -76,13 +78,14 @@ function renderBar() {
     <span class="ws-name">${esc(cur.id)}</span>
     <span class="ws-kind">${KIND_LABEL[cur.kind] || cur.kind}</span>
     <span class="ws-state st-${esc(st)}">${esc(stLabel)}</span>
+    <span class="ws-dirty" id="wsBarDirty"${evDirty() ? '' : ' hidden'}>unsaved events</span>
     ${mid}
     <span class="spacer"></span>
     ${canEdit ? (editing
       ? '<button type="button" class="btn ghost tiny" id="wsBack">Back to preview</button>'
       : '<button type="button" class="btn ghost tiny" id="wsEdit">Edit in canvas</button>') : ''}
     <button type="button" class="btn ghost tiny" id="wsClose" aria-label="Close asset and return to the free canvas">✕</button>`;
-  each(bar, '[data-anim]', (b) => { b.onclick = () => { anim = b.dataset.anim; editing = false; render(); }; });
+  each(bar, '[data-anim]', (b) => { b.onclick = () => { if (anim !== b.dataset.anim) events.frame = null; anim = b.dataset.anim; editing = false; render(); }; });
   on('wsEdit', () => editInCanvas());
   on('wsBack', () => { editing = false; render(); });
   on('wsClose', () => ctx.close());
@@ -207,25 +210,42 @@ function fitScale(w, h, box) {
 }
 
 // ---------------------------------------------------------------- frame player
+// Character animations show their frame events under each frame. Events can be
+// added, changed, removed and dragged to another frame; edits stay a draft until
+// "Save events" writes them to game.yaml (events never trigger a rebuild).
 function renderCharacter(pane) {
   const m = cur.status.meta || {};
   if (anim === 'turnaround') {
     const fs = Object.values(m.animations || {})[0]?.frame_size || [48, 48];
-    return renderPlayer(pane, { sheet: m.turnaround, frames: m.directions || 4, fw: fs[0], fh: fs[1], fps: 2, events: [], label: 'Turnaround' });
+    return renderPlayer(pane, { sheet: m.turnaround, frames: m.directions || 4, fw: fs[0], fh: fs[1], fps: 2, label: 'Turnaround' });
   }
   const a = (m.animations || {})[anim];
   if (!a) { pane.innerHTML = '<div class="ws-center"><p class="hint">No animations in this build.</p></div>'; return; }
-  const events = (cur.entry.events || {})[anim] || [];
-  renderPlayer(pane, { sheet: a.sheet, frames: a.frames, fw: a.frame_size?.[0], fh: a.frame_size?.[1], fps: a.fps, loop: a.loop, events, label: cap(anim) });
+  renderPlayer(pane, { sheet: a.sheet, frames: a.frames, fw: a.frame_size?.[0], fh: a.frame_size?.[1], fps: a.fps, loop: a.loop, label: cap(anim), editable: true });
 }
 
 function renderVfx(pane) {
   const m = cur.status.meta || {};
-  renderPlayer(pane, { sheet: m.sheet, frames: m.frames, fw: m.frame_size?.[0], fh: m.frame_size?.[1], fps: m.fps, loop: m.loop, events: [], label: m.effect });
+  renderPlayer(pane, { sheet: m.sheet, frames: m.frames, fw: m.frame_size?.[0], fh: m.frame_size?.[1], fps: m.fps, loop: m.loop, label: m.effect });
 }
 
+/** Events shown for the current animation: the unsaved draft, else game.yaml. */
+function curEvents() {
+  if (!events.drafts) events.drafts = (eventDrafts[`${cur.kind}:${cur.id}`] ||= {});
+  return events.drafts[anim] || ((cur.entry.events || {})[anim] || []);
+}
+function draftEvents() {
+  if (!events.drafts[anim]) events.drafts[anim] = clone((cur.entry.events || {})[anim] || []);
+  return events.drafts[anim];
+}
+const clone = (v) => JSON.parse(JSON.stringify(v));
+const evDirty = () => Object.keys(events.drafts || {}).length > 0;
+const syncDirtyBadge = (force) => { const b = $('wsBarDirty'); if (b) b.hidden = !(force || evDirty()); };
+
 function renderPlayer(pane, o) {
-  const hasSound = o.events.some((e) => e.sfx);
+  if (!o.editable) o.events = () => [];
+  else o.events = curEvents;
+  const hasSound = o.editable && ctx.ids('sfx').length > 0;
   pane.innerHTML = `
     <div class="ws-center">
       ${staleNote()}
@@ -233,14 +253,17 @@ function renderPlayer(pane, o) {
       <div class="ws-row">
         <button type="button" class="btn tiny" id="wsPlay">❚❚ Pause</button>
         <span class="hint" id="wsFrameLbl"></span>
-        ${hasSound ? '<label class="check"><input type="checkbox" id="wsSound" checked /> sound</label>' : ''}
+        ${hasSound ? `<label class="check"><input type="checkbox" id="wsSound" ${events.sound === false ? '' : 'checked'} /> sound</label>` : ''}
+        ${o.editable && ctx.ids('vfx').length ? `<label class="check"><input type="checkbox" id="wsShowVfx" ${events.showVfx === false ? '' : 'checked'} /> show VFX</label>` : ''}
         <span class="spacer"></span>
         ${backdropSwitch()}
       </div>
       <div class="ws-strip" id="wsStrip"></div>
-      ${cur.kind === 'character' ? `<p class="hint ws-evhint">${o.events.length ? 'Frame events from game.yaml are shown under their frames. Editing them here comes next.' : 'No frame events for this animation yet.'}</p>` : ''}
+      ${o.editable ? '<div class="ws-evedit" id="wsEvEdit"></div>' : ''}
     </div>`;
   wireCommon(pane);
+  on('wsSound', (e) => { events.sound = e.target.checked; }, 'onchange');
+  on('wsShowVfx', (e) => { events.showVfx = e.target.checked; }, 'onchange');
   const token = {};
   player = token;
   sliceSheet(gameFileUrl(o.sheet), o.frames, o.fw, o.fh).then(({ w, h, canvases }) => {
@@ -253,65 +276,234 @@ function startPlayer(token, frames, w, h, o) {
   const cv = $('wsCanvas');
   const strip = $('wsStrip');
   if (!cv) return;
-  const scale = fitScale(w, h, 380);
-  cv.width = w * scale; cv.height = h * scale;
+  // Room around the character so spawned VFX bigger than the frame stay visible.
+  const pad = o.editable ? Math.round(Math.max(w, h) * 0.25) : 0;
+  const scale = fitScale(w + pad * 2, h + pad * 2, 380);
+  cv.width = (w + pad * 2) * scale; cv.height = (h + pad * 2) * scale;
   const g = cv.getContext('2d');
   g.imageSmoothingEnabled = false;
-  const evAt = (i) => o.events.filter((e) => e.frame === i);
-  if (strip) {
+  const evAt = (i) => o.events().filter((e) => e.frame === i);
+  const paused = events.frame != null && o.editable;
+  const state = { i: paused ? Math.min(events.frame, frames.length - 1) : 0, playing: !paused, last: 0, overlays: [] };
+  token.state = state;
+
+  const drawStrip = () => {
+    if (!strip) return;
+    const thumbs = [...strip.querySelectorAll('[data-thumb] canvas')];
     strip.innerHTML = frames.map((_, i) => {
-      const ev = evAt(i);
-      return `<button type="button" class="ws-frame" data-i="${i}" aria-label="Frame ${i}">
+      const chips = o.events().map((e, k) => ({ e, k })).filter((x) => x.e.frame === i).map(({ e, k }) => {
+        const parts = [e.vfx && `<span class="ws-ev ev-vfx">VFX ${esc(e.vfx)}</span>`, e.sfx && `<span class="ws-ev ev-sfx">SFX ${esc(e.sfx)}</span>`, e.tag && `<span class="ws-ev ev-tag">${esc(e.tag)}</span>`].filter(Boolean).join('') || '<span class="ws-ev ev-tag">empty</span>';
+        return `<span class="ws-evgrp"${o.editable ? ` draggable="true" data-ev="${k}" title="Drag to another frame"` : ''}>${parts}</span>`;
+      }).join('');
+      return `<div class="ws-frame" role="button" tabindex="0" data-i="${i}" aria-label="Frame ${i}">
         <span class="ws-fthumb" data-thumb="${i}"></span>
         <span class="ws-fnum">${i}</span>
-        ${ev.map((e) => [e.vfx && `<span class="ws-ev ev-vfx">VFX ${esc(e.vfx)}</span>`, e.sfx && `<span class="ws-ev ev-sfx">SFX ${esc(e.sfx)}</span>`, e.tag && `<span class="ws-ev ev-tag">${esc(e.tag)}</span>`].filter(Boolean).join('')).join('')}
-      </button>`;
+        ${chips}
+      </div>`;
     }).join('');
     each(strip, '[data-thumb]', (slot) => {
-      const c = frames[Number(slot.dataset.thumb)];
-      const t = document.createElement('canvas');
-      const ts = fitScale(w, h, 56);
-      t.width = w * ts; t.height = h * ts;
-      const tg = t.getContext('2d'); tg.imageSmoothingEnabled = false; tg.drawImage(c, 0, 0, t.width, t.height);
+      const i = Number(slot.dataset.thumb);
+      let t = thumbs[i];
+      if (!t) {
+        t = document.createElement('canvas');
+        const ts = fitScale(w, h, 56);
+        t.width = w * ts; t.height = h * ts;
+        const tg = t.getContext('2d'); tg.imageSmoothingEnabled = false; tg.drawImage(frames[i], 0, 0, t.width, t.height);
+      }
       slot.appendChild(t);
     });
-  }
-  const state = { i: 0, playing: true, timer: null };
-  token.state = state;
+    each(strip, '.ws-frame', (b) => {
+      const pick = () => {
+        pause();
+        state.i = Number(b.dataset.i);
+        events.frame = state.i;
+        fire(state.i, true);
+        draw(); drawEditor();
+      };
+      b.onclick = pick;
+      b.onkeydown = (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); pick(); }
+        if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+          ev.preventDefault();
+          const n = (Number(b.dataset.i) + (ev.key === 'ArrowRight' ? 1 : frames.length - 1)) % frames.length;
+          strip.querySelector(`[data-i="${n}"]`)?.focus();
+          strip.querySelector(`[data-i="${n}"]`)?.click();
+        }
+      };
+      if (!o.editable) return;
+      b.ondragover = (ev) => { ev.preventDefault(); b.classList.add('drop'); };
+      b.ondragleave = () => b.classList.remove('drop');
+      b.ondrop = (ev) => {
+        ev.preventDefault(); b.classList.remove('drop');
+        const k = Number(ev.dataTransfer.getData('text/x-ppx-event'));
+        const list = draftEvents();
+        if (!list[k]) return;
+        list[k].frame = Number(b.dataset.i);
+        events.frame = list[k].frame;
+        state.i = events.frame;
+        changed();
+      };
+    });
+    each(strip, '[data-ev]', (c) => {
+      c.ondragstart = (ev) => { ev.stopPropagation(); ev.dataTransfer.setData('text/x-ppx-event', c.dataset.ev); ev.dataTransfer.effectAllowed = 'move'; };
+    });
+  };
+
+  const drawEditor = () => {
+    const box = $('wsEvEdit');
+    if (!box) return;
+    const f = state.playing ? null : state.i;
+    const list = o.events();
+    const vfxIds = ctx.ids('vfx');
+    const sfxIds = ctx.ids('sfx');
+    const opts = (ids, v) => `<option value="">none</option>${ids.map((id) => `<option value="${esc(id)}"${id === v ? ' selected' : ''}>${esc(id)}</option>`).join('')}${v && !ids.includes(v) ? `<option value="${esc(v)}" selected>${esc(v)} (missing)</option>` : ''}`;
+    const rows = f == null ? '' : list.map((e, k) => ({ e, k })).filter((x) => x.e.frame === f).map(({ e, k }) => `
+      <div class="ws-evrow" data-k="${k}">
+        <label>VFX <select data-f="vfx"${vfxIds.length || e.vfx ? '' : ' disabled'}>${opts(vfxIds, e.vfx)}</select></label>
+        <label>Sound <select data-f="sfx"${sfxIds.length || e.sfx ? '' : ' disabled'}>${opts(sfxIds, e.sfx)}</select></label>
+        <label>Tag <input data-f="tag" type="text" value="${esc(e.tag || '')}" placeholder="e.g. hitbox_on" spellcheck="false" /></label>
+        <button type="button" class="btn ghost tiny" data-del aria-label="Remove this event">✕</button>
+      </div>`).join('');
+    const dirty = evDirty();
+    box.innerHTML = `
+      <div class="ws-evhead">
+        <span class="sec-head">${f == null ? 'Frame events' : `Events on frame ${f}`}</span>
+        <span class="spacer"></span>
+        ${dirty ? '<span class="ws-dirty">Unsaved changes</span><button type="button" class="btn ghost tiny" id="wsEvRevert">Revert</button>' : ''}
+        <button type="button" class="btn tiny${dirty ? ' primary' : ''}" id="wsEvSave"${dirty ? '' : ' disabled'}>Save events</button>
+      </div>
+      ${f == null
+        ? `<p class="hint">${list.length ? `${list.length} event${list.length > 1 ? 's' : ''} in this animation. ` : ''}Click a frame to add or edit its events. Drag an event to move it to another frame.</p>`
+        : `${rows || '<p class="hint">No events on this frame.</p>'}
+           <div class="ws-row"><button type="button" class="btn tiny" id="wsEvAdd">+ Add event on frame ${f}</button>
+           ${vfxIds.length || sfxIds.length ? '' : '<span class="hint">Add a VFX or sound to the game first to pick it here. Tags work without them.</span>'}</div>`}`;
+    on('wsEvAdd', () => { draftEvents().push({ frame: f }); changed(true); });
+    on('wsEvSave', () => saveEvents());
+    on('wsEvRevert', () => { clearDrafts(); changed(); });
+    each(box, '.ws-evrow', (row) => {
+      const k = Number(row.dataset.k);
+      each(row, '[data-f]', (inp) => {
+        const set = () => {
+          const list2 = draftEvents();
+          const v = inp.value.trim();
+          if (v) list2[k][inp.dataset.f] = v; else delete list2[k][inp.dataset.f];
+          if (inp.tagName === 'SELECT') {
+            if (inp.dataset.f === 'sfx' && v && events.sound !== false) playUrl(ctx.sfxUrl(v));
+            if (inp.dataset.f === 'vfx' && v) spawnVfx(v);
+            changed();
+          } else { drawStrip(); markDirty(); }
+        };
+        if (inp.tagName === 'SELECT') inp.onchange = set; else { inp.oninput = set; inp.onchange = () => changed(); }
+      });
+      row.querySelector('[data-del]').onclick = () => { draftEvents().splice(k, 1); changed(); };
+    });
+  };
+
+  // Typing a tag must not rebuild the row (it would lose focus), so only light up Save.
+  const markDirty = () => {
+    const btn = $('wsEvSave');
+    if (btn) { btn.disabled = false; btn.classList.add('primary'); }
+    syncDirtyBadge(true);
+  };
+  const changed = (focusNew) => {
+    // Drop drafts that match game.yaml again, so "Unsaved" only shows real edits.
+    for (const [a, list] of Object.entries(events.drafts || {})) {
+      if (JSON.stringify(list) === JSON.stringify((cur.entry.events || {})[a] || [])) delete events.drafts[a];
+    }
+    drawStrip(); drawEditor(); draw(); syncDirtyBadge();
+    if (focusNew) $('wsEvEdit')?.querySelector('.ws-evrow:last-of-type select')?.focus();
+  };
+
+  const vfxCache = new Map();
+  const spawnVfx = async (id) => {
+    if (events.showVfx === false) return;
+    const m = ctx.meta('vfx', id);
+    if (!m?.sheet) return;
+    let sheet = vfxCache.get(id);
+    if (!sheet) {
+      try { sheet = await sliceSheet(gameFileUrl(m.sheet), m.frames, m.frame_size?.[0], m.frame_size?.[1]); } catch { return; }
+      vfxCache.set(id, sheet);
+    }
+    if (player !== token) return;
+    state.overlays.push({ ...sheet, fps: m.fps || 12, start: performance.now() });
+  };
+  const fire = (i, preview = false) => {
+    for (const e of evAt(i)) {
+      if (e.sfx && events.sound !== false && (state.playing || preview)) playUrl(ctx.sfxUrl(e.sfx));
+      if (e.vfx) spawnVfx(e.vfx);
+    }
+  };
+
   const draw = () => {
     g.clearRect(0, 0, cv.width, cv.height);
-    g.drawImage(frames[state.i], 0, 0, cv.width, cv.height);
+    g.drawImage(frames[state.i], pad * scale, pad * scale, w * scale, h * scale);
+    const now = performance.now();
+    state.overlays = state.overlays.filter((ov) => {
+      const k = Math.floor(((now - ov.start) / 1000) * ov.fps);
+      if (k >= ov.canvases.length) return false;
+      const x = (pad + (w - ov.w) / 2) * scale;
+      const y = (pad + (h - ov.h) / 2) * scale;
+      g.drawImage(ov.canvases[k], Math.round(x), Math.round(y), ov.w * scale, ov.h * scale);
+      return true;
+    });
     const lbl = $('wsFrameLbl');
     if (lbl) lbl.textContent = `${o.label || ''} · frame ${state.i + 1}/${frames.length} · ${o.fps || 10} fps`;
     each(strip, '.ws-frame', (b) => b.classList.toggle('active', Number(b.dataset.i) === state.i));
   };
-  const enter = () => {
-    draw();
-    if (state.playing && ($('wsSound')?.checked ?? false)) {
-      for (const e of evAt(state.i)) if (e.sfx) playUrl(ctx.sfxUrl(e.sfx));
-    }
-  };
-  const tick = () => {
+
+  const loop = (t) => {
     if (player !== token) return;
-    state.i = (state.i + 1) % frames.length;
-    enter();
+    if (state.playing && t - state.last >= 1000 / Math.max(1, o.fps || 10)) {
+      state.last = t;
+      state.i = (state.i + 1) % frames.length;
+      fire(state.i);
+      draw();
+    } else if (state.overlays.length) draw();
+    token.raf = requestAnimationFrame(loop);
   };
-  const play = () => { clearInterval(state.timer); state.timer = setInterval(tick, 1000 / Math.max(1, o.fps || 10)); };
-  token.stop = () => clearInterval(state.timer);
-  enter();
-  play();
+  const pause = () => {
+    state.playing = false;
+    if ($('wsPlay')) $('wsPlay').textContent = '▶ Play';
+  };
+  token.stop = () => cancelAnimationFrame(token.raf);
+
+  drawStrip();
+  drawEditor();
+  if (state.playing) fire(state.i);
+  draw();
+  if ($('wsPlay')) $('wsPlay').textContent = state.playing ? '❚❚ Pause' : '▶ Play';
+  token.raf = requestAnimationFrame(loop);
   on('wsPlay', () => {
     state.playing = !state.playing;
     $('wsPlay').textContent = state.playing ? '❚❚ Pause' : '▶ Play';
-    if (state.playing) play(); else clearInterval(state.timer);
+    if (state.playing) { events.frame = null; state.last = performance.now(); }
+    else events.frame = state.i;
+    drawEditor();
   });
-  each(strip, '.ws-frame', (b) => {
-    b.onclick = () => {
-      state.playing = false; clearInterval(state.timer);
-      if ($('wsPlay')) $('wsPlay').textContent = '▶ Play';
-      state.i = Number(b.dataset.i); draw();
-    };
-  });
+}
+
+function clean(e) {
+  const out = { frame: e.frame };
+  for (const k of ['vfx', 'sfx', 'tag']) if (e[k]) out[k] = e[k];
+  return out;
+}
+
+async function saveEvents() {
+  const all = clone(cur.entry.events || {});
+  for (const [a, list] of Object.entries(events.drafts || {})) {
+    // An event with nothing on it means nothing to an engine: drop it.
+    const kept = list.map(clean).filter((e) => e.vfx || e.sfx || e.tag).sort((x, y) => x.frame - y.frame);
+    if (kept.length) all[a] = kept; else delete all[a];
+  }
+  const saved = clone(events.drafts);
+  clearDrafts();
+  const ok = await ctx.saveEntry(cur.section, cur.id, { events: Object.keys(all).length ? all : undefined });
+  if (ok) ctx.toast(`Saved events for ${cur.id}`);
+  else { Object.assign(events.drafts, saved); render(); }
+}
+
+function clearDrafts() {
+  for (const k of Object.keys(events.drafts || {})) delete events.drafts[k];
 }
 
 function stopPlayer() {

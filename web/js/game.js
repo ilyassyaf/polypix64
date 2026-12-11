@@ -98,6 +98,8 @@ export async function initGame(context) {
     saveEntry: patchEntry,
     buildOne: (id, force = false) => startBuild({ only: [id], force }),
     close: () => { selected = null; render(); },
+    ids: (section) => ((view?.manifest || {})[section] || []).map((e) => e.id),
+    meta: (kind, id) => (view?.entries || []).find((x) => x.kind === kind && x.id === id)?.meta || null,
     sfxUrl: (id) => {
       const e = (view?.entries || []).find((x) => x.kind === 'sfx' && x.id === id);
       return e?.meta?.wav ? gameFileUrl(e.meta.wav) : '';
@@ -482,7 +484,7 @@ function eventSummary(entry) {
   }));
   return `<div class="sec-head">Frame events</div>
     ${rows.length ? `<ul class="ai-events">${rows.join('')}</ul>` : '<p class="hint">None yet.</p>'}
-    <p class="hint">They're also shown on the frames in the middle. For now, edit them in game.yaml as text.</p>`;
+    <p class="hint">Edit them on the frame strip in the middle: click a frame to add one, drag one to move it. Changing events never needs a rebuild.</p>`;
 }
 
 async function saveEntry(section, id, form, quiet = false) {

@@ -21,11 +21,15 @@ jobs:
           node-version: '22'
       - name: Check JS syntax
         run: |
-          for f in web/js/*.js; do
-            node --check "$f"
-          done
+          find web/js -name '*.js' -print0 | xargs -0 -n1 node --check
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Ensure FFmpeg is available for local media fixtures
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg
+          fi
+          ffmpeg -version
       - name: Run cargo test
         run: cargo test --locked
 

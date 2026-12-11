@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PolyPix64 — Isometric &amp; Local AI Pixel Art Studio, Sprite Animator &amp; MCP</title>
-  <meta name="description" content="PolyPix64 v1.10.0 is a ~15 MB standalone Rust AI pixel-art studio, One-Prompt Character Pack generator, Zero-GPU Procedural VFX Studio, CLI, and 32-tool MCP server." />
+  <meta name="description" content="PolyPix64 v1.11.0 is a ~15 MB standalone Rust AI pixel-art studio that builds a whole game's characters, sprites, tiles, VFX and SFX from one game.yaml, with sounds and effects bound to animation frames. Includes a CLI and a 33-tool MCP server." />
   <meta name="keywords" content="isometric pixel art generator, 2:1 isometric tileset AI, extruded isometric terrain block, AI pixel art studio, sprite animation AI, Wan 2.2 pixel art, ComfyUI pixel art, BEN3 background remover, WebGPU ONNX, Godot TileSet .tres, Tiled .tsx isometric, Aseprite .ase exporter, MCP server pixel art, PolyPix64" />
   <meta name="author" content="ilyassyaf" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
@@ -16,20 +16,20 @@
   <!-- Open Graph / Social Sharing -->
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="PolyPix64" />
-  <meta property="og:title" content="PolyPix64 v1.10.0 — Character Packs, Zero-GPU VFX, 360° Turntables &amp; Local AI Pixel Studio" />
-  <meta property="og:description" content="Standalone ~15 MB Rust pixel-art cartridge: One-Prompt Character Packs (index.json + zip), Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tiles, WebGPU BEN3 ONNX, and 32-tool MCP + Agent Skill." />
+  <meta property="og:title" content="PolyPix64 v1.11.0 — Build a Whole Game from One game.yaml with a Local AI Pixel Studio" />
+  <meta property="og:description" content="Standalone ~15 MB Rust pixel-art cartridge: One-Prompt Character Packs (index.json + zip), Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tiles, WebGPU BEN3 ONNX, and 33-tool MCP + Agent Skill." />
   <meta property="og:url" content="https://ilyassyaf.github.io/polypix64/" />
   <meta property="og:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="PolyPix64 v1.8.0 Studio interface with Zero-GPU Procedural VFX, 2:1 isometric terrain blocks, and 360° turntables" />
+  <meta property="og:image:alt" content="PolyPix64 v1.11.0 card: Ember Keep scene built from one game.yaml, with the Studio game workspace" />
 
   <!-- Twitter / X -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="PolyPix64 v1.10.0 — Character Packs, Zero-GPU VFX &amp; Local AI Pixel Studio" />
-  <meta name="twitter:description" content="Standalone Rust AI pixel-art studio, CLI &amp; 32-tool MCP server with One-Prompt Character Packs, Zero-GPU Procedural VFX Studio, 360° Wan 2.2 turntables, and Godot/Tiled/Aseprite exports." />
+  <meta name="twitter:title" content="PolyPix64 v1.11.0 — game.yaml Game Builds, Frame-Bound VFX &amp; SFX, Local AI Pixel Studio" />
+  <meta name="twitter:description" content="Standalone Rust AI pixel-art studio, CLI &amp; 33-tool MCP server with One-Prompt Character Packs, Zero-GPU Procedural VFX Studio, 360° Wan 2.2 turntables, and Godot/Tiled/Aseprite exports." />
   <meta name="twitter:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
-  <meta name="twitter:image:alt" content="PolyPix64 v1.8.0 Zero-GPU Procedural VFX and Isometric 2:1 Studio interface" />
+  <meta name="twitter:image:alt" content="PolyPix64 v1.11.0 Ember Keep scene and Studio game workspace" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -46,19 +46,22 @@
         "applicationCategory": "MultimediaApplication",
         "applicationSubCategory": "Pixel Art & Game Asset Studio",
         "operatingSystem": "Windows, macOS, Linux",
-        "softwareVersion": "1.10.0",
+        "softwareVersion": "1.11.0",
         "url": "https://ilyassyaf.github.io/polypix64/",
         "downloadUrl": "https://github.com/ilyassyaf/polypix64/releases/latest",
         "codeRepository": "https://github.com/ilyassyaf/polypix64",
-        "screenshot": "https://ilyassyaf.github.io/polypix64/screenshots/studio-vfx.png",
+        "screenshot": "https://ilyassyaf.github.io/polypix64/screenshots/studio-game-workspace.png",
         "image": "https://ilyassyaf.github.io/polypix64/screenshots/og-card.png",
-        "description": "Standalone Rust pixel-art studio, batch CLI, and 32-tool MCP server with One-Prompt Character Packs, Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tilesets & extruded terrain blocks, and animations locally via ComfyUI or Cloud BYOK.",
+        "description": "Standalone Rust pixel-art studio, batch CLI, and 33-tool MCP server with One-Prompt Character Packs, Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tilesets & extruded terrain blocks, and animations locally via ComfyUI or Cloud BYOK.",
         "offers": {
           "@type": "Offer",
           "price": "0",
           "priceCurrency": "USD"
         },
         "featureList": [
+          "game.yaml manifest builds a whole game's characters, sprites, tiles, VFX and SFX with caching and stable seeds",
+          "Frame-bound VFX and SFX events exported in game_index.json for Phaser and Godot",
+          "Asset-first Studio workspace with per-type editors and frame-event editing on the timeline",
           "360° Wan 2.2 turntable orbit for characters, creatures, buildings, props, items & vehicles with Interactive Direction Frame Picker and + Continue Spin",
           "True 2:1 isometric diamond tiles & extruded terrain blocks with Tiled .tsx and Godot 4 .tres export",
           "4-direction isometric diagonal turnarounds (SE, SW, NW, NE) and 1-pass grid directional animation packs",
@@ -600,6 +603,7 @@
         <span class="badge-9999">9999-IN-1</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#ember-keep">Ember Keep</a>
         <a href="#gallery">Gallery</a>
         <a href="#workflow">Workflow</a>
         <a href="#features">Features</a>
@@ -614,7 +618,7 @@
           <option value="brick9999">9999-in-1 Brick</option>
           <option value="gameboy">Pocket Boy</option>
         </select>
-        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.10.0</a>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.11.0</a>
       </div>
     </div>
   </header>
@@ -622,27 +626,30 @@
   <main id="top" class="wrap">
     <section class="hero" style="margin-top: 8px;">
       <div>
-        <div class="eyebrow">v1.10.0 · One-Prompt Character Packs &amp; Zero-GPU VFX · Zero Cloud Lock-in</div>
-        <h1>Local AI Pixel-Art &amp; Procedural VFX Studio</h1>
+        <div class="eyebrow">v1.11.0 · One game.yaml builds the whole game · Zero Cloud Lock-in</div>
+        <h1>Local AI Pixel-Art Studio for Whole Games</h1>
         <p class="lead">
-          Generate complete <strong>Character Packs</strong> (neutral anchor + 4/8-dir turnaround + hybrid Idle/Walk/Attack + <code>index.json</code>), 360° Wan 2.2 turntables, 2:1 isometric tiles &amp; extruded blocks, and instant 60fps Zero-GPU Procedural VFX (MIT <code>pixelfx</code>) — then erase backgrounds with WebGPU BEN3 ONNX and export straight to Godot, Tiled, Unity, RPG Maker, or Aseprite.
+          Describe your game in one <code>game.yaml</code> and build every character, sprite, tile, VFX and SFX in one command, with sounds and effects bound to animation frames. Generate complete <strong>Character Packs</strong> (neutral anchor + 4/8-dir turnaround + hybrid Idle/Walk/Attack + <code>index.json</code>), 360° Wan 2.2 turntables, 2:1 isometric tiles &amp; extruded blocks, and instant 60fps Zero-GPU Procedural VFX (MIT <code>pixelfx</code>) — then erase backgrounds with WebGPU BEN3 ONNX and export straight to Godot, Tiled, Unity, RPG Maker, or Aseprite.
         </p>
         <div class="cta-row">
-          <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">⬇ Download v1.10.0</a>
+          <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">⬇ Download v1.11.0</a>
           <a class="btn" href="https://github.com/ilyassyaf/polypix64">GitHub Repo</a>
           <a class="btn btn-good" href="https://sociabuzz.com/ilyassyaf/tribe">☕ Support</a>
         </div>
         <div class="pill-row">
           <span class="spec-pill">~15 MB Single Binary</span>
+          <span class="spec-pill">game.yaml Game Builds</span>
           <span class="spec-pill">1-Prompt Character Pack</span>
           <span class="spec-pill">Zero-GPU Procedural VFX</span>
-          <span class="spec-pill">32-Tool MCP + Agent Skill</span>
+          <span class="spec-pill">33-Tool MCP + Agent Skill</span>
         </div>
       </div>
 
       <div class="frame-box">
         <div class="preview-tabs" id="studioTabs">
-          <button type="button" class="preview-tab active" data-src="screenshots/studio-vfx.png" data-cap="✨ VFX Studio — Zero-GPU Procedural VFX (MIT pixelfx), Non-Destructive Layers &amp; Custom JS Linter">✨ VFX Studio</button>
+          <button type="button" class="preview-tab active" data-src="screenshots/studio-game-workspace.png" data-cap="Game workspace: ember-knight walk cycle with frame events, built from game.yaml">Game workspace</button>
+          <button type="button" class="preview-tab" data-src="screenshots/studio-sfx-workspace.png" data-cap="SFX workspace: shape the swing sound, try variations, save to game.yaml">SFX</button>
+          <button type="button" class="preview-tab" data-src="screenshots/studio-vfx.png" data-cap="✨ VFX Studio — Zero-GPU Procedural VFX (MIT pixelfx), Non-Destructive Layers &amp; Custom JS Linter">✨ VFX Studio</button>
           <button type="button" class="preview-tab" data-src="screenshots/studio-iso.png" data-cap="◆ Isometric 2:1 — 128×92 Extruded Terrain Block, 5×5 Preview &amp; Tiled/Godot Export">◆ Isometric 2:1</button>
           <button type="button" class="preview-tab" data-src="screenshots/studio-dark.png" data-cap="PolyPix 64 Dark — 128×128 Spellblade Walk (8f) on RTX 4060">Studio</button>
           <button type="button" class="preview-tab" data-src="screenshots/pixel-lab.png" data-cap="⚡ Pixel Lab — Zero-GPU Tuning, Raw Matte Brush &amp; BEN3 WebGPU">⚡ Pixel Lab + BEN3</button>
@@ -650,12 +657,56 @@
           <button type="button" class="preview-tab" data-src="screenshots/clip-picker.png" data-cap="Clip Picker — Instant 200ms Repacking from Raw Wan 2.2 Frames">Clip Picker</button>
         </div>
         <div class="preview-stage" id="heroPreviewStage" title="Click to zoom">
-          <img id="heroPreviewImg" src="screenshots/studio-vfx.png" alt="PolyPix64 v1.8.0 Studio UI showing the Zero-GPU Procedural VFX tab and canvas layers" width="1440" height="900" fetchpriority="high" />
+          <img id="heroPreviewImg" src="screenshots/studio-game-workspace.png" alt="PolyPix64 v1.11.0 Studio game workspace showing the ember-knight walk cycle with frame events" width="1440" height="900" fetchpriority="high" />
         </div>
         <div class="preview-caption">
-          <span id="heroPreviewCap">✨ VFX Studio — Zero-GPU Procedural VFX (MIT pixelfx), Non-Destructive Layers &amp; Custom JS Linter</span>
+          <span id="heroPreviewCap">Game workspace: ember-knight walk cycle with frame events, built from game.yaml</span>
           <span>Click image to inspect 1440×900</span>
         </div>
+      </div>
+    </section>
+
+    <section id="ember-keep">
+      <div class="sec-head">
+        <h2>New in v1.11.0: Ember Keep, One game.yaml</h2>
+        <span class="sec-sub">Characters, props, VFX and SFX from one <a href="https://github.com/ilyassyaf/polypix64/blob/main/docs/showcase/game.yaml">game.yaml</a>, generated locally on an RTX 4060 Laptop GPU</span>
+      </div>
+      <div class="gallery-grid">
+        <article class="card wide-2">
+          <div class="card-img-wrap" style="cursor:auto">
+            <video src="media/ember-keep-scene.mp4" poster="screenshots/anim-ember-keep-scene.gif" width="768" height="432" autoplay muted loop playsinline controls preload="metadata" style="width:100%;height:auto;image-rendering:pixelated"></video>
+          </div>
+          <h3 class="card-title">Frame events in action (unmute for sound)</h3>
+          <div class="card-meta">The knight's strike frame fires the <code>slash</code> VFX and the <code>swing</code> SFX, as listed in <code>game_index.json</code>. The side-view slash is a Wan 2.2 take of the same knight; the backdrop is a <code>--style scene</code> generation.</div>
+        </article>
+        <article class="card wide-2">
+          <div class="card-img-wrap" data-zoom="screenshots/sample-ember-keep-assets.png" data-title="Ember Keep assets: knight, golem, chest, brazier, potion">
+            <img src="screenshots/sample-ember-keep-assets.png" alt="Ember Keep knight, lava golem, treasure chest, brazier and health potion sprites" width="1152" height="336" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Built game assets</h3>
+          <div class="card-meta"><code>polypix64 build</code> generated 15 entries: 2 characters, 3 sprites, 1 tile, 4 VFX and 5 SFX. Unchanged entries are cached on the next build.</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-ember-knight-walk.gif" data-title="Ember Knight Walk (96×96, 8f Wan 2.2)">
+            <img src="screenshots/anim-ember-knight-walk.gif" alt="96x96 ember knight walk cycle generated with Wan 2.2" width="384" height="384" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Ember Knight Walk</h3>
+          <div class="card-meta">96×96 · 8f Wan 2.2 · step SFX on frames 1 and 5</div>
+        </article>
+        <article class="card">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-ember-knight-slash.gif" data-title="Ember Knight Slash (96×96, 8f Wan 2.2)">
+            <img src="screenshots/anim-ember-knight-slash.gif" alt="96x96 ember knight flaming sword slash generated with Wan 2.2" width="384" height="384" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Ember Knight Slash</h3>
+          <div class="card-meta">96×96 · 8f Wan 2.2 · a separate side-view take of the same knight</div>
+        </article>
+        <article class="card wide-2">
+          <div class="card-img-wrap" data-zoom="screenshots/anim-vfx-row.gif" data-title="Headless VFX: slash, fireball, heal, coin">
+            <img src="screenshots/anim-vfx-row.gif" alt="Slash, fireball, heal and coin pixel VFX rendered headlessly" width="1120" height="216" loading="lazy" decoding="async" />
+          </div>
+          <h3 class="card-title">Headless VFX from the same build</h3>
+          <div class="card-meta"><code>slash</code>, <code>fireball</code>, <code>heal</code>, <code>coin</code> · sprite sheet + Phaser atlas + WebP + GIF, no browser or GPU</div>
+        </article>
       </div>
     </section>
 
@@ -814,6 +865,18 @@
       </div>
       <div class="feat-grid">
         <div class="card">
+          <h3 class="card-title">game.yaml Game Builds</h3>
+          <div class="card-meta">One manifest for characters, sprites, tiles, VFX and SFX. Cached rebuilds, stable seeds, and frame-bound events in <code>game_index.json</code> for Phaser and Godot.</div>
+        </div>
+        <div class="card">
+          <h3 class="card-title">Asset-First Studio Workspace</h3>
+          <div class="card-meta">The Studio opens on your game: a rail of every entry, a workspace per type, and frame events you click, edit and drag on the frame strip. Changing events never needs a rebuild.</div>
+        </div>
+        <div class="card">
+          <h3 class="card-title">Zero-GPU VFX &amp; SFX</h3>
+          <div class="card-meta">24 MIT <code>pixelfx</code> effects rendered headlessly to sheets, atlases, WebP and GIF, plus a seeded retro sound synth with 20 presets and 16-bit WAV export.</div>
+        </div>
+        <div class="card">
           <h3 class="card-title">Wan 2.2 14B MoE Video Animation</h3>
           <div class="card-meta">Dual High/Low Q4_K_S GGUF + LightX2V 4-step + Pixel-Animate LoRA, interactive Clip Frame Picker, and 1-click motion prompt enhancer.</div>
         </div>
@@ -834,7 +897,7 @@
           <div class="card-meta">Binary Aseprite `.ase`, Godot 4 `SpriteFrames` &amp; `TileSet` `.tres`, RPG Maker MV/VX Ace, Tiled `.tsx`, Phaser, Unity, WebP, APNG, GIF, and Live Sync.</div>
         </div>
         <div class="card">
-          <h3 class="card-title">CLI + 23-Tool MCP Server</h3>
+          <h3 class="card-title">CLI + 33-Tool MCP Server</h3>
           <div class="card-meta">Automate batch pixelation (`*.png`) or connect Claude, Cursor, or Codex directly to `polypix64 mcp` over stdio JSON-RPC.</div>
         </div>
       </div>
@@ -850,15 +913,15 @@
           <div class="preview-tabs" id="quickTabs" style="margin-bottom: 0;">
             <button type="button" class="preview-tab active" data-cmd="binary">Portable Binary</button>
             <button type="button" class="preview-tab" data-cmd="cli">CLI Batch</button>
-            <button type="button" class="preview-tab" data-cmd="mcp">32-Tool MCP</button>
+            <button type="button" class="preview-tab" data-cmd="mcp">33-Tool MCP</button>
           </div>
           <button type="button" id="btnCopyCmd">📋 Copy</button>
         </div>
         <pre id="quickCode"># Start PolyPix64 Studio on http://127.0.0.1:8000
-.\polypix64-v1.10.0-windows-x86_64.exe serve
+.\polypix64-v1.11.0-windows-x86_64.exe serve
 
 # Or try 100% offline with the 9999-in-1 Demo Chip:
-.\polypix64-v1.10.0-windows-x86_64.exe serve --mock</pre>
+.\polypix64-v1.11.0-windows-x86_64.exe serve --mock</pre>
       </div>
     </section>
 
@@ -894,7 +957,7 @@
 
   <footer>
     <div class="footer-inner">
-      <span>PolyPix64 v1.10.0 · Local-First Open Source Pixel-Art Cartridge</span>
+      <span>PolyPix64 v1.11.0 · Local-First Open Source Pixel-Art Cartridge</span>
       <div class="footer-links">
         <a href="guide.html">Docs</a>
         <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>
@@ -955,7 +1018,7 @@
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape') lb.classList.remove('open'); });
 
     const CMDS = {
-      binary: `# Start PolyPix64 Studio on http://127.0.0.1:8000\n.\\polypix64-v1.10.0-windows-x86_64.exe serve\n\n# Or try 100% offline with the 9999-in-1 Demo Chip:\n.\\polypix64-v1.10.0-windows-x86_64.exe serve --mock`,
+      binary: `# Start PolyPix64 Studio on http://127.0.0.1:8000\n.\\polypix64-v1.11.0-windows-x86_64.exe serve\n\n# Or try 100% offline with the 9999-in-1 Demo Chip:\n.\\polypix64-v1.11.0-windows-x86_64.exe serve --mock`,
       cli: `polypix64 generate "medieval tavern" --view iso --size 128 --colors 32 -o tavern.png\npolypix64 tileset "emerald grass" --iso --size 128 --thickness 28 -o iso_grass.png\npolypix64 animate "knight" --motion "walking cycle" --frames 8 --size 128 -o walk.gif\npolypix64 reprocess <asset_id> --key-mode ai_ben3 --tol 42`,
       mcp: `{\n  "mcpServers": {\n    "polypix64": {\n      "command": "E:\\\\path\\\\to\\\\polypix64.exe",\n      "args": ["mcp"]\n    }\n  }\n}`
     };

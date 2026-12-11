@@ -322,6 +322,13 @@ Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
 - **Wiring**: Studio "Key poses" + "Key-pose pass" selects and the character pack "Key-Pose Attack" toggle, `GET /api/pose-templates`, MCP `animate_sprite` (`pose_template`, `keypose_mode`, `weapon_guide`, `view`) and `generate_character_pack` (`attack_mode`, `keypose_mode`), CLI `animate --pose-template/--keypose-mode/--view` and `character-pack --attack-mode`.
 - **Verification**: `cargo test --locked` (199 unit/server tests + 1 + 2 CLI tests), `node --test tests/*.test.mjs` (39/39).
 
+## Unreleased — Krea 2 Turbo Image Profile
+- **Workflow** (`src/comfy.rs`): `krea2` profile mirroring ComfyUI's `image_krea2_turbo_t2i` template (UNet via `UnetLoaderGGUF` for `.gguf` or `UNETLoader`, `CLIPLoader` type `krea2`, Qwen-Image VAE, `EmptyLatentImage`, 8 steps / cfg 1 / euler / simple, zeroed negative, `LoraLoaderModelOnly`, img2img + mask). `WorkflowParams.profile` overrides the configured profile per request; the Z-Image graph now also picks `UnetLoaderGGUF` for any `.gguf` UNet.
+- **Settings** (`src/config.rs`): separate `krea_unet`, `krea_clip`, `krea_vae`, `krea_lora`, `krea_lora_strength`, `krea_steps`, `krea_cfg`, `krea_sampler`, `krea_scheduler`, and `krea_kinds` (asset kinds routed to Krea while the main profile stays Z-Image); Studio Settings section "Krea 2 Turbo" (also exposes the key-pose ControlNet patch and strength).
+- **Routing** (`src/studio.rs`): `image_model` on sprite, tileset, autotile, iso and biome requests (`krea2` / `z_image`), else `krea_kinds` by sprite style or `tile`; key-pose renders always use Z-Image (the Fun ControlNet is Z-Image only).
+- **Downloads**: Krea 2 Turbo Q4_K_S GGUF (7.5 GB), Qwen3-VL-4B fp8 (5.2 GB), Qwen-Image VAE, and the `e-n-v-y/Krea-2-Pixel-Art` 64 px and 32 px LoRAs as optional catalog entries.
+- **Verification**: `cargo test --locked` (201 unit/server tests + 1 + 2 CLI tests), `node --test tests/*.test.mjs` (39/39).
+
 ## v1.11.1 — Full-Size Character-Pack Sheets & Grid-Free Tile Textures
 - **Character-Pack Layout Sheets** (`src/pipeline.rs`): frames are now cut around each detected figure in reading order (`extract_layout_figures`) instead of fixed grid cells, because the image model ignores the guide's cell grid; the layout guide shows the anchor at full size in every cell. Idle and attack sheets come out with one full-size pose per frame instead of tiny, split or empty frames.
 - **Tile Textures** (`src/studio.rs`): tileset, autotile, isometric and biome textures generate without the pixel-art LoRA unless a request sets `lora_strength`; at 0.9 it collapsed ground textures into a regular grid or flat noise. Biome scatter props keep it.

@@ -97,6 +97,8 @@ pub struct GenerateReq {
     pub scheduler: Option<String>,
     pub lora: Option<String>,
     pub lora_strength: Option<f64>,
+    /// `krea2` or `z_image`; unset follows `pipeline.krea_kinds`.
+    pub image_model: Option<String>,
     pub unet: Option<String>,
     pub neutral_pose: bool,
     pub grid_guide: bool,
@@ -146,6 +148,7 @@ impl Default for GenerateReq {
             scheduler: None,
             lora: None,
             lora_strength: None,
+            image_model: None,
             unet: None,
             neutral_pose: false,
             grid_guide: false,
@@ -337,6 +340,8 @@ pub struct TileReq {
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
     pub lora_strength: Option<f64>,
+    /// `krea2` or `z_image`; unset follows `pipeline.krea_kinds`.
+    pub image_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -363,6 +368,8 @@ pub struct AutotileReq {
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
     pub lora_strength: Option<f64>,
+    /// `krea2` or `z_image`; unset follows `pipeline.krea_kinds`.
+    pub image_model: Option<String>,
     pub image_bytes: Option<Vec<u8>>,
 }
 
@@ -390,6 +397,7 @@ impl Default for AutotileReq {
             steps: None,
             cfg: None,
             lora_strength: None,
+            image_model: None,
             image_bytes: None,
         }
     }
@@ -422,6 +430,8 @@ pub struct BiomeReq {
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
     pub lora_strength: Option<f64>,
+    /// `krea2` or `z_image`; unset follows `pipeline.krea_kinds`.
+    pub image_model: Option<String>,
 }
 
 impl Default for BiomeReq {
@@ -451,6 +461,7 @@ impl Default for BiomeReq {
             steps: None,
             cfg: None,
             lora_strength: None,
+            image_model: None,
         }
     }
 }
@@ -480,6 +491,8 @@ pub struct IsoTileReq {
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
     pub lora_strength: Option<f64>,
+    /// `krea2` or `z_image`; unset follows `pipeline.krea_kinds`.
+    pub image_model: Option<String>,
     pub image_bytes: Option<Vec<u8>>,
 }
 
@@ -505,6 +518,7 @@ impl Default for TileReq {
             steps: None,
             cfg: None,
             lora_strength: None,
+            image_model: None,
         }
     }
 }
@@ -949,6 +963,30 @@ fn gen_dims(w: u32, h: u32) -> (u32, u32) {
     (((gw / 16) * 16).max(512), ((gh / 16) * 16).max(512))
 }
 
+/// Image profile for one generation: an explicit `image_model` wins
+/// (`krea2` / `z_image`), otherwise `pipeline.krea_kinds` routes listed asset
+/// kinds (`tile`, `prop`, `item`, `character`, ... or `all`) to Krea 2.
+/// `None` keeps the configured `workflow_profile`.
+/// Profile that guarantees a Z-Image graph: the configured one unless it is Krea 2.
+fn z_image_profile(cfg: &AppConfig) -> Option<String> {
+    (cfg.pipeline.workflow_profile == "krea2").then(|| "z_image_turbo".to_string())
+}
+
+fn image_profile(cfg: &AppConfig, kind: &str, requested: Option<&str>) -> Option<String> {
+    match requested.map(|r| r.trim().to_ascii_lowercase()).as_deref() {
+        Some("krea2") | Some("krea") => return Some("krea2".into()),
+        Some("z_image") | Some("z_image_turbo") => return z_image_profile(cfg),
+        _ => {}
+    }
+    let kind = kind.trim().to_ascii_lowercase();
+    cfg.pipeline
+        .krea_kinds
+        .split(',')
+        .map(|k| k.trim().to_ascii_lowercase())
+        .any(|k| !k.is_empty() && (k == kind || k == "all"))
+        .then(|| "krea2".to_string())
+}
+
 fn random_seed(seed: Option<u64>) -> u64 {
     seed.unwrap_or_else(|| {
         let b = Uuid::new_v4().into_bytes();
@@ -1307,6 +1345,7 @@ impl StudioService {
                     vae: None,
                     lora: req.lora.clone(),
                     lora_strength: req.lora_strength,
+                    profile: image_profile(&cfg, &req.style, req.image_model.as_deref()),
                     sampler: req.sampler.clone(),
                     scheduler: req.scheduler.clone(),
                     shift: None,
@@ -1460,6 +1499,7 @@ impl StudioService {
                     vae: None,
                     lora: None,
                     lora_strength: Self::texture_lora_strength(req.lora_strength),
+                    profile: image_profile(&cfg, "tile", req.image_model.as_deref()),
                     sampler: None,
                     scheduler: None,
                     shift: None,
@@ -1581,6 +1621,7 @@ impl StudioService {
                         vae: None,
                         lora: None,
                         lora_strength: Self::texture_lora_strength(req.lora_strength),
+                        profile: image_profile(&cfg, "tile", req.image_model.as_deref()),
                         sampler: None,
                         scheduler: None,
                         shift: None,
@@ -1757,6 +1798,7 @@ impl StudioService {
                         vae: None,
                         lora: None,
                         lora_strength: Self::texture_lora_strength(req.lora_strength),
+                        profile: image_profile(&cfg, "tile", req.image_model.as_deref()),
                         sampler: None,
                         scheduler: None,
                         shift: None,
@@ -1805,6 +1847,7 @@ impl StudioService {
                     vae: None,
                     lora: None,
                     lora_strength: Self::texture_lora_strength(req.lora_strength),
+                    profile: image_profile(&cfg, "tile", req.image_model.as_deref()),
                     sampler: None,
                     scheduler: None,
                     shift: None,
@@ -1974,9 +2017,11 @@ impl StudioService {
                 Ok(())
             };
 
+            let tile_profile = image_profile(&cfg, "tile", req.image_model.as_deref());
             let gen_one = |prompt_str: String, seed: u64, lora_strength: Option<f64>| {
                 let cfg_c = cfg.clone();
                 let neg = req.negative_prompt.clone();
+                let profile = tile_profile.clone();
                 async move {
                     let raws = self
                         .run_image_gen(
@@ -2000,6 +2045,7 @@ impl StudioService {
                                 sampler: None,
                                 scheduler: None,
                                 shift: None,
+                                profile,
                                 negative_prompt: neg,
                                 ..Default::default()
                             },
@@ -2832,6 +2878,8 @@ impl StudioService {
                             lora_strength: req.lora_strength,
                             negative_prompt: eff_neg.clone(),
                             control_image,
+                            // The Fun ControlNet patch is Z-Image only.
+                            profile: z_image_profile(&cfg),
                             ..Default::default()
                         },
                         Some(&init),
@@ -7954,6 +8002,25 @@ mod tests {
         assert!(res47["height"].as_u64().unwrap().is_power_of_two());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_profile_routes_requests_and_listed_kinds_to_krea() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(image_profile(&cfg, "tile", None), None);
+        assert_eq!(image_profile(&cfg, "tile", Some("krea2")).as_deref(), Some("krea2"));
+        assert_eq!(image_profile(&cfg, "tile", Some("z_image")), None);
+        cfg.pipeline.krea_kinds = " Tile, prop ".into();
+        assert_eq!(image_profile(&cfg, "tile", None).as_deref(), Some("krea2"));
+        assert_eq!(image_profile(&cfg, "prop", None).as_deref(), Some("krea2"));
+        assert_eq!(image_profile(&cfg, "character", None), None);
+        assert_eq!(image_profile(&cfg, "tile", Some("z_image")), None);
+        cfg.pipeline.krea_kinds = "all".into();
+        assert_eq!(image_profile(&cfg, "character", None).as_deref(), Some("krea2"));
+        // With Krea as the main profile, asking for Z-Image forces the Z-Image graph.
+        cfg.pipeline.workflow_profile = "krea2".into();
+        assert_eq!(image_profile(&cfg, "tile", Some("z_image")).as_deref(), Some("z_image_turbo"));
+        assert_eq!(z_image_profile(&cfg).as_deref(), Some("z_image_turbo"));
     }
 
     #[tokio::test]

@@ -211,6 +211,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 negative_prompt: s_opt(&args, "negative_prompt"),
                 neutral_pose: b_opt(&args, "neutral_pose").unwrap_or(false),
                 grid_guide: b_opt(&args, "grid_guide").unwrap_or(false),
+                image_model: s_opt(&args, "image_model"),
                 ..Default::default()
             };
             let rec = ctx.studio.generate_sprite(req).await?;
@@ -241,6 +242,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 band: f_opt(&args, "band").unwrap_or(0.22) as f32,
                 era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
                 seed: args.get("seed").and_then(|v| v.as_u64()),
+                image_model: s_opt(&args, "image_model"),
                 ..Default::default()
             };
             let rec = ctx.studio.tileset(req).await?;
@@ -958,6 +960,7 @@ fn tool_schemas() -> Value {
             "type": "object",
             "properties": {
                 "prompt": { "type": "string" },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model; default follows settings (pipeline.krea_kinds)" },
                 "style": { "type": "string" },
                 "view": { "type": "string" },
                 "size": { "type": "integer" },
@@ -976,6 +979,7 @@ fn tool_schemas() -> Value {
             "type": "object",
             "properties": {
                 "prompt": { "type": "string" },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model; default follows settings (pipeline.krea_kinds)" },
                 "size": { "type": "integer" },
                 "colors": { "type": "integer" },
                 "palette": { "type": "string" },

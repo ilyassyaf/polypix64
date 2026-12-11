@@ -1551,6 +1551,7 @@ struct AutotileIn {
     steps: Option<u32>,
     cfg: Option<f64>,
     lora_strength: Option<f64>,
+    pub image_model: Option<String>,
     image_b64: Option<String>,
 }
 
@@ -1578,6 +1579,7 @@ impl Default for AutotileIn {
             steps: None,
             cfg: None,
             lora_strength: None,
+            image_model: None,
             image_b64: None,
         }
     }
@@ -1608,6 +1610,7 @@ pub struct IsoTileIn {
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
     pub lora_strength: Option<f64>,
+    pub image_model: Option<String>,
     pub image_b64: Option<String>,
 }
 
@@ -1636,6 +1639,7 @@ impl Default for IsoTileIn {
             steps: None,
             cfg: None,
             lora_strength: None,
+            image_model: None,
             image_b64: None,
         }
     }
@@ -1682,6 +1686,7 @@ async fn api_iso_tile(
             steps: body.steps,
             cfg: body.cfg,
             lora_strength: body.lora_strength,
+            image_model: body.image_model,
             image_bytes,
         })
         .await
@@ -1729,6 +1734,7 @@ async fn api_autotile(
             steps: body.steps,
             cfg: body.cfg,
             lora_strength: body.lora_strength,
+            image_model: body.image_model,
             image_bytes,
         })
         .await

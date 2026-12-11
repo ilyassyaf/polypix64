@@ -131,6 +131,9 @@ struct GenerateArgs {
     neutral_pose: bool,
     #[arg(long)]
     grid_guide: bool,
+    /// Image model: z_image or krea2 (default follows settings)
+    #[arg(long)]
+    image_model: Option<String>,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -317,6 +320,9 @@ struct TileArgs {
     power_of_two: bool,
     #[arg(long)]
     seed: Option<u64>,
+    /// Image model: z_image or krea2 (default follows settings)
+    #[arg(long)]
+    image_model: Option<String>,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -807,6 +813,7 @@ async fn main() -> anyhow::Result<()> {
                     count: args.count,
                     neutral_pose: args.neutral_pose,
                     grid_guide: args.grid_guide,
+                    image_model: args.image_model.clone(),
                     ..Default::default()
                 })
                 .await?;
@@ -1063,6 +1070,7 @@ async fn main() -> anyhow::Result<()> {
                         mode: args.mode,
                         band: args.band,
                         seed: args.seed,
+                        image_model: args.image_model.clone(),
                         ..Default::default()
                     })
                     .await?;

@@ -41,7 +41,7 @@ sprites:
   - { id: brazier, prompt: "iron brazier on three legs with burning coals", style: prop, size: 64 }
 
 tilesets:
-  - { id: keep-floor, prompt: "warm grey cobblestone dungeon floor with small glowing orange lava cracks and ash", size: 64, mode: offset_blend }
+  - { id: keep-floor, prompt: "cracked black volcanic rock ground with glowing orange lava veins and scattered ember pebbles", size: 64, mode: offset_blend }
 
 vfx:
   - { id: slash, effect: melee/sword-slash, frames: 10, palette: ["#2a0a05", "#c2410c", "#fb923c", "#fff7d6"] }

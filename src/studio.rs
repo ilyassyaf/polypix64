@@ -28,6 +28,9 @@ use std::time::Instant;
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
+/// See `StudioService::texture_lora_strength`.
+const TEXTURE_LORA_STRENGTH: f64 = 0.0;
+
 #[derive(Clone)]
 pub struct StudioService {
     pub config: Arc<RwLock<AppConfig>>,
@@ -1377,6 +1380,14 @@ impl StudioService {
         Ok(primary)
     }
 
+    /// LoRA strength for ground textures when the request doesn't set one. The pixel-art style
+    /// LoRA is trained on sprites; on full-frame textures it collapses detail into a regular pixel
+    /// grid (cobblestone, lava rock) or flat noise (grass, sand). The tile pipeline already
+    /// pixelates and quantizes the result, so textures are generated without it.
+    fn texture_lora_strength(requested: Option<f64>) -> Option<f64> {
+        requested.or(Some(TEXTURE_LORA_STRENGTH))
+    }
+
     pub async fn tileset(&self, req: TileReq) -> Result<Value> {
         let t0 = Instant::now();
         let cfg = self.config.read().await.clone();
@@ -1430,7 +1441,7 @@ impl StudioService {
                     clip: None,
                     vae: None,
                     lora: None,
-                    lora_strength: req.lora_strength,
+                    lora_strength: Self::texture_lora_strength(req.lora_strength),
                     sampler: None,
                     scheduler: None,
                     shift: None,
@@ -1550,7 +1561,7 @@ impl StudioService {
                         clip: None,
                         vae: None,
                         lora: None,
-                        lora_strength: req.lora_strength,
+                        lora_strength: Self::texture_lora_strength(req.lora_strength),
                         sampler: None,
                         scheduler: None,
                         shift: None,
@@ -1725,7 +1736,7 @@ impl StudioService {
                         clip: None,
                         vae: None,
                         lora: None,
-                        lora_strength: req.lora_strength,
+                        lora_strength: Self::texture_lora_strength(req.lora_strength),
                         sampler: None,
                         scheduler: None,
                         shift: None,
@@ -1772,7 +1783,7 @@ impl StudioService {
                     clip: None,
                     vae: None,
                     lora: None,
-                    lora_strength: req.lora_strength,
+                    lora_strength: Self::texture_lora_strength(req.lora_strength),
                     sampler: None,
                     scheduler: None,
                     shift: None,
@@ -1941,7 +1952,7 @@ impl StudioService {
                 Ok(())
             };
 
-            let gen_one = |prompt_str: String, seed: u64| {
+            let gen_one = |prompt_str: String, seed: u64, lora_strength: Option<f64>| {
                 let cfg_c = cfg.clone();
                 let neg = req.negative_prompt.clone();
                 async move {
@@ -1963,7 +1974,7 @@ impl StudioService {
                                 clip: None,
                                 vae: None,
                                 lora: None,
-                                lora_strength: req.lora_strength,
+                                lora_strength,
                                 sampler: None,
                                 scheduler: None,
                                 shift: None,
@@ -2000,7 +2011,7 @@ impl StudioService {
                     &s.prompt_suffix,
                 )
             };
-            let base_raw = gen_one(base_prompt, base_seed).await?;
+            let base_raw = gen_one(base_prompt, base_seed, Self::texture_lora_strength(req.lora_strength)).await?;
 
             let mut variant_raws = Vec::with_capacity(variants as usize);
             let var_hints = [
@@ -2030,7 +2041,7 @@ impl StudioService {
                     &s.prompt_prefix,
                     &s.prompt_suffix,
                 );
-                variant_raws.push(gen_one(vp, base_seed.wrapping_add((vi as u64) + 1)).await?);
+                variant_raws.push(gen_one(vp, base_seed.wrapping_add((vi as u64) + 1), Self::texture_lora_strength(req.lora_strength)).await?);
             }
 
             stage_idx += 1;
@@ -2057,7 +2068,7 @@ impl StudioService {
                 &s.prompt_prefix,
                 &s.prompt_suffix,
             );
-            let path_raw = gen_one(pp, base_seed.wrapping_add(100)).await?;
+            let path_raw = gen_one(pp, base_seed.wrapping_add(100), Self::texture_lora_strength(req.lora_strength)).await?;
 
             let props_raw = if prop_count > 0 {
                 stage_idx += 1;
@@ -2087,7 +2098,7 @@ impl StudioService {
                     &s.prompt_prefix,
                     &s.prompt_suffix,
                 );
-                Some(gen_one(sp, base_seed.wrapping_add(200)).await?)
+                Some(gen_one(sp, base_seed.wrapping_add(200), req.lora_strength).await?)
             } else {
                 None
             };
@@ -2550,9 +2561,8 @@ impl StudioService {
             let no_floor = pipeline::strip_floor_line(&keyed);
             let work = pipeline::defringe_matte(&no_floor, bg_key, 0.85);
             let mut pieces_pos = if req.layout_guide {
-                pipeline::slice_grid_cells(&work, grid_cols, grid_rows)
+                pipeline::extract_layout_figures(&work, grid_cols, grid_rows, frames as usize)
                     .into_iter()
-                    .take(frames as usize)
                     .map(|c| (c, 0u32))
                     .collect()
             } else {

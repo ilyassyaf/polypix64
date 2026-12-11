@@ -7,6 +7,7 @@
 [![Docs](https://img.shields.io/badge/docs-Guide-2980ff?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/guide.html)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2980ff?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-38d958?style=flat-square&labelColor=15141f)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
 **[Download `polypix64-v1.9.1-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~15 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
@@ -224,3 +225,9 @@ Cargo.toml       Rust crate manifest
 PolyPix64 is free, local-first, and open source. If it saves you time on your game sprites or pixel-art workflow, consider supporting development:
 
 - **[Buy Me a Coffee via SociaBuzz](https://sociabuzz.com/ilyassyaf/tribe)** — supports local & international payments.
+
+---
+
+## License
+
+PolyPix64 is licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party open-source attributions (`pixelfx`, QuickJS).

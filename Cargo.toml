@@ -36,6 +36,7 @@ open = "5"
 
 tempfile = "3"
 rquickjs = { version = "0.15", features = ["loader"] }
+serde_yaml_ng = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

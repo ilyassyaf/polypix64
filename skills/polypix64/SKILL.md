@@ -5,7 +5,7 @@ description: Generate game-ready pixel-art characters, 4/8-direction turnarounds
 
 # PolyPix64 Game-Asset Agent Skill
 
-Use PolyPix64's local MCP server (`polypix64 mcp`, 32 tools + `polypix64://guide`) or CLI to generate grid-aligned pixel art with transparent backgrounds, locked palettes, and engine-ready exports — then wire them directly into Phaser, Godot 4, Unity, or RPG Maker.
+Use PolyPix64's local MCP server (`polypix64 mcp`, 33 tools + `polypix64://guide`) or CLI to generate grid-aligned pixel art with transparent backgrounds, locked palettes, and engine-ready exports — then wire them directly into Phaser, Godot 4, Unity, or RPG Maker.
 
 ## When to Use
 - Generating playable 2D character packs (`idle`, `walk`, `attack`, `cast`) with 4- or 8-directional turnarounds.
@@ -57,6 +57,11 @@ polypix64 export <id> --format godot --sync-dir ./assets/sprites
 ```
 
 ---
+
+## Recipe 0: Whole Game from One Manifest (Recommended for projects)
+1. Write a `game.yaml` (run `polypix64 build --init` for a commented template; format in `docs/GAME_MANIFEST.md`): game defaults (size, palette, seed), then `characters`, `sprites`, `tilesets`, `vfx`, `sfx`, and per-animation `events` like `attack: [{ frame: 3, vfx: slash, sfx: swing }]`.
+2. Call `build_game` with `manifest_path` (or `check: true` first to validate). Unchanged entries come from cache; pass `only: [ids]` to iterate on a few assets.
+3. Load `build/game_index.json` in the engine: it lists every asset path and the frame events to fire SFX/VFX.
 
 ## Recipe A: One-Prompt Full Character Pack (Fastest)
 When the user asks for a playable 2D character with multiple animations:

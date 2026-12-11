@@ -275,6 +275,7 @@ pub fn remove_enclosed_chroma(img: &RgbaImage, key: Rgb, max_frac: f32) -> RgbaI
     out
 }
 
+#[allow(dead_code)]
 fn box_morph(mask: &[bool], w: usize, h: usize, r: usize, dilate: bool) -> Vec<bool> {
     // Separable square min (erode) / max (dilate).
     let pass = |src: &[bool], horizontal: bool| -> Vec<bool> {
@@ -303,14 +304,67 @@ fn box_morph(mask: &[bool], w: usize, h: usize, r: usize, dilate: bool) -> Vec<b
     pass(&a, false)
 }
 
-/// Pixel-art swing smear: finds the one strike transition between picked
-/// frames (largest weapon move with a big angle change around the shoulder)
-/// and draws a single tapered crescent from the old weapon angle to the new
-/// one on that frame, behind the figure, in a light tint of the weapon with a
-/// darker rim. In-between video frames don't help here: Wan's strike happens
-/// between two consecutive raw frames, and diffing them smeared cape and
-/// plume motion into blobs (GPU test). Returns the smeared frame index.
-/// `facing`: +1 facing right, -1 left, `None` unknown (no front check).
+/// Blade tip of a figure: the farthest opaque pixel from the shoulder pivot,
+/// ignoring the legs (pixels below the hips inside the feet's column), which
+/// are otherwise often the farthest point. `body_h` is the standing figure
+/// height from the clip's first frame: the pivot is placed from the feet up,
+/// because a raised sword moves the figure's top (GPU/elf tests).
+/// Returns (pivot, tip).
+fn blade_tip(m: &[bool], w: usize, h: usize, body_h: f32) -> Option<((f32, f32), (f32, f32))> {
+    let mut bot = 0usize;
+    let mut any = false;
+    for (k, &v) in m.iter().enumerate() {
+        if v {
+            bot = bot.max(k / w);
+            any = true;
+        }
+    }
+    if !any || body_h < 8.0 {
+        return None;
+    }
+    let b = bot as f32;
+    let rows = |a: f32, c: f32| ((b - body_h * a).max(0.0) as usize)..=((b - body_h * c).max(0.0) as usize);
+    let xs_in = |band: std::ops::RangeInclusive<usize>| -> Vec<usize> {
+        let mut xs: Vec<usize> = m.iter().enumerate().filter(|(k, &v)| v && band.contains(&(k / w))).map(|(k, _)| k % w).collect();
+        xs.sort_unstable();
+        xs
+    };
+    let torso = xs_in(rows(0.70, 0.40));
+    let feet = xs_in(rows(0.15, 0.0));
+    if torso.is_empty() || feet.is_empty() {
+        return None;
+    }
+    let pivot = (torso[torso.len() / 2] as f32, b - body_h * 0.70);
+    let pad = body_h * 0.06;
+    let (fl, fr) = (feet[0] as f32 - pad, feet[feet.len() - 1] as f32 + pad);
+    let hip_y = b - body_h * 0.45;
+    let mut tip = pivot;
+    let mut bd = -1f32;
+    for (k, &v) in m.iter().enumerate() {
+        if !v {
+            continue;
+        }
+        let (x, y) = ((k % w) as f32, (k / w) as f32);
+        if y > hip_y && x >= fl && x <= fr {
+            continue;
+        }
+        let d = (x - pivot.0).powi(2) + (y - pivot.1).powi(2);
+        if d > bd {
+            bd = d;
+            tip = (x, y);
+        }
+    }
+    let _ = h;
+    Some((pivot, tip))
+}
+
+/// Pixel-art swing smear on the strike frame: the frame where the blade tip
+/// goes from raised (above the shoulder, or behind) to level/low in front.
+/// Draws a hollow tapered crescent along the tip's path from the previous
+/// tip angle to the current one, behind the figure, in a light tint of the
+/// blade with a darker rim. Diffing frames instead picked up cape/plume
+/// motion and the windup (GPU tests). `facing`: +1 right, -1 left, `None`
+/// infers it from the strike direction. Returns the smeared frame index.
 pub fn add_swing_arc(frames: &mut [RgbaImage], facing: Option<f32>) -> Option<usize> {
     if frames.len() < 2 {
         return None;
@@ -319,95 +373,34 @@ pub fn add_swing_arc(frames: &mut [RgbaImage], facing: Option<f32>) -> Option<us
     if w < 8 || h < 8 || frames.iter().any(|f| f.width() as usize != w || f.height() as usize != h) {
         return None;
     }
-    let solid = |f: &RgbaImage| -> Vec<bool> { f.pixels().map(|p| p[3] > 127).collect() };
-    let masks: Vec<Vec<bool>> = frames.iter().map(|f| solid(f)).collect();
-    struct Cand {
-        idx: usize,
-        score: usize,
-        pivot: (f32, f32),
-        a0: f32,
-        sweep: f32,
-        r_in: f32,
-        r_out: f32,
-        col: [f32; 3],
-    }
-    let mut best: Option<Cand> = None;
+    let masks: Vec<Vec<bool>> = frames.iter().map(|f| f.pixels().map(|p| p[3] > 127).collect()).collect();
+    // Standing height from the first frame (the anchor's ready stance).
+    let body_h = {
+        let rows: Vec<usize> = masks[0].iter().enumerate().filter(|(_, &v)| v).map(|(k, _)| k / w).collect();
+        match (rows.iter().min(), rows.iter().max()) {
+            (Some(&t), Some(&b)) => (b - t + 1) as f32,
+            _ => return None,
+        }
+    };
+    let tips: Vec<Option<((f32, f32), (f32, f32))>> = masks.iter().map(|m| blade_tip(m, w, h, body_h)).collect();
+    let ang = |pv: (f32, f32), t: (f32, f32)| (t.1 - pv.1).atan2(t.0 - pv.0);
+    let mut pick: Option<(usize, f32, f32)> = None; // (frame, a0, a1)
+    let mut best_sweep = 0f32;
     for i in 1..frames.len() {
-        let (a, b) = (&masks[i - 1], &masks[i]);
-        let area_b = b.iter().filter(|&&v| v).count();
-        if area_b < 20 {
+        let (Some((p0, t0)), Some((p1, t1))) = (tips[i - 1], tips[i]) else { continue };
+        let (h0, h1) = (body_h, body_h);
+        let (r0, r1) = (((t0.0 - p0.0).powi(2) + (t0.1 - p0.1).powi(2)).sqrt(), ((t1.0 - p1.0).powi(2) + (t1.1 - p1.1).powi(2)).sqrt());
+        // Both tips must be weapon-length away from the shoulder.
+        if r0 < h0 * 0.35 || r1 < h1 * 0.35 {
             continue;
         }
-        // Figure box and shoulder pivot from the current frame.
-        let (mut top, mut bot, mut left, mut right) = (h, 0usize, w, 0usize);
-        for (k, &v) in b.iter().enumerate() {
-            if v {
-                let (x, y) = (k % w, k / w);
-                top = top.min(y);
-                bot = bot.max(y);
-                left = left.min(x);
-                right = right.max(x);
-            }
-        }
-        let fig_h = (bot - top + 1) as f32;
-        let r = ((fig_h / 80.0) as usize).clamp(1, 4);
-        let gone: Vec<bool> = a.iter().zip(b).map(|(&x, &y)| x && !y).collect();
-        let newp: Vec<bool> = a.iter().zip(b).map(|(&x, &y)| !x && y).collect();
-        let gone = box_morph(&box_morph(&gone, w, h, r, false), w, h, r, true);
-        let newp = box_morph(&box_morph(&newp, w, h, r, false), w, h, r, true);
-        let (ng, nn) = (gone.iter().filter(|&&v| v).count(), newp.iter().filter(|&&v| v).count());
-        let min_area = (area_b as f32 * 0.015) as usize;
-        if ng < min_area.max(4) || nn < min_area.max(4) {
+        let (a0, a1) = (ang(p0, t0), ang(p1, t1));
+        let f = facing.unwrap_or(if t1.0 >= p1.0 { 1.0 } else { -1.0 });
+        let raised_or_behind = a0.sin() < -0.5 || (t0.0 - p0.0) * f < 0.0;
+        let low_in_front = a1.sin() > -0.35 && (t1.0 - p1.0) * f > h1 * 0.15;
+        if !(raised_or_behind && low_in_front) {
             continue;
         }
-        // Torso column: median x of the figure in the middle band.
-        let band = (top + (fig_h * 0.30) as usize)..=(top + (fig_h * 0.60) as usize);
-        let mut xs: Vec<usize> = b.iter().enumerate().filter(|(k, &v)| v && band.contains(&(k / w))).map(|(k, _)| k % w).collect();
-        if xs.is_empty() {
-            continue;
-        }
-        xs.sort_unstable();
-        let pivot = (xs[xs.len() / 2] as f32, top as f32 + fig_h * 0.30);
-        let centroid = |m: &[bool]| -> (f32, f32) {
-            let (mut sx, mut sy, mut n) = (0f32, 0f32, 0f32);
-            for (k, &v) in m.iter().enumerate() {
-                if v {
-                    sx += (k % w) as f32;
-                    sy += (k / w) as f32;
-                    n += 1.0;
-                }
-            }
-            (sx / n, sy / n)
-        };
-        let _ = centroid;
-        // Blade tips: the farthest moved pixel from the shoulder. Centroids
-        // got pulled around by cape and plume motion (GPU test).
-        let tip = |m: &[bool]| -> (f32, f32) {
-            let mut best = (pivot.0, pivot.1);
-            let mut bd = -1f32;
-            for (k, &v) in m.iter().enumerate() {
-                if v {
-                    let (x, y) = ((k % w) as f32, (k / w) as f32);
-                    let d = (x - pivot.0).powi(2) + (y - pivot.1).powi(2);
-                    if d > bd {
-                        bd = d;
-                        best = (x, y);
-                    }
-                }
-            }
-            best
-        };
-        let (cg, cn) = (tip(&gone), tip(&newp));
-        if let Some(f) = facing {
-            // A strike ends in front of the body, coming from above or behind
-            // (the windup swing back behind the head is a big move too).
-            let fig_w = (right - left + 1) as f32;
-            if (cn.0 - pivot.0) * f < fig_w * 0.15 || !((cg.1 < pivot.1) || (cg.0 - pivot.0) * f < 0.0) {
-                continue;
-            }
-        }
-        let a0 = (cg.1 - pivot.1).atan2(cg.0 - pivot.0);
-        let a1 = (cn.1 - pivot.1).atan2(cn.0 - pivot.0);
         let mut sweep = a1 - a0;
         while sweep > std::f32::consts::PI {
             sweep -= std::f32::consts::TAU;
@@ -415,82 +408,76 @@ pub fn add_swing_arc(frames: &mut [RgbaImage], facing: Option<f32>) -> Option<us
         while sweep < -std::f32::consts::PI {
             sweep += std::f32::consts::TAU;
         }
-        // The strike must end level or low: a sword coming back up from
-        // behind the head is a big move too (elf test) but not the strike.
-        if sweep.abs() < 40f32.to_radians() || a1.sin() < -0.5 {
-            continue;
+        if sweep.abs() >= 40f32.to_radians() && sweep.abs() > best_sweep {
+            best_sweep = sweep.abs();
+            pick = Some((i, a0, a0 + sweep));
         }
-        let mut dists: Vec<f32> = newp
-            .iter()
-            .enumerate()
-            .filter(|(_, &v)| v)
-            .map(|(k, _)| (((k % w) as f32 - pivot.0).powi(2) + ((k / w) as f32 - pivot.1).powi(2)).sqrt())
-            .collect();
-        dists.sort_by(|x, y| x.partial_cmp(y).unwrap());
-        let r_out = dists[(dists.len() * 95 / 100).min(dists.len() - 1)];
-        let r_in = (r_out * 0.40).max(dists[dists.len() / 10]).min(r_out * 0.8);
-        if r_out < fig_h * 0.2 {
-            continue;
-        }
-        let mut col = [0f32; 3];
-        for (k, &v) in newp.iter().enumerate() {
-            if v {
-                let p = frames[i].get_pixel((k % w) as u32, (k / w) as u32);
+    }
+    let (idx, a0, a1) = pick?;
+    let (pivot, tip) = tips[idx]?;
+    let sweep = a1 - a0;
+    let r_out = ((tip.0 - pivot.0).powi(2) + (tip.1 - pivot.1).powi(2)).sqrt();
+    let thick = r_out * 0.30;
+    // Blade colour: opaque pixels near the tip.
+    let mut col = [0f32; 3];
+    let mut n = 0f32;
+    for (k, &v) in masks[idx].iter().enumerate() {
+        if v {
+            let (x, y) = ((k % w) as f32, (k / w) as f32);
+            if (x - tip.0).powi(2) + (y - tip.1).powi(2) <= (r_out * 0.25).powi(2) {
+                let p = frames[idx].get_pixel(x as u32, y as u32);
                 col[0] += p[0] as f32;
                 col[1] += p[1] as f32;
                 col[2] += p[2] as f32;
+                n += 1.0;
             }
-        }
-        for c in col.iter_mut() {
-            *c /= nn as f32;
-        }
-        let score = ((ng + nn) as f32 * sweep.abs()) as usize;
-        if best.as_ref().map_or(true, |c| score > c.score) {
-            best = Some(Cand { idx: i, score, pivot, a0, sweep, r_in, r_out, col });
         }
     }
-    let c = best?;
+    if n == 0.0 {
+        return None;
+    }
+    for c in col.iter_mut() {
+        *c /= n;
+    }
     let toward = |t: f32| -> Rgba<u8> {
         let m = |v: f32| (v * (1.0 - t) + 255.0 * t).round().clamp(0.0, 255.0) as u8;
-        Rgba([m(c.col[0]), m(c.col[1]), m(c.col[2]), 255])
+        Rgba([m(col[0]), m(col[1]), m(col[2]), 255])
     };
     let (fill, rim) = (toward(0.6), toward(0.15));
-    let rim_w = (c.r_out * 0.08).max(2.0);
-    let b = masks[c.idx].clone();
-    let f = &mut frames[c.idx];
-    let (x0, x1) = ((c.pivot.0 - c.r_out).max(0.0) as usize, ((c.pivot.0 + c.r_out) as usize).min(w - 1));
-    let (y0, y1) = ((c.pivot.1 - c.r_out).max(0.0) as usize, ((c.pivot.1 + c.r_out) as usize).min(h - 1));
+    let rim_w = (r_out * 0.07).max(2.0);
+    let solid = masks[idx].clone();
+    let f = &mut frames[idx];
+    let (x0, x1) = ((pivot.0 - r_out).max(0.0) as usize, ((pivot.0 + r_out) as usize).min(w - 1));
+    let (y0, y1) = ((pivot.1 - r_out).max(0.0) as usize, ((pivot.1 + r_out) as usize).min(h - 1));
     for y in y0..=y1 {
         for x in x0..=x1 {
-            if b[y * w + x] {
+            if solid[y * w + x] {
                 continue;
             }
-            let (dx, dy) = (x as f32 - c.pivot.0, y as f32 - c.pivot.1);
+            let (dx, dy) = (x as f32 - pivot.0, y as f32 - pivot.1);
             let d = (dx * dx + dy * dy).sqrt();
-            if d > c.r_out {
+            if d > r_out {
                 continue;
             }
-            let mut rel = dy.atan2(dx) - c.a0;
-            while rel > std::f32::consts::PI {
+            let mut rel = dy.atan2(dx) - a0;
+            while rel - sweep / 2.0 > std::f32::consts::PI {
                 rel -= std::f32::consts::TAU;
             }
-            while rel < -std::f32::consts::PI {
+            while rel - sweep / 2.0 < -std::f32::consts::PI {
                 rel += std::f32::consts::TAU;
             }
-            let t = rel / c.sweep; // 0 at the old angle, 1 at the new one
+            let t = rel / sweep; // 0 at the previous tip angle, 1 at the current one
             if !(0.0..=1.0).contains(&t) {
                 continue;
             }
-            // Hollow tapered crescent along the tip's path: thin at the start
-            // of the swing, thickest at the end (a filled wedge read as a fan).
-            let inner = c.r_out - (c.r_out - c.r_in).min(c.r_out * 0.32) * t;
-            if d < inner {
+            // Hollow, tapered: thin where the swing starts, thickest at the blade.
+            if d < r_out - thick * t {
                 continue;
             }
-            f.put_pixel(x as u32, y as u32, if d > c.r_out - rim_w { rim } else { fill });
+            f.put_pixel(x as u32, y as u32, if d > r_out - rim_w { rim } else { fill });
         }
     }
-    Some(c.idx)
+    Some(idx)
 }
 
 pub fn remove_enclosed_pure_bg(img: &RgbaImage, key: Rgb, tol: i32) -> RgbaImage {
@@ -3789,29 +3776,30 @@ mod tests {
             f
         };
         // windup (blade up), strike (blade forward-down), recover (blade forward-down, 1 px jitter)
-        let mut frames = vec![frame(-100.0, 0), frame(35.0, 0), frame(35.0, 1)];
+        // ready (blade resting low-front), windup (up), strike (forward-low), recover
+        let mut frames = vec![frame(70.0, 0), frame(-100.0, 0), frame(35.0, 0), frame(35.0, 1)];
         let idx = add_swing_arc(&mut frames, Some(1.0));
-        assert_eq!(idx, Some(1));
+        assert_eq!(idx, Some(2));
         // Arc passes through "forward and up" (about -30 deg) at a good radius.
         let a = (-30f32).to_radians();
-        let (x, y) = (77.0 + a.cos() * 47.0, 73.0 + a.sin() * 47.0);
-        let p = frames[1].get_pixel(x as u32, y as u32);
+        let (x, y) = (77.0 + a.cos() * 54.0, 73.0 + a.sin() * 54.0);
+        let p = frames[2].get_pixel(x as u32, y as u32);
         assert_eq!(p[3], 255, "crescent at forward-up");
         assert!(p[0] > 200 && p[2] > 150, "light blade tint {p:?}");
         // Hollow: nothing near the shoulder.
         let (hx, hy) = (77.0 + a.cos() * 25.0, 73.0 + a.sin() * 25.0);
-        assert_eq!(frames[1].get_pixel(hx as u32, hy as u32)[3], 0);
+        assert_eq!(frames[2].get_pixel(hx as u32, hy as u32)[3], 0);
         // Nothing behind the back (left of the body) and recover frame untouched.
-        assert_eq!(frames[1].get_pixel(20, 73)[3], 0);
-        assert_eq!(frames[2], frame(35.0, 1));
+        assert_eq!(frames[2].get_pixel(20, 73)[3], 0);
+        assert_eq!(frames[3], frame(35.0, 1));
         // Elf case: behind-the-head (-150) to raised (-80) is a big move that
         // ends pointing up, so the strike (raised -> forward-low) gets the arc.
-        let mut elf = vec![frame(-150.0, 0), frame(-80.0, 0), frame(35.0, 0)];
-        assert_eq!(add_swing_arc(&mut elf, Some(1.0)), Some(2));
+        let mut elf = vec![frame(70.0, 0), frame(-150.0, 0), frame(-80.0, 0), frame(35.0, 0)];
+        assert_eq!(add_swing_arc(&mut elf, Some(1.0)), Some(3));
         // Knight case: windup from raised-front (-60) to behind the back and
         // low (-200 = behind, down-ish) is not the strike; the strike is next.
-        let mut knight = vec![frame(-60.0, 0), frame(160.0, 0), frame(-100.0, 0), frame(35.0, 0)];
-        assert_eq!(add_swing_arc(&mut knight, Some(1.0)), Some(3));
+        let mut knight = vec![frame(70.0, 0), frame(-60.0, 0), frame(160.0, 0), frame(-100.0, 0), frame(35.0, 0)];
+        assert_eq!(add_swing_arc(&mut knight, Some(1.0)), Some(4));
         // Small moves: no arc.
         let mut still = vec![frame(30.0, 0), frame(35.0, 1)];
         assert_eq!(add_swing_arc(&mut still, Some(1.0)), None);

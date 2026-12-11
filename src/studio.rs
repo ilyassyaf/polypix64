@@ -1132,7 +1132,11 @@ fn finalize_anim_frames_scaled(
     let fit = (inner as f32 / mw as f32).min(inner as f32 / mh as f32);
     let r = match (body_px, pieces.first()) {
         (Some(bp), Some(f0)) if bp > 0 && f0.height() > 0 => {
-            let r = bp as f32 / f0.height() as f32;
+            // The figure's own height, not the piece: stabilised pieces share
+            // a padded box sized by the tallest pose / jump arc (GPU test:
+            // jump came out at 69%).
+            let fh = pipeline::trim(f0, 0).height().max(1);
+            let r = bp as f32 / fh as f32;
             // Grow the square canvas for poses that no longer fit.
             let need = ((mw as f32 * r).ceil() as u32).max((mh as f32 * r).ceil() as u32);
             inner = inner.max(need);
@@ -6974,6 +6978,10 @@ impl StudioService {
             let video_action = attack_mode == "video" && !(is_walk && !req.use_video_for_walk);
             let looping = is_walk
                 || matches!(act.as_str(), "idle" | "channel" | "channeling" | "channelling" | "fly" | "hover" | "swim");
+            let one_shot_act = matches!(
+                act.as_str(),
+                "jump" | "land" | "landing" | "dodge" | "crouch" | "hurt" | "hit" | "death" | "die" | "roll"
+            );
             let use_keyposes = action_anim && attack_mode != "sheet" && !video_action;
             // `prompt`: the same key poses from written cues only, drawn by the
             // anchor's model (no skeleton, no Z-Image, no refine pass).
@@ -7102,7 +7110,9 @@ impl StudioService {
                     "method": method,
                     "frames": rec["frames"],
                     "fps": rec["fps"],
-                    "loop": !is_attack,
+                    // Video clips know whether they loop; other methods loop
+                    // unless they are one-shot moves.
+                    "loop": rec.get("loop").and_then(|v| v.as_bool()).unwrap_or(looping || (!is_attack && !action_anim && !one_shot_act)),
                     "frame_size": { "w": rec["frame_width"], "h": rec["frame_height"] },
                     "sheet_url": rec["sheet_url"],
                     "gif_url": rec["gif_url"],
@@ -8266,6 +8276,11 @@ mod tests {
         assert_eq!(h_of(&jump[0]), 50, "jump keeps the character's scale");
         assert_eq!(h_of(&jump[1]), 80);
         assert!(jump[1].height() >= 84 && jump[1].height() > 64, "canvas grew: {}", jump[1].height());
+        // Stabilised jump pieces share a padded box: measure the figure, not the box.
+        let mut padded = RgbaImage::new(40, 160);
+        image::imageops::overlay(&mut padded, &block(40, 100), 0, 60);
+        let jump_padded = fit(vec![padded.clone(), padded], Some(50));
+        assert_eq!(h_of(&jump_padded[0]), 50);
         // Without a pin the jump clip shrinks the figure.
         let jump_fit = fit(vec![block(40, 100), block(40, 160)], None);
         assert!(h_of(&jump_fit[0]) < 50);

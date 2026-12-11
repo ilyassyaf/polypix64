@@ -10,3 +10,8 @@ PolyPix64 incorporates the following third-party open-source software:
 - Copyright (c) 2026 Hugo Duprez
 
 Several procedural effect recipes in `web/js/vfx/fx/` are adapted from Sprite Fusion's open-source pixel art VFX by Hugo Duprez (https://www.spritefusion.com/pixel-art-vfx, MIT License, Copyright (c) 2026 Hugo Duprez).
+
+## QuickJS (embedded via the `rquickjs` crate, used by `src/vfx_render.rs`)
+
+- Source: https://bellard.org/quickjs/ and https://github.com/DelSkayn/rquickjs
+- License: MIT License

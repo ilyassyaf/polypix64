@@ -154,13 +154,13 @@ export function compositeOverSprite(backRgba, spriteRgba, frontRgba, w, h) {
 
 export function renderVfxFrames(mod, opts = {}) {
   const meta = mod.meta ?? {};
-  const nativeW = Math.max(8, (meta.size && meta.size[0]) || 96);
-  const nativeH = Math.max(8, (meta.size && meta.size[1]) || 96);
+  const nativeW = Math.min(1024, Math.max(8, (meta.size && meta.size[0]) || 96));
+  const nativeH = Math.min(1024, Math.max(8, (meta.size && meta.size[1]) || 96));
   const originX = (meta.origin && meta.origin[0]) ?? Math.floor(nativeW / 2);
   const originY = (meta.origin && meta.origin[1]) ?? Math.floor(nativeH * 0.75);
 
-  const outW = Math.max(8, opts.width || nativeW);
-  const outH = Math.max(8, opts.height || nativeH);
+  const outW = Math.min(1024, Math.max(8, opts.width || nativeW));
+  const outH = Math.min(1024, Math.max(8, opts.height || nativeH));
   const fps = Math.max(1, Math.min(60, Math.round(opts.fps || meta.fps || 15)));
   const duration = Math.max(0.1, Number(meta.duration) || 1.0);
   const frameCount = Math.max(

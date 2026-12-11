@@ -3264,6 +3264,9 @@ impl StudioService {
                         | "channel" | "channeling" | "channelling" | "meditate" | "meditating"
                 )
             });
+        let has_build_up = m_low
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| matches!(w, "run" | "running" | "sprint" | "channel" | "channeling" | "channelling" | "meditate" | "meditating"));
         let length = if is_moe && is_cyclic && eff_loop {
             if frames <= 8 { 21u32 } else { 29u32 }
         } else if frames >= 10 {
@@ -3310,7 +3313,7 @@ impl StudioService {
             if req.motion_gain >= 1.5 {
                 base.push_str(", clear deliberate limb movement and smooth follow-through");
             }
-            if eff_loop {
+            if eff_loop && !base.contains("Seamless loop") {
                 base.push_str(", seamless start-to-end loop");
             }
             if !nh_pos.is_empty() {
@@ -3564,7 +3567,18 @@ impl StudioService {
                 v
             };
 
-            let selected_indices = pipeline::pick_video_keyframe_indices(&raw_frames, frames as usize, eff_loop, is_cyclic);
+            // Run and channel loops start from the standing anchor and build up;
+            // picking from frame 0 made the loop pop at the wrap (GPU test).
+            let build_up = if eff_loop && is_cyclic && has_build_up && raw_frames.len() > frames as usize * 2 {
+                raw_frames.len() / 5
+            } else {
+                0
+            };
+            let selected_indices: Vec<usize> =
+                pipeline::pick_video_keyframe_indices(&raw_frames[build_up..], frames as usize, eff_loop, is_cyclic)
+                    .into_iter()
+                    .map(|i| i + build_up)
+                    .collect();
             let (out_frames, sheet_img, gif, beat_durations, fixed) = pack_video_selection(
                 &raw_frames,
                 &selected_indices,
@@ -8044,35 +8058,13 @@ fn pack_video_selection(
         })
         .collect();
     let mut keyed_frames = keyed_frames;
-    // Swing smear: a fast strike happens between the picked frames, so draw
-    // the arc the in-between video frames swept through on the picked frame.
+    // Swing smear: one crescent on the strike frame (see add_swing_arc).
     let m_low = motion.to_ascii_lowercase();
     let swing = impact
         && !is_destroy
         && ["slash", "attack", "swing", "strike", "sword", "blade", "cleave"].iter().any(|k| m_low.contains(k));
-    if swing && key_mode_override != Some("ai_ben3") {
-        for i in 1..selected_indices.len().min(keyed_frames.len()) {
-            let (a, b) = (selected_indices[i - 1], selected_indices[i]);
-            if b <= a + 1 || b > raw_frames.len() {
-                continue;
-            }
-            let between: Vec<RgbaImage> = raw_frames[a + 1..b]
-                .iter()
-                .map(|f| {
-                    let fk = explicit_key.unwrap_or_else(|| pipeline::dominant_border_color(f));
-                    let k = pipeline::chroma_key(f, Some(fk), use_tol, use_erode, "smart");
-                    let k = pipeline::remove_enclosed_chroma(&k, fk, 0.12);
-                    pipeline::keep_main(&pipeline::strip_floor_line(&k), keep_frac)
-                })
-                .collect();
-            let fig_h = {
-                let f = &keyed_frames[i];
-                let rows: Vec<u32> = (0..f.height()).filter(|&y| (0..f.width()).any(|x| f.get_pixel(x, y)[3] > 127)).collect();
-                rows.last().zip(rows.first()).map(|(l, f)| l - f + 1).unwrap_or(0)
-            };
-            let radius = (fig_h / 45).clamp(2, 6);
-            pipeline::add_motion_smear(&mut keyed_frames[i], &between, radius, 0.05);
-        }
+    if swing {
+        pipeline::add_swing_arc(&mut keyed_frames);
     }
     let elevations = pipeline::compute_frame_elevations(&keyed_frames);
     let pieces_pos: Vec<(RgbaImage, u32)> = keyed_frames
@@ -8080,7 +8072,19 @@ fn pack_video_selection(
         .zip(elevations)
         .map(|(f, e)| (pipeline::trim(&f, 0), e))
         .collect();
-    let norm_h = stabilize && !is_jump && !is_destroy;
+    // Moves that change body height must keep it: normalising every frame to
+    // the median height erased a Wan crouch (GPU test, 349 -> 309 px raw).
+    let posture_change = m_low
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| {
+            matches!(
+                w,
+                "crouch" | "crouching" | "duck" | "ducking" | "kneel" | "kneeling" | "land" | "landing" | "dodge"
+                    | "dodging" | "evade" | "backstep" | "hurt" | "hit" | "recoil" | "stagger" | "death" | "die"
+                    | "collapse" | "fall" | "falling" | "slide" | "roll" | "rolling"
+            )
+        });
+    let norm_h = stabilize && !is_jump && !is_destroy && !posture_change;
     let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, is_jump, 2);
 
     let (out_frames, fixed) = finalize_anim_frames(

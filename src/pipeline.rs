@@ -303,52 +303,164 @@ fn box_morph(mask: &[bool], w: usize, h: usize, r: usize, dilate: bool) -> Vec<b
     pass(&a, false)
 }
 
-/// Pixel-art swing smear: paints the area the in-between video frames swept
-/// through (opaque in `between`, empty in `frame`) in a light tint of the
-/// swept colours, behind the figure. An opening of `radius` drops thin
-/// slivers from body jitter so only the weapon arc remains. Returns true if a
-/// smear was drawn (swept area at least `min_frac` of the figure).
-pub fn add_motion_smear(frame: &mut RgbaImage, between: &[RgbaImage], radius: u32, min_frac: f32) -> bool {
-    let (w, h) = (frame.width() as usize, frame.height() as usize);
-    if w < 4 || h < 4 || between.is_empty() {
-        return false;
+/// Pixel-art swing smear: finds the one strike transition between picked
+/// frames (largest weapon move with a big angle change around the shoulder)
+/// and draws a single tapered crescent from the old weapon angle to the new
+/// one on that frame, behind the figure, in a light tint of the weapon with a
+/// darker rim. In-between video frames don't help here: Wan's strike happens
+/// between two consecutive raw frames, and diffing them smeared cape and
+/// plume motion into blobs (GPU test). Returns the smeared frame index.
+pub fn add_swing_arc(frames: &mut [RgbaImage]) -> Option<usize> {
+    if frames.len() < 2 {
+        return None;
     }
-    let solid: Vec<bool> = frame.pixels().map(|p| p[3] > 127).collect();
-    let fig_area = solid.iter().filter(|&&s| s).count();
-    if fig_area == 0 {
-        return false;
+    let (w, h) = (frames[0].width() as usize, frames[0].height() as usize);
+    if w < 8 || h < 8 || frames.iter().any(|f| f.width() as usize != w || f.height() as usize != h) {
+        return None;
     }
-    let mut swept = vec![false; w * h];
-    let mut sum = [0u64; 3];
-    let mut n = 0u64;
-    for b in between.iter().filter(|b| b.dimensions() == frame.dimensions()) {
-        for (i, p) in b.pixels().enumerate() {
-            if p[3] > 127 && !solid[i] {
-                if !swept[i] {
-                    swept[i] = true;
-                }
-                sum[0] += p[0] as u64;
-                sum[1] += p[1] as u64;
-                sum[2] += p[2] as u64;
-                n += 1;
+    let solid = |f: &RgbaImage| -> Vec<bool> { f.pixels().map(|p| p[3] > 127).collect() };
+    let masks: Vec<Vec<bool>> = frames.iter().map(|f| solid(f)).collect();
+    struct Cand {
+        idx: usize,
+        score: usize,
+        pivot: (f32, f32),
+        a0: f32,
+        sweep: f32,
+        r_in: f32,
+        r_out: f32,
+        col: [f32; 3],
+    }
+    let mut best: Option<Cand> = None;
+    for i in 1..frames.len() {
+        let (a, b) = (&masks[i - 1], &masks[i]);
+        let area_b = b.iter().filter(|&&v| v).count();
+        if area_b < 20 {
+            continue;
+        }
+        // Figure box and shoulder pivot from the current frame.
+        let (mut top, mut bot, mut left, mut right) = (h, 0usize, w, 0usize);
+        for (k, &v) in b.iter().enumerate() {
+            if v {
+                let (x, y) = (k % w, k / w);
+                top = top.min(y);
+                bot = bot.max(y);
+                left = left.min(x);
+                right = right.max(x);
             }
         }
-    }
-    let r = radius.max(1) as usize;
-    let opened = box_morph(&box_morph(&swept, w, h, r, false), w, h, r, true);
-    let area = opened.iter().zip(&solid).filter(|(&o, &s)| o && !s).count();
-    if n == 0 || (area as f32) < (fig_area as f32) * min_frac {
-        return false;
-    }
-    // Light tint of what swept through (blade colour), 55% toward white.
-    let tint = |c: u64| -> u8 { ((c / n) as f32 * 0.45 + 255.0 * 0.55).round().min(255.0) as u8 };
-    let col = Rgba([tint(sum[0]), tint(sum[1]), tint(sum[2]), 255]);
-    for i in 0..w * h {
-        if opened[i] && !solid[i] {
-            frame.put_pixel((i % w) as u32, (i / w) as u32, col);
+        let fig_h = (bot - top + 1) as f32;
+        let r = ((fig_h / 80.0) as usize).clamp(1, 4);
+        let gone: Vec<bool> = a.iter().zip(b).map(|(&x, &y)| x && !y).collect();
+        let newp: Vec<bool> = a.iter().zip(b).map(|(&x, &y)| !x && y).collect();
+        let gone = box_morph(&box_morph(&gone, w, h, r, false), w, h, r, true);
+        let newp = box_morph(&box_morph(&newp, w, h, r, false), w, h, r, true);
+        let (ng, nn) = (gone.iter().filter(|&&v| v).count(), newp.iter().filter(|&&v| v).count());
+        let min_area = (area_b as f32 * 0.015) as usize;
+        if ng < min_area.max(4) || nn < min_area.max(4) {
+            continue;
+        }
+        // Torso column: median x of the figure in the middle band.
+        let band = (top + (fig_h * 0.30) as usize)..=(top + (fig_h * 0.60) as usize);
+        let mut xs: Vec<usize> = b.iter().enumerate().filter(|(k, &v)| v && band.contains(&(k / w))).map(|(k, _)| k % w).collect();
+        if xs.is_empty() {
+            continue;
+        }
+        xs.sort_unstable();
+        let pivot = (xs[xs.len() / 2] as f32, top as f32 + fig_h * 0.30);
+        let centroid = |m: &[bool]| -> (f32, f32) {
+            let (mut sx, mut sy, mut n) = (0f32, 0f32, 0f32);
+            for (k, &v) in m.iter().enumerate() {
+                if v {
+                    sx += (k % w) as f32;
+                    sy += (k / w) as f32;
+                    n += 1.0;
+                }
+            }
+            (sx / n, sy / n)
+        };
+        let (cg, cn) = (centroid(&gone), centroid(&newp));
+        let a0 = (cg.1 - pivot.1).atan2(cg.0 - pivot.0);
+        let a1 = (cn.1 - pivot.1).atan2(cn.0 - pivot.0);
+        let mut sweep = a1 - a0;
+        while sweep > std::f32::consts::PI {
+            sweep -= std::f32::consts::TAU;
+        }
+        while sweep < -std::f32::consts::PI {
+            sweep += std::f32::consts::TAU;
+        }
+        if sweep.abs() < 40f32.to_radians() {
+            continue;
+        }
+        let mut dists: Vec<f32> = newp
+            .iter()
+            .enumerate()
+            .filter(|(_, &v)| v)
+            .map(|(k, _)| (((k % w) as f32 - pivot.0).powi(2) + ((k / w) as f32 - pivot.1).powi(2)).sqrt())
+            .collect();
+        dists.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        let r_out = dists[(dists.len() * 95 / 100).min(dists.len() - 1)];
+        let r_in = (r_out * 0.40).max(dists[dists.len() / 10]).min(r_out * 0.8);
+        if r_out < fig_h * 0.2 {
+            continue;
+        }
+        let mut col = [0f32; 3];
+        for (k, &v) in newp.iter().enumerate() {
+            if v {
+                let p = frames[i].get_pixel((k % w) as u32, (k / w) as u32);
+                col[0] += p[0] as f32;
+                col[1] += p[1] as f32;
+                col[2] += p[2] as f32;
+            }
+        }
+        for c in col.iter_mut() {
+            *c /= nn as f32;
+        }
+        let score = ng + nn;
+        if best.as_ref().map_or(true, |c| score > c.score) {
+            best = Some(Cand { idx: i, score, pivot, a0, sweep, r_in, r_out, col });
         }
     }
-    true
+    let c = best?;
+    let toward = |t: f32| -> Rgba<u8> {
+        let m = |v: f32| (v * (1.0 - t) + 255.0 * t).round().clamp(0.0, 255.0) as u8;
+        Rgba([m(c.col[0]), m(c.col[1]), m(c.col[2]), 255])
+    };
+    let (fill, rim) = (toward(0.6), toward(0.15));
+    let rim_w = (c.r_out * 0.08).max(2.0);
+    let b = masks[c.idx].clone();
+    let f = &mut frames[c.idx];
+    let (x0, x1) = ((c.pivot.0 - c.r_out).max(0.0) as usize, ((c.pivot.0 + c.r_out) as usize).min(w - 1));
+    let (y0, y1) = ((c.pivot.1 - c.r_out).max(0.0) as usize, ((c.pivot.1 + c.r_out) as usize).min(h - 1));
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if b[y * w + x] {
+                continue;
+            }
+            let (dx, dy) = (x as f32 - c.pivot.0, y as f32 - c.pivot.1);
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > c.r_out {
+                continue;
+            }
+            let mut rel = dy.atan2(dx) - c.a0;
+            while rel > std::f32::consts::PI {
+                rel -= std::f32::consts::TAU;
+            }
+            while rel < -std::f32::consts::PI {
+                rel += std::f32::consts::TAU;
+            }
+            let t = rel / c.sweep; // 0 at the old angle, 1 at the new one
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            // Tapered crescent: thin at the start of the swing, full at the end.
+            let inner = c.r_out - (c.r_out - c.r_in) * t;
+            if d < inner {
+                continue;
+            }
+            f.put_pixel(x as u32, y as u32, if d > c.r_out - rim_w { rim } else { fill });
+        }
+    }
+    Some(c.idx)
 }
 
 pub fn remove_enclosed_pure_bg(img: &RgbaImage, key: Rgb, tol: i32) -> RgbaImage {
@@ -3624,33 +3736,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn swing_smear_paints_the_swept_arc_but_not_jitter() {
-        let body = |dx: u32| {
-            let mut f = RgbaImage::new(64, 64);
-            for y in 20..60 {
-                for x in (20 + dx)..(30 + dx) {
-                    f.put_pixel(x, y, Rgba([180, 30, 30, 255]));
+    fn swing_arc_draws_one_crescent_on_the_strike_frame() {
+        // Body column plus a blade line from the shoulder at `deg` (0 = right, -90 = up).
+        let frame = |deg: f32, jitter: u32| {
+            let mut f = RgbaImage::new(160, 160);
+            for y in 40..150 {
+                for x in (70 + jitter)..(84 + jitter) {
+                    f.put_pixel(x, y, Rgba([150, 30, 30, 255]));
+                }
+            }
+            let (px, py) = (77.0f32, 73.0f32);
+            for s in 0..60 {
+                for o in -2i32..=2 {
+                    let a = deg.to_radians();
+                    let x = px + a.cos() * s as f32 - a.sin() * o as f32;
+                    let y = py + a.sin() * s as f32 + a.cos() * o as f32;
+                    if (0.0..160.0).contains(&x) && (0.0..160.0).contains(&y) {
+                        f.put_pixel(x as u32, y as u32, Rgba([230, 200, 60, 255]));
+                    }
                 }
             }
             f
         };
-        let mut frame = body(0);
-        // In-betweens: body jitters by 1 px, blade sweeps a big block to the right.
-        let mut b1 = body(1);
-        for y in 10..22 {
-            for x in 32..58 {
-                b1.put_pixel(x, y, Rgba([230, 140, 40, 255]));
-            }
-        }
-        assert!(add_motion_smear(&mut frame, &[b1, body(1)], 2, 0.05));
-        let p = frame.get_pixel(45, 15);
-        assert_eq!(p[3], 255);
-        assert!(p[0] > 230 && p[2] > 130, "light tint of the blade: {p:?}");
-        // The 1 px jitter sliver next to the body is not smeared.
-        assert_eq!(frame.get_pixel(30, 40)[3], 0);
-        // Tiny motion only: no smear.
-        let mut still = body(0);
-        assert!(!add_motion_smear(&mut still, &[body(1)], 2, 0.05));
+        // windup (blade up), strike (blade forward-down), recover (blade forward-down, 1 px jitter)
+        let mut frames = vec![frame(-100.0, 0), frame(35.0, 0), frame(35.0, 1)];
+        let idx = add_swing_arc(&mut frames);
+        assert_eq!(idx, Some(1));
+        // Arc passes through "forward and up" (about -30 deg) at a good radius.
+        let a = (-30f32).to_radians();
+        let (x, y) = (77.0 + a.cos() * 40.0, 73.0 + a.sin() * 40.0);
+        let p = frames[1].get_pixel(x as u32, y as u32);
+        assert_eq!(p[3], 255, "crescent at forward-up");
+        assert!(p[0] > 200 && p[2] > 150, "light blade tint {p:?}");
+        // Nothing behind the back (left of the body) and recover frame untouched.
+        assert_eq!(frames[1].get_pixel(20, 73)[3], 0);
+        assert_eq!(frames[2], frame(35.0, 1));
+        // Small moves: no arc.
+        let mut still = vec![frame(30.0, 0), frame(35.0, 1)];
+        assert_eq!(add_swing_arc(&mut still), None);
     }
 
     #[test]

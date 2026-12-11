@@ -373,7 +373,14 @@ pub fn resolve_anim_anchor(anchor: &str, style: &str, motion: &str) -> &'static 
                 "fireball", "ghost", "wing", "wings", "winged", "spell",
                 "vfx", "aura", "projectile",
             ];
-            if words.iter().any(|w| FLOATING_WORDS.contains(w)) {
+            // A character casting a spell or channeling an orb stays on the
+            // ground (GPU test: cast frames floated ~10 px above the baseline).
+            const EFFECT_ONLY: &[&str] = &["orb", "orbs", "fireball", "spell", "aura", "projectile", "vfx"];
+            let grounded_actor = matches!(style, "character" | "creature" | "");
+            if words
+                .iter()
+                .any(|w| FLOATING_WORDS.contains(w) && !(grounded_actor && EFFECT_ONLY.contains(w)))
+            {
                 "center"
             } else {
                 "bottom_center"
@@ -967,7 +974,9 @@ pub fn character_motion_steps(m_low: &str, view: &str) -> Option<String> {
     } else if w(&["idle", "breathing", "breathe", "stance"]) && !w(&["attack", "slash", "cast", "jump"]) {
         "stands in a relaxed ready stance, breathing gently: the chest rises and falls slowly, a slight sway of the head and weapon, feet planted in place. Same outfit throughout. Seamless loop.".to_string()
     } else if w(&["channel", "channeling", "channelling", "concentrate", "concentrating", "meditate", "meditating"]) {
-        "keeps channeling magic: both hands held up in front of the chest with a glowing orb of energy swirling between the palms, the glow pulsing brighter and dimmer, hair and clothes stirring gently in the magic wind, feet planted. Same outfit throughout. Seamless loop.".to_string()
+        // GPU test: "both hands ... orb" lit the whole armour orange; this
+        // keeps the outfit's colours and a small orb.
+        "stands with feet planted and channels magic: a small glowing orb floats in front of the chest and pulses brighter and dimmer while hair and clothes stir in a magic wind. Lighting and colours of the outfit stay unchanged. Same outfit throughout. Seamless loop.".to_string()
     } else if w(&["cast", "casting", "spell", "magic", "fireball", "conjure"]) {
         format!("performs one spell cast: first they draw both hands back to the chest, a small glow gathering between the palms; then they thrust both hands forward {toward} releasing a bright burst of magic; finally they lower their hands back to a ready stance. Both feet stay planted, same outfit throughout.")
     } else if w(&["jump", "jumping", "leap", "leaping", "hop"]) {
@@ -975,7 +984,8 @@ pub fn character_motion_steps(m_low: &str, view: &str) -> Option<String> {
     } else if w(&["land", "landing", "lands"]) {
         "lands from a high jump: first they are just above the ground with legs bent and arms raised for balance; then their feet hit the ground and they drop into a deep crouch absorbing the impact, a small puff of dust at the feet; finally they straighten back up to the starting stance. Same outfit throughout.".to_string()
     } else if w(&["dodge", "dodging", "evade", "evading", "backstep", "sidestep"]) {
-        format!("performs one quick dodge: first they crouch slightly; then they hop quickly backward {away} a short step, leaning back with arms pulled in; then they land lightly on both feet; finally they step back to the starting spot in a ready stance. Same outfit throughout.")
+        // GPU test: the first wording made the knight swing and lunge.
+        format!("performs one quick backward dodge: they lean their upper body back and hop a short step backward {away}, the weapon held upright close to the chest and never swung; they land on both feet in a low crouch; then they straighten back up into the starting stance. Still facing right the whole time, same outfit throughout.")
     } else if w(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) {
         "crouches down: first they bend their knees and lower into a low crouch, back bent and head lowered, weapon held close to the body; they hold the crouch for a moment; finally they rise back up to the starting stance. Same outfit throughout.".to_string()
     } else if w(&["hurt", "hit", "recoil", "stagger", "damage", "damaged"]) {
@@ -1434,8 +1444,8 @@ mod tests {
         let w = build_video_prompt_ex("knight", "walking with sword", 24, "16bit", "character", "side", true, "auto", "");
         assert!(w.contains("walks in place") && w.contains("Seamless loop"));
         for (m, want) in [
-            ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "hop quickly backward to the left"),
-            ("crouch", "low crouch"), ("channeling", "glowing orb"), ("casting a fireball", "thrust both hands forward toward the right"),
+            ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "hop a short step backward to the left"),
+            ("crouch", "low crouch"), ("channeling", "small glowing orb"), ("casting a fireball", "thrust both hands forward toward the right"),
             ("hurt", "jolts backward"), ("idle", "breathing gently"), ("attacking: fires glowing emerald arrow", ""),
         ] {
             let p = build_video_prompt_ex("ranger", m, 24, "16bit", "character", "side", true, "auto", "");

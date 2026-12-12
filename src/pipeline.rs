@@ -3069,7 +3069,7 @@ pub fn pick_video_keyframe_indices(
 /// Deepens a shallow crouch: Wan keeps a chibi body and only bends the
 /// knees a little (82-88% of standing height, GPU rounds 6-9), while a
 /// long-legged character drops to 69%. When the deepest frame dips less
-/// than 25%, the lower body (below the chest, the bottom 60% of the frame)
+/// than 25%, the lower body (below the head, the bottom half of the frame)
 /// of every lowered frame is squashed toward the feet so the deepest
 /// reaches a 30% dip. Squashing the whole figure flattened the head, helmet
 /// and face (GPU round 14). Frame 0 is the standing anchor. Pieces are
@@ -3092,7 +3092,9 @@ pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
             continue;
         }
         let target = (h0 * (1.0 - gain * d)).round() as u32;
-        let top_h = (h as f32 * 0.4).round() as u32;
+        // Chibi heads reach ~45% down a lowered frame: a 40% split cut into
+        // the elf's face (GPU round 15).
+        let top_h = (h as f32 * 0.5).round() as u32;
         let bot_h = h - top_h;
         let new_bot = target.saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
         let top = imageops::crop_imm(img, 0, 0, w, top_h).to_image();
@@ -3143,7 +3145,9 @@ pub fn exaggerate_run(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) -> b
             .iter()
             .filter_map(|(img, _)| {
                 let h = img.height();
-                let head = band_mx(img, 0, (h as f32 * 0.2) as u32)?;
+                // Skip the top rows: a plume or hat tail curling back read
+                // as a backward lean (GPU round 15).
+                let head = band_mx(img, (h as f32 * 0.06) as u32, (h as f32 * 0.24) as u32)?;
                 let hip = band_mx(img, (h as f32 * 0.5) as u32, (h as f32 * 0.65) as u32)?;
                 Some(((head - hip) * f).atan2(h as f32 * 0.42).to_degrees())
             })
@@ -3151,7 +3155,7 @@ pub fn exaggerate_run(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) -> b
         leans.sort_by(|a, b| a.total_cmp(b));
         let lean = leans.get(leans.len() / 2).copied().unwrap_or(0.0);
         if lean < 9.0 {
-            let t = (12.0 - lean.max(0.0)).to_radians().tan();
+            let t = (12.0 - lean).min(18.0).to_radians().tan();
             for (img, _) in pieces.iter_mut() {
                 let (w, h) = img.dimensions();
                 let extra = ((h.saturating_sub(1)) as f32 * t).ceil() as u32;

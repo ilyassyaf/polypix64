@@ -344,7 +344,7 @@ Legend: `[ ]` Pending · `[/]` In Progress · `[x]` Done
 - **Downloads**: Krea 2 Turbo Q4_K_S GGUF (7.5 GB), Qwen3-VL-4B fp8 (5.2 GB), Qwen-Image VAE, and the `e-n-v-y/Krea-2-Pixel-Art` 64 px and 32 px LoRAs as optional catalog entries.
 - **Verification**: `cargo test --locked` (209 unit/server tests + 1 + 2 CLI tests), `node --test tests/*.test.mjs` (39/39), CI on macOS, Ubuntu and Windows, and 17 rounds of real ComfyUI runs on an RTX 4060 Laptop GPU (knight and elf anchors, Wan 2.2 idle, walk, run, jump, landing, dodge, crouch, hurt, channel, cast and slash).
 
-## Unreleased — Steadier Dodge & Cast
+## v1.12.1 — Steadier Wan 2.2 Dodge & Cast
 
 ### Wan 2.2 dodge and cast across seeds
 - **Return lock** (`StudioService::animate_video`): one-shot dodge and cast (`prompt::is_return_move`) run Wan's first-last-frame mode with the start plate as the end frame (`meta.return_lock`), so the weapon and stance come back. GPU round 18: casts kept the sword in every frame on 6 of 6 clips (one earlier cast lost it).

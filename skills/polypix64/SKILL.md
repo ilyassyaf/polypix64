@@ -73,7 +73,7 @@ When the user asks for a playable 2D character with multiple animations:
    - `flip_east`: `true` if West/East symmetry is acceptable for speed.
    - `use_video_for_walk`: `true` (uses Wan 2.2 / Seedance video for fluid walk strides).
    - `layout_guide`: `true` (uses a 3×2 / 4×2 cell layout template for crisp Idle sheets).
-   - `attack_mode`: `"video"` (default) animates attack / cast / hurt with Wan 2.2 image-to-video from the anchor (8+ frames, plays once, falls back to the layout sheet on error); `"keyposes"` draws them from authored key-pose skeletons through the Fun ControlNet; `"sheet"` uses the layout sheet. In video mode crouch and run are built around a posed still (deep crouch / leaning mid-stride drawn with the key-pose ControlNet); `animate_sprite` takes the same `pose_start` (`crouch` or `run`).
+   - `attack_mode`: `"video"` (default) animates attack / cast / hurt with Wan 2.2 image-to-video from the anchor (8+ frames, plays once, falls back to the layout sheet on error); `"keyposes"` draws them from authored key-pose skeletons through the Fun ControlNet; `"sheet"` uses the layout sheet. In video mode a shallow crouch is squashed deeper and an upright run gets a forward lean and bounce after Wan. `animate_sprite` can also build crouch or run around a posed still (`pose_start`: `crouch` or `run`, drawn with the key-pose ControlNet), though that can change the character's look.
    - `grid_guide`: `true` (applies pixel-grid discipline to the neutral anchor).
 2. Read the returned `index_json_url` / `zip_url` and wire the sheets into your game engine.
 

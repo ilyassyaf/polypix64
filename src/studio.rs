@@ -3342,21 +3342,14 @@ impl StudioService {
                 &s.prompt_suffix,
             );
             let control_image = Some(self.comfy.upload_image(pipeline::encode(&control)?, None).await?);
-            // Guide: only the anchor's head and torso, at the skeleton's
-            // standing scale, moved to where the pose puts the head; the leg
-            // area stays key colour. The whole standing anchor as the guide
-            // made the pass fit the folded legs inside the standing height
-            // (GPU round 12), and no guide lost the character (round 10).
+            // Guide: the whole anchor at the skeleton's standing scale and
+            // feet. No guide lost the character (GPU round 10); only the head
+            // and torso lost the legs, helmet and cape (round 13).
             let mut guide = RgbaImage::from_pixel(GEN, GEN, Rgba([bg[0], bg[1], bg[2], 255]));
             let gk = unit / hero.height().max(1) as f32;
             let (gw, gh) = (((hero.width() as f32 * gk).round() as u32).max(1), (unit.round() as u32).max(1));
             let g = image::imageops::resize(hero, gw, gh, image::imageops::FilterType::Lanczos3);
-            let upper = image::imageops::crop_imm(&g, 0, 0, gw, ((gh as f32) * 0.55) as u32).to_image();
-            let (sx, sy) = poses::pose_head_top(&poses::standing_pose(), view);
-            let (hx, hy) = poses::pose_head_top(&key, view);
-            let gx = (GEN as f32 - gw as f32) / 2.0 + (hx - sx) * unit;
-            let gy = GEN as f32 * 0.94 - gh as f32 + (hy - sy) * unit;
-            image::imageops::overlay(&mut guide, &upper, gx.round() as i64, gy.round() as i64);
+            image::imageops::overlay(&mut guide, &g, (GEN as i64 - gw as i64) / 2, (GEN as f32 * 0.94) as i64 - gh as i64);
             passes.push(guide.clone());
             passes.push(control.clone());
             let out = self
@@ -3423,14 +3416,14 @@ impl StudioService {
         if fig.width() < 3 || fig.height() < 3 {
             bail!("No figure found in the pose still");
         }
-        // The pass draws the character at the guide's (anchor's) scale, so the
-        // head keeps its size while the legs fold; sizing the whole figure to
-        // the pose ratio read as the knight shrinking (GPU round 11). Clamp
-        // around the pose ratio: without a guide a crouch came out 126% tall
-        // (round 10).
+        // Sized to the pose's height ratio: the pass draws the figure as tall
+        // as its guide whatever the pose (126% without a guide in round 10,
+        // 89-100% with the standing anchor in round 12). This was the best
+        // GPU result (round 11: 69% crouch, leaning knight run), though the
+        // crouch reads a little like shrinking.
         let want = poses::pose_height_ratio(&key, view);
         let drawn = fig.height() as f32 / unit;
-        let ratio = drawn.clamp(want - 0.1, (want + 0.2).min(1.0));
+        let ratio = want;
         tracing::info!("pose still {pose}: drawn {drawn:.2} of standing, wanted {want:.2}, used {ratio:.2}");
         let fig_scale = pl.h as f32 * ratio / fig.height() as f32;
         let plate = pipeline::place_pose_on_plate(&fig, fig_scale, px, sz, cx, ground, bg);
@@ -7288,9 +7281,10 @@ impl StudioService {
                         init_bytes: Some(anchor_bytes.clone()),
                         source_asset_id: anchor_id.clone(),
                         body_px: anchor_body_px,
-                        // Chibi crouches and runs stay shallow and upright from a
-                        // standing anchor: build them around a posed still.
-                        pose_start: pack_pose_still(&motion),
+                        // Posed stills stay opt-in: in GPU rounds 10-13 they traded
+                        // the character's look for the pose. Chibi crouches and runs
+                        // are exaggerated in the packer instead.
+                        pose_start: None,
                         image_model: req.image_model.clone(),
                         // One-shot moves play once and end back at the ready stance.
                         loop_anim: looping,
@@ -8450,8 +8444,19 @@ fn pack_video_selection_scaled(
                     | "collapse" | "fall" | "falling" | "slide" | "roll" | "rolling"
             )
         });
+    // Chibi crouches and runs come out shallow from Wan (GPU rounds 6-9):
+    // exaggerate them after keying.
+    let mut pieces_pos = pieces_pos;
+    let has_w = |ws: &[&str]| m_low.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| ws.contains(&w));
+    if has_w(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) && !is_jump {
+        pipeline::deepen_crouch(&mut pieces_pos);
+    }
+    let run_bounce = has_w(&["run", "running", "sprint", "sprinting", "dash"])
+        && !is_jump
+        && !is_destroy
+        && pipeline::exaggerate_run(&mut pieces_pos, facing);
     let norm_h = stabilize && !is_jump && !is_destroy && !posture_change;
-    let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, is_jump, 2);
+    let pieces = pipeline::stabilize_frames_with_elevations(&pieces_pos, norm_h, eff_anchor, is_jump || run_bounce, 2);
 
     let (out_frames, fixed) = finalize_anim_frames_scaled(
         pieces,
@@ -8486,19 +8491,6 @@ mod directions_tests;
 #[cfg(test)]
 mod revision_tests;
 
-
-/// Posed still a pack move is built around (see `VideoReq::pose_start`).
-fn pack_pose_still(motion: &str) -> Option<String> {
-    let m = motion.to_ascii_lowercase();
-    let has = |ws: &[&str]| m.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| ws.contains(&w));
-    if has(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) {
-        Some("crouch".into())
-    } else if has(&["run", "running", "sprint", "sprinting"]) && !has(&["walk", "walking"]) {
-        Some("run".into())
-    } else {
-        None
-    }
-}
 
 /// Place `b` right after `a` (unlike `pipeline::strip`, widths may differ).
 fn hcat(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
@@ -8950,9 +8942,6 @@ mod tests {
         // Unknown poses are ignored.
         let slash = studio.animate_video(req("slash", "slash", false)).await.unwrap();
         assert!(slash["pose_start"].is_null());
-        assert_eq!(pack_pose_still("crouch down"), Some("crouch".into()));
-        assert_eq!(pack_pose_still("running"), Some("run".into()));
-        assert_eq!(pack_pose_still("idle breathing"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

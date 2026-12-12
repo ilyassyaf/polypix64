@@ -1700,17 +1700,29 @@ pub fn reattach_near(raw: &RgbaImage, keyed: &RgbaImage, key: Rgb, tol: u32, min
     let same_size = raw.dimensions() == keyed.dimensions();
     let tol_sq = (tol * tol) as i32;
     let mut out = keyed.clone();
+    let touches_main = |c: &[(usize, usize)]| c.iter().any(|&(x, y)| d_main[y * wu + x] <= r);
+    // Pieces to re-join: at least near_ratio of the body and by it.
+    let near: Vec<&Vec<(usize, usize)>> = comps[1..]
+        .iter()
+        .filter(|c| (c.len() as f32) < max_len as f32 * min_ratio && c.len() as f32 >= max_len as f32 * near_ratio && touches_main(c))
+        .collect();
+    let near_px: Vec<(usize, usize)> = near.iter().flat_map(|c| c.iter().copied()).collect();
+    let d_near = dist_from(&near_px);
+    // Drop the rest first, except a small piece lying between the body and a
+    // re-joined piece: the elf's gold crossguard keys out as its own 170-260
+    // px piece, and dropping it after the bridge ran through it opened the
+    // gap again (round 24).
     for c in comps.iter().skip(1) {
-        if c.len() as f32 >= max_len as f32 * min_ratio {
-            continue;
-        }
-        let near = c.len() as f32 >= max_len as f32 * near_ratio && c.iter().any(|&(x, y)| d_main[y * wu + x] <= r);
-        if !near {
+        let big = c.len() as f32 >= max_len as f32 * min_ratio;
+        let is_near = near.iter().any(|n| std::ptr::eq(*n, c));
+        let between = c.iter().any(|&(x, y)| d_main[y * wu + x] <= r && d_near[y * wu + x] <= r);
+        if !big && !is_near && !between {
             for &(x, y) in c {
                 out.put_pixel(x as u32, y as u32, Rgba([0, 0, 0, 0]));
             }
-            continue;
         }
+    }
+    for c in near {
         if !same_size {
             continue;
         }
@@ -4393,6 +4405,19 @@ mod tests {
         assert_eq!(*g.get_pixel(61, 40), Rgba([150, 185, 195, 255]), "joined in the blade's colour");
         let gm = components(&g.pixels().map(|p| p[3] > 0).collect::<Vec<_>>(), 100, 100);
         assert_eq!(gm.len(), 1);
+        // A small crossguard piece touching hand and blade is kept, not
+        // dropped as debris after the join check ran through it.
+        let mut cg = gap.clone();
+        let gold = Rgba([200, 160, 40, 255]);
+        let mut raw3 = raw2.clone();
+        for (x, y) in [(60, 41), (61, 41), (60, 42), (61, 42)] {
+            cg.put_pixel(x, y, gold);
+            raw3.put_pixel(x, y, gold);
+        }
+        let k3 = reattach_near(&raw3, &cg, key, 68, 0.12, 0.02);
+        assert_eq!(*k3.get_pixel(61, 41), gold);
+        let m3 = components(&k3.pixels().map(|p| p[3] > 0).collect::<Vec<_>>(), 100, 100);
+        assert_eq!(m3.len(), 1);
     }
 
     #[test]

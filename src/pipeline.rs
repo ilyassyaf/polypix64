@@ -200,6 +200,341 @@ pub fn remove_enclosed_bg(
     out
 }
 
+/// Loose "still looks like the plate" test for saturated chroma plates, used
+/// only on regions the border flood can't reach (gaps between legs, under an
+/// arm). Wan mixes the plate with nearby colours there, e.g. magenta plate +
+/// green elf gave (219, 90, 138), which the strict key rule rejects.
+fn chroma_tinted(px: Rgb, key: Rgb) -> bool {
+    let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
+    let (kr, kg, kb) = (key[0] as i32, key[1] as i32, key[2] as i32);
+    if kg > kr.max(kb) + 60 {
+        // green plate
+        g >= 90 && g - r.max(b) >= 40
+    } else if kr.min(kb) > kg + 60 {
+        // magenta plate
+        r.min(b) >= 90 && r.min(b) - g >= 40 && (r - b).abs() <= 95
+    } else if kg.min(kb) > kr + 60 {
+        // cyan / blue plate
+        b >= 110 && g.min(b) - r >= 50
+    } else {
+        false
+    }
+}
+
+/// Greys pale pixels that carry the plate's hue: dust, smoke and
+/// highlights that Wan mixed with the plate keep a pale key tint after
+/// keying (pale cyan dust on a landing, GPU round 7). Only pale pixels
+/// (luma >= 140) are touched, so the figure's saturated colours stay; the
+/// key is picked to contrast with the figure.
+pub fn despill_pale(img: &mut RgbaImage, key: Rgb) {
+    let (kr, kg, kb) = (key[0] as i32, key[1] as i32, key[2] as i32);
+    for p in img.pixels_mut() {
+        if p[3] == 0 {
+            continue;
+        }
+        let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        if 299 * r + 587 * g + 114 * b < 140_000 {
+            continue;
+        }
+        if kg > kr.max(kb) + 60 {
+            if g - r.max(b) >= 25 {
+                p[1] = r.max(b) as u8;
+            }
+        } else if kr.min(kb) > kg + 60 {
+            if r.min(b) - g >= 25 {
+                p[0] = r.min(g) as u8;
+                p[2] = b.min(g) as u8;
+            }
+        } else if kg.min(kb) > kr + 60 && g.min(b) - r >= 25 {
+            p[1] = g.min(r) as u8;
+            p[2] = b.min(r) as u8;
+        }
+    }
+}
+
+/// Removes enclosed opaque components that are tinted like a saturated
+/// chroma plate. Components touching the image edge are left alone (the
+/// border flood already handled what it could), as are huge ones.
+pub fn remove_enclosed_chroma(img: &RgbaImage, key: Rgb, max_frac: f32) -> RgbaImage {
+    let mut out = img.clone();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w < 3 || h < 3 {
+        return out;
+    }
+    let total = w * h;
+    let max_area = ((total as f32) * max_frac) as usize;
+    let cand: Vec<bool> = img
+        .pixels()
+        .map(|p| p[3] > 0 && chroma_tinted([p[0], p[1], p[2]], key))
+        .collect();
+    if !cand.iter().any(|&c| c) {
+        return out;
+    }
+    let mut visited = vec![false; total];
+    let mut q = VecDeque::new();
+    for start in 0..total {
+        if visited[start] || !cand[start] {
+            continue;
+        }
+        visited[start] = true;
+        q.push_back(start);
+        let mut comp = Vec::new();
+        let mut touches_edge = false;
+        while let Some(i) = q.pop_front() {
+            comp.push(i);
+            let (x, y) = (i % w, i / w);
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                touches_edge = true;
+            }
+            let mut push = |j: usize| {
+                if !visited[j] && cand[j] {
+                    visited[j] = true;
+                    q.push_back(j);
+                }
+            };
+            if x > 0 { push(i - 1); }
+            if x + 1 < w { push(i + 1); }
+            if y > 0 { push(i - w); }
+            if y + 1 < h { push(i + w); }
+        }
+        if !touches_edge && comp.len() >= 4 && comp.len() <= max_area {
+            for i in comp {
+                out.put_pixel((i % w) as u32, (i / w) as u32, Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
+fn box_morph(mask: &[bool], w: usize, h: usize, r: usize, dilate: bool) -> Vec<bool> {
+    // Separable square min (erode) / max (dilate).
+    let pass = |src: &[bool], horizontal: bool| -> Vec<bool> {
+        let mut out = vec![false; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let (lo, hi, fixed) = if horizontal { (x.saturating_sub(r), (x + r).min(w - 1), y) } else { (y.saturating_sub(r), (y + r).min(h - 1), x) };
+                let mut acc = !dilate;
+                for t in lo..=hi {
+                    let v = if horizontal { src[fixed * w + t] } else { src[t * w + fixed] };
+                    if dilate && v {
+                        acc = true;
+                        break;
+                    }
+                    if !dilate && !v {
+                        acc = false;
+                        break;
+                    }
+                }
+                out[y * w + x] = acc;
+            }
+        }
+        out
+    };
+    let a = pass(mask, true);
+    pass(&a, false)
+}
+
+/// Blade of a figure in one frame: the largest bright patch outside the
+/// clip's body core (pixels opaque in most frames), so the cape, plume, hat
+/// and backpack never count. The earlier "farthest pixel from the shoulder"
+/// tip hit those on 13 of 32 frames, and a feet box hid low strikes (GPU
+/// round 6). Returns (hilt, tip, colour): the hilt is the patch point
+/// nearest the core's centre, so it follows the hands; the tip is the patch
+/// point farthest from the hilt.
+fn blade_segment(
+    frame: &RgbaImage,
+    m: &[bool],
+    core: &[bool],
+    core_c: (f32, f32),
+    w: usize,
+    min_len: f32,
+) -> Option<((f32, f32), (f32, f32), [f32; 3])> {
+    let luma = |p: &Rgba<u8>| 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+    let mut ls: Vec<f32> = frame.pixels().zip(m).filter(|(_, &v)| v).map(|(p, _)| luma(p)).collect();
+    if ls.is_empty() {
+        return None;
+    }
+    ls.sort_by(|a, b| a.total_cmp(b));
+    let med = ls[ls.len() / 2];
+    let h = m.len() / w;
+    let cand: Vec<bool> = frame
+        .pixels()
+        .enumerate()
+        .map(|(k, p)| m[k] && !core[k] && luma(p) >= med)
+        .collect();
+    let mut seen = vec![false; cand.len()];
+    let mut best: Option<(usize, (f32, f32), (f32, f32), [f32; 3])> = None;
+    for s in 0..cand.len() {
+        if !cand[s] || seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let mut comp = vec![s];
+        let mut i = 0;
+        while i < comp.len() {
+            let (cx, cy) = ((comp[i] % w) as i64, (comp[i] / w) as i64);
+            i += 1;
+            for dy in -1..=1i64 {
+                for dx in -1..=1i64 {
+                    let (nx, ny) = (cx + dx, cy + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                        continue;
+                    }
+                    let n = ny as usize * w + nx as usize;
+                    if cand[n] && !seen[n] {
+                        seen[n] = true;
+                        comp.push(n);
+                    }
+                }
+            }
+        }
+        if comp.len() < 6 || best.as_ref().is_some_and(|b| b.0 >= comp.len()) {
+            continue;
+        }
+        let pt = |k: usize| ((k % w) as f32, (k / w) as f32);
+        let d2 = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2);
+        let hilt = comp.iter().map(|&k| pt(k)).min_by(|a, b| d2(*a, core_c).total_cmp(&d2(*b, core_c)))?;
+        let tip = comp.iter().map(|&k| pt(k)).max_by(|a, b| d2(*a, hilt).total_cmp(&d2(*b, hilt)))?;
+        if d2(hilt, tip).sqrt() < min_len {
+            continue;
+        }
+        let mut col = [0f32; 3];
+        for &k in &comp {
+            let p = frame.get_pixel((k % w) as u32, (k / w) as u32);
+            for c in 0..3 {
+                col[c] += p[c] as f32 / comp.len() as f32;
+            }
+        }
+        best = Some((comp.len(), hilt, tip, col));
+    }
+    best.map(|(_, a, b, c)| (a, b, c))
+}
+
+/// Pixel-art swing smear on the strike frame: the picked frame where the
+/// blade goes from raised (or behind) to level/low in front, swinging
+/// clockwise (down and forward) as seen facing right. Draws a hollow tapered
+/// crescent around the hilt from the previous blade angle to the current
+/// one, only on transparent pixels, in a light tint of the blade with a
+/// darker rim. `facing`: +1 right, -1 left, `None` infers it from the
+/// strike. Returns the smeared frame index.
+pub fn add_swing_arc(frames: &mut [RgbaImage], facing: Option<f32>) -> Option<usize> {
+    let n = frames.len();
+    if n < 3 {
+        return None;
+    }
+    let (w, h) = (frames[0].width() as usize, frames[0].height() as usize);
+    if w < 8 || h < 8 || frames.iter().any(|f| f.width() as usize != w || f.height() as usize != h) {
+        return None;
+    }
+    let masks: Vec<Vec<bool>> = frames.iter().map(|f| f.pixels().map(|p| p[3] > 127).collect()).collect();
+    // Standing height from the first frame (the anchor's ready stance).
+    let body_h = {
+        let rows: Vec<usize> = masks[0].iter().enumerate().filter(|(_, &v)| v).map(|(k, _)| k / w).collect();
+        match (rows.iter().min(), rows.iter().max()) {
+            (Some(&t), Some(&b)) => (b - t + 1) as f32,
+            _ => return None,
+        }
+    };
+    if body_h < 8.0 {
+        return None;
+    }
+    // Body core: opaque in over 70% of the frames.
+    let mut core = vec![false; w * h];
+    let (mut sx, mut sy, mut cn) = (0f32, 0f32, 0f32);
+    for (k, c) in core.iter_mut().enumerate() {
+        let cnt = masks.iter().filter(|m| m[k]).count();
+        if cnt * 10 > n * 7 {
+            *c = true;
+            sx += (k % w) as f32;
+            sy += (k / w) as f32;
+            cn += 1.0;
+        }
+    }
+    if cn == 0.0 {
+        return None;
+    }
+    let core_c = (sx / cn, sy / cn);
+    let segs: Vec<_> = frames
+        .iter()
+        .zip(&masks)
+        .map(|(f, m)| blade_segment(f, m, &core, core_c, w, body_h * 0.15))
+        .collect();
+    let mut pick: Option<(usize, f32, f32, f32)> = None; // (frame, a0 screen, sweep screen, score)
+    for i in 1..n {
+        let (Some((h0, t0, _)), Some((h1, t1, _))) = (segs[i - 1], segs[i]) else { continue };
+        let f = facing.unwrap_or(if t1.0 >= h1.0 { 1.0 } else { -1.0 });
+        // "Facing right" angles: 0 forward, -90 up, +90 down.
+        let (b0, b1) = ((t0.1 - h0.1).atan2((t0.0 - h0.0) * f), (t1.1 - h1.1).atan2((t1.0 - h1.0) * f));
+        let raised_or_behind = b0.sin() < -0.3 || b0.cos() < 0.0;
+        let low_in_front = b1 >= (-30f32).to_radians() && b1 <= 75f32.to_radians();
+        // Clockwise sweep; the windup and recovery go the other way.
+        let sweep = (b1 - b0).rem_euclid(std::f32::consts::TAU);
+        if !(raised_or_behind && low_in_front && (40f32.to_radians()..=240f32.to_radians()).contains(&sweep)) {
+            continue;
+        }
+        let len = ((t1.0 - h1.0).powi(2) + (t1.1 - h1.1).powi(2)).sqrt();
+        let score = sweep * len;
+        if pick.is_none_or(|p| score > p.3) {
+            let a0 = (t0.1 - h0.1).atan2(t0.0 - h0.0);
+            pick = Some((i, a0, sweep * f, score));
+        }
+    }
+    let (idx, a0, sweep, _) = pick?;
+    let (pivot, tip, col) = segs[idx]?;
+    // Draw at least a 120 degree swoosh ending at the blade: the previous
+    // pick often already has the blade raised forward, and the true 55-70
+    // degree step read as a hook hanging off the tip (GPU round 7).
+    let min_sweep = 120f32.to_radians();
+    let (a0, sweep) = if sweep.abs() < min_sweep {
+        let s = min_sweep * sweep.signum();
+        (a0 + sweep - s, s)
+    } else {
+        (a0, sweep)
+    };
+    let r_out = ((tip.0 - pivot.0).powi(2) + (tip.1 - pivot.1).powi(2)).sqrt() + 1.0;
+    let thick = r_out * 0.35;
+    let toward = |t: f32| -> Rgba<u8> {
+        let m = |v: f32| (v * (1.0 - t) + 255.0 * t).round().clamp(0.0, 255.0) as u8;
+        Rgba([m(col[0]), m(col[1]), m(col[2]), 255])
+    };
+    let (fill, rim) = (toward(0.6), toward(0.15));
+    let rim_w = (r_out * 0.07).max(2.0);
+    let solid = &masks[idx];
+    let f = &mut frames[idx];
+    let (x0, x1) = ((pivot.0 - r_out).max(0.0) as usize, ((pivot.0 + r_out) as usize).min(w - 1));
+    let (y0, y1) = ((pivot.1 - r_out).max(0.0) as usize, ((pivot.1 + r_out) as usize).min(h - 1));
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if solid[y * w + x] {
+                continue;
+            }
+            let (dx, dy) = (x as f32 - pivot.0, y as f32 - pivot.1);
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > r_out {
+                continue;
+            }
+            let mut rel = dy.atan2(dx) - a0;
+            while rel - sweep / 2.0 > std::f32::consts::PI {
+                rel -= std::f32::consts::TAU;
+            }
+            while rel - sweep / 2.0 < -std::f32::consts::PI {
+                rel += std::f32::consts::TAU;
+            }
+            let t = rel / sweep; // 0 at the previous blade angle, 1 at the current one
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            // Hollow, tapered: thin where the swing starts, thickest at the blade.
+            if d < r_out - thick * t {
+                continue;
+            }
+            f.put_pixel(x as u32, y as u32, if d > r_out - rim_w { rim } else { fill });
+        }
+    }
+    Some(idx)
+}
+
 pub fn remove_enclosed_pure_bg(img: &RgbaImage, key: Rgb, tol: i32) -> RgbaImage {
     let (w, h) = img.dimensions();
     if w < 4 || h < 4 {
@@ -2439,24 +2774,32 @@ pub fn prepare_wan_start_plate_with_bg(
     if clean.width() == 0 || clean.height() == 0 {
         return plate;
     }
+    let pl = wan_plate_placement(clean.width(), clean.height(), sz, anchor, fill_ratio);
+    let filter = if pl.scale < 1.0 { FilterType::Lanczos3 } else { FilterType::Nearest };
+    let resized = imageops::resize(&clean, pl.w, pl.h, filter);
+    imageops::overlay(&mut plate, &resized, pl.x, pl.y);
+    plate
+}
+
+/// Where `prepare_wan_start_plate_with_bg` puts a trimmed `w x h` sprite on
+/// an `sz` plate: scaled size, top-left corner and the scale (whole numbers
+/// when enlarging, so pixel art stays crisp).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlatePlacement {
+    pub w: u32,
+    pub h: u32,
+    pub x: i64,
+    pub y: i64,
+    pub scale: f32,
+}
+
+pub fn wan_plate_placement(w: u32, h: u32, sz: u32, anchor: &str, fill_ratio: f32) -> PlatePlacement {
     let ratio = fill_ratio.clamp(0.25, 0.90);
     let target = (sz as f32 * ratio).round().max(16.0);
-    let scale = (target / clean.width().max(1) as f32).min(target / clean.height().max(1) as f32);
-    let (nw, nh, filter) = if scale < 1.0 {
-        (
-            ((clean.width() as f32 * scale).round() as u32).max(1),
-            ((clean.height() as f32 * scale).round() as u32).max(1),
-            FilterType::Lanczos3,
-        )
-    } else {
-        let int_scale = scale.floor().max(1.0);
-        (
-            ((clean.width() as f32 * int_scale).round() as u32).max(1),
-            ((clean.height() as f32 * int_scale).round() as u32).max(1),
-            FilterType::Nearest,
-        )
-    };
-    let resized = imageops::resize(&clean, nw, nh, filter);
+    let raw = (target / w.max(1) as f32).min(target / h.max(1) as f32);
+    let scale = if raw < 1.0 { raw } else { raw.floor().max(1.0) };
+    let nw = ((w as f32 * scale).round() as u32).max(1);
+    let nh = ((h as f32 * scale).round() as u32).max(1);
     let x = ((sz.saturating_sub(nw)) / 2) as i64;
     let y = if anchor == "center" {
         ((sz.saturating_sub(nh)) / 2) as i64
@@ -2466,7 +2809,35 @@ pub fn prepare_wan_start_plate_with_bg(
         let floor_y = (sz as f32 * 0.86).round() as i64;
         (floor_y - nh as i64).max(0)
     };
-    imageops::overlay(&mut plate, &resized, x, y);
+    PlatePlacement { w: nw, h: nh, x, y, scale }
+}
+
+/// Puts a generated posed figure (keyed, any resolution) on a clean plate
+/// at the anchor's pixel scale: `fig` is resized by `fig_scale` to plate
+/// pixels, snapped to the anchor's pixel grid (`px` plate pixels per sprite
+/// pixel) so it reads like the upscaled anchor, feet centred at
+/// (`cx`, `ground`).
+pub fn place_pose_on_plate(fig: &RgbaImage, fig_scale: f32, px: u32, sz: u32, cx: f32, ground: f32, bg: Rgb) -> RgbaImage {
+    let mut plate = RgbaImage::from_pixel(sz, sz, Rgba([bg[0], bg[1], bg[2], 255]));
+    let clean = trim(fig, 0);
+    if clean.width() == 0 || clean.height() == 0 {
+        return plate;
+    }
+    let px = px.max(1);
+    let gw = (((clean.width() as f32 * fig_scale) / px as f32).round() as u32).max(1);
+    let gh = (((clean.height() as f32 * fig_scale) / px as f32).round() as u32).max(1);
+    let mut small = imageops::resize(&clean, gw, gh, FilterType::Lanczos3);
+    for p in small.pixels_mut() {
+        if p[3] > 127 {
+            p[3] = 255;
+        } else {
+            *p = Rgba([0, 0, 0, 0]);
+        }
+    }
+    let big = imageops::resize(&small, gw * px, gh * px, FilterType::Nearest);
+    let x = (cx - big.width() as f32 / 2.0).round() as i64;
+    let y = (ground - big.height() as f32).round() as i64;
+    imageops::overlay(&mut plate, &big, x, y);
     plate
 }
 
@@ -2693,6 +3064,171 @@ pub fn pick_video_keyframe_indices(
     indices.push(end_idx);
 
     indices
+}
+
+/// Deepens a shallow crouch: Wan keeps a chibi body and only bends the
+/// knees a little (82-88% of standing height, GPU rounds 6-9), while a
+/// long-legged character drops to 69%. When the deepest frame dips less
+/// than 25%, the lower body (below the chin: rows past 55% of the standing
+/// height)
+/// of every lowered frame is squashed toward the feet so the deepest
+/// reaches a 30% dip. Squashing the whole figure flattened the head, helmet
+/// and face (GPU round 14). Frame 0 is the standing anchor. Pieces are
+/// trimmed frames with their elevations.
+pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
+    let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
+    if h0 < 8.0 {
+        return;
+    }
+    let dip = |h: u32| 1.0 - h as f32 / h0;
+    let dmax = pieces.iter().map(|p| dip(p.0.height())).fold(0f32, f32::max);
+    if !(0.03..0.25).contains(&dmax) {
+        return;
+    }
+    let gain = (0.30 / dmax).min(4.0);
+    for (img, _) in pieces.iter_mut() {
+        let (w, h) = img.dimensions();
+        let d = dip(h);
+        if d <= 0.01 || w == 0 {
+            continue;
+        }
+        let target = (h0 * (1.0 - gain * d)).round() as u32;
+        // Split below the chin, measured from the standing frame: the head
+        // keeps its rows from the top while the body lowers. 40% and 50% of
+        // the lowered frame cut into the elf's jaw (GPU rounds 15-16; its
+        // chin sits at 51% of standing height).
+        let top_h = ((h0 * 0.55).round() as u32).min(h.saturating_sub(2));
+        let bot_h = h - top_h;
+        let new_bot = target.saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
+        let top = imageops::crop_imm(img, 0, 0, w, top_h).to_image();
+        let bot = imageops::crop_imm(img, 0, top_h, w, bot_h).to_image();
+        let bot = imageops::resize(&bot, w, new_bot, FilterType::Nearest);
+        let mut out = RgbaImage::new(w, top_h + new_bot);
+        imageops::overlay(&mut out, &top, 0, 0);
+        imageops::overlay(&mut out, &bot, 0, top_h as i64);
+        *img = out;
+    }
+}
+
+/// Run that Wan plays as an upright jog on chibi characters (GPU rounds
+/// 6-9): leans the figure forward to about 12 degrees with a shear when its
+/// head sits less than 9 degrees ahead of its hips, and bounces it twice a
+/// cycle. `facing` is +1 right / -1 left; without it (front/back views)
+/// only the bounce is added. Returns true when it set elevations, so the
+/// caller keeps them (heights are evened here, since the caller then skips
+/// its own height normalisation).
+pub fn exaggerate_run(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) -> bool {
+    let n = pieces.len();
+    if n < 4 {
+        return false;
+    }
+    let mut hs: Vec<u32> = pieces.iter().map(|p| p.0.height()).collect();
+    hs.sort_unstable();
+    let h0 = hs[n / 2] as f32;
+    if h0 < 8.0 {
+        return false;
+    }
+    let opaque = |img: &RgbaImage, x: u32, y: u32| img.get_pixel(x, y)[3] > 127;
+    // Median x of a band of rows: a sword held out front or a trailing cape
+    // pulled the mean and read an upright knight as leaning 14 deg (round 14).
+    let band_mx = |img: &RgbaImage, y0: u32, y1: u32| -> Option<f32> {
+        let mut xs: Vec<u32> = Vec::new();
+        for y in y0..y1.min(img.height()) {
+            for x in 0..img.width() {
+                if opaque(img, x, y) {
+                    xs.push(x);
+                }
+            }
+        }
+        xs.sort_unstable();
+        xs.get(xs.len() / 2).map(|&x| x as f32)
+    };
+    if let Some(f) = facing {
+        let mut leans: Vec<f32> = pieces
+            .iter()
+            .filter_map(|(img, _)| {
+                let h = img.height();
+                // Skip the top rows: a plume or hat tail curling back read
+                // as a backward lean (GPU round 15).
+                let head = band_mx(img, (h as f32 * 0.06) as u32, (h as f32 * 0.24) as u32)?;
+                let hip = band_mx(img, (h as f32 * 0.5) as u32, (h as f32 * 0.65) as u32)?;
+                Some(((head - hip) * f).atan2(h as f32 * 0.42).to_degrees())
+            })
+            .collect();
+        leans.sort_by(|a, b| a.total_cmp(b));
+        let lean = leans.get(leans.len() / 2).copied().unwrap_or(0.0);
+        if lean < 9.0 {
+            let t = (12.0 - lean).min(18.0).to_radians().tan();
+            for (img, _) in pieces.iter_mut() {
+                let (w, h) = img.dimensions();
+                let extra = ((h.saturating_sub(1)) as f32 * t).ceil() as u32;
+                let mut out = RgbaImage::new(w + extra, h);
+                for y in 0..h {
+                    // Rows above the feet move toward the facing side.
+                    let up = ((h - 1 - y) as f32 * t).round() as u32;
+                    let shift = if f > 0.0 { up } else { extra - up.min(extra) };
+                    for x in 0..w {
+                        let p = *img.get_pixel(x, y);
+                        if p[3] > 0 {
+                            out.put_pixel(x + shift, y, p);
+                        }
+                    }
+                }
+                *img = out;
+            }
+        }
+    }
+    // Already airborne (a real flight phase, over 5% of the height): keep Wan's motion.
+    if pieces.iter().any(|p| p.1 as f32 > h0 * 0.05) {
+        return false;
+    }
+    // Even out heights first (the caller skips its normalisation when it
+    // keeps elevations; heights jumped 100-110% in round 14).
+    for (img, _) in pieces.iter_mut() {
+        let (w, h) = img.dimensions();
+        let s = (h0 / h.max(1) as f32).clamp(0.9, 1.1);
+        if (s - 1.0).abs() > 0.03 {
+            let nw = ((w as f32 * s).round() as u32).max(1);
+            let nh = ((h as f32 * s).round() as u32).max(1);
+            *img = imageops::resize(img, nw, nh, FilterType::Nearest);
+        }
+    }
+    // Two bounces per cycle on a regular beat: each half-cycle lifts its
+    // middle frames. The phase follows the leg spread (narrow = passing =
+    // up); lifting "every narrow frame" gave 0 4 4 4 0 0 0 4 (round 14).
+    let strides: Vec<f32> = pieces
+        .iter()
+        .map(|(img, _)| {
+            let h = img.height();
+            let (mut lo, mut hi) = (u32::MAX, 0u32);
+            for y in (h as f32 * 0.8) as u32..h {
+                for x in 0..img.width() {
+                    if opaque(img, x, y) {
+                        lo = lo.min(x);
+                        hi = hi.max(x);
+                    }
+                }
+            }
+            hi.saturating_sub(lo) as f32
+        })
+        .collect();
+    let mean = strides.iter().sum::<f32>() / n as f32;
+    let half = (n / 2).max(2);
+    let lifted = |phase: usize, i: usize| {
+        let k = (i + phase) % half;
+        k >= half / 4 && k < half / 4 + half.div_ceil(2)
+    };
+    let best_phase = (0..half)
+        .max_by(|&a, &b| {
+            let score = |p: usize| (0..n).map(|i| if lifted(p, i) { mean - strides[i] } else { strides[i] - mean }).sum::<f32>();
+            score(a).total_cmp(&score(b))
+        })
+        .unwrap_or(0);
+    let lift = (h0 * 0.05).round().max(1.0) as u32;
+    for (i, (_, e)) in pieces.iter_mut().enumerate() {
+        *e = if lifted(best_phase, i) { lift } else { 0 };
+    }
+    true
 }
 
 pub fn compute_frame_elevations(keyed_frames: &[RgbaImage]) -> Vec<u32> {
@@ -3471,6 +4007,201 @@ pub fn compose_turnaround_ref_and_mask(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swing_arc_draws_one_crescent_on_the_strike_frame() {
+        // Body column (with a "cape" flap that moves) plus a blade line from
+        // the shoulder at `deg` (0 = right, -90 = up).
+        let frame = |deg: f32, jitter: u32| {
+            let mut f = RgbaImage::new(160, 160);
+            for y in 40..150 {
+                for x in (70 + jitter)..(84 + jitter) {
+                    f.put_pixel(x, y, Rgba([150, 30, 30, 255]));
+                }
+            }
+            let (px, py) = (77.0f32, 73.0f32);
+            for s in 0..70 {
+                for o in -2i32..=2 {
+                    let a = deg.to_radians();
+                    let x = px + a.cos() * s as f32 - a.sin() * o as f32;
+                    let y = py + a.sin() * s as f32 + a.cos() * o as f32;
+                    if (0.0..160.0).contains(&x) && (0.0..160.0).contains(&y) {
+                        f.put_pixel(x as u32, y as u32, Rgba([230, 200, 60, 255]));
+                    }
+                }
+            }
+            f
+        };
+        let tinted = |f: &RgbaImage, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| {
+            let mut c = 0;
+            for y in ys {
+                for x in xs.clone() {
+                    let p = f.get_pixel(x, y);
+                    if p[3] == 255 && p[2] > 150 {
+                        c += 1;
+                    }
+                }
+            }
+            c
+        };
+        // ready (blade resting low-front), windup (up), strike (forward-low), recover
+        let mut frames = vec![frame(70.0, 0), frame(-100.0, 0), frame(35.0, 0), frame(35.0, 1)];
+        let before = frames[2].clone();
+        let idx = add_swing_arc(&mut frames, Some(1.0));
+        assert_eq!(idx, Some(2));
+        // Light crescent above and in front of the body, between up and the blade.
+        assert!(tinted(&frames[2], 90..150, 10..70) > 80, "crescent in front-up");
+        assert_eq!(tinted(&before, 0..160, 0..160), 0);
+        // Hollow near the hands, nothing behind the back, recover untouched.
+        assert_eq!(frames[2].get_pixel(92, 62)[3], 0, "hollow near the hilt");
+        assert_eq!(tinted(&frames[2], 0..68, 0..160), 0, "nothing behind the back");
+        assert_eq!(frames[3], frame(35.0, 1));
+        // Elf case: behind the head (-150) -> raised (-60) is not a strike;
+        // raised -> forward-low is.
+        let mut elf = vec![frame(70.0, 0), frame(-150.0, 0), frame(-60.0, 0), frame(35.0, 0)];
+        assert_eq!(add_swing_arc(&mut elf, Some(1.0)), Some(3));
+        // Knight case: windup to behind-low (160) is not the strike; the strike is last.
+        let mut knight = vec![frame(70.0, 0), frame(-60.0, 0), frame(160.0, 0), frame(-100.0, 0), frame(35.0, 0)];
+        assert_eq!(add_swing_arc(&mut knight, Some(1.0)), Some(4));
+        // Recovery (low -> raised) swings the other way: the strike wins.
+        let mut rec = vec![frame(70.0, 0), frame(-100.0, 0), frame(20.0, 0), frame(45.0, 0), frame(-60.0, 0)];
+        assert_eq!(add_swing_arc(&mut rec, Some(1.0)), Some(2));
+        // Left-facing: mirrored frames, same pick.
+        let mut left: Vec<RgbaImage> = vec![frame(70.0, 0), frame(-100.0, 0), frame(20.0, 0), frame(45.0, 0), frame(-60.0, 0)]
+            .iter()
+            .map(image::imageops::flip_horizontal)
+            .collect();
+        assert_eq!(add_swing_arc(&mut left, Some(-1.0)), Some(2));
+        // A long bright plume behind the head that is always there is core,
+        // not the blade: the strike is still found.
+        let plume = |deg: f32| {
+            let mut f = frame(deg, 0);
+            for y in 20..40 {
+                for x in 50..70 {
+                    f.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+                }
+            }
+            f
+        };
+        let mut pl = vec![plume(70.0), plume(-100.0), plume(35.0), plume(35.0)];
+        assert_eq!(add_swing_arc(&mut pl, Some(1.0)), Some(2));
+        // Small moves: no arc.
+        let mut still = vec![frame(30.0, 0), frame(35.0, 1), frame(32.0, 0)];
+        assert_eq!(add_swing_arc(&mut still, Some(1.0)), None);
+        // Short step (raised forward -50 -> forward-low 35): the swoosh is
+        // still drawn over 120 degrees, reaching up above the hands.
+        let mut short = vec![frame(70.0, 0), frame(-50.0, 0), frame(35.0, 0), frame(35.0, 1)];
+        let got = add_swing_arc(&mut short, Some(1.0));
+        assert_eq!(got, Some(2));
+        let opaque = |f: &RgbaImage| (90..112).flat_map(|x| (20..40).map(move |y| (x, y))).filter(|&(x, y)| f.get_pixel(x, y)[3] == 255).count();
+        assert!(opaque(&short[2]) > 15, "swoosh reaches up");
+        assert_eq!(opaque(&frame(35.0, 0)), 0);
+    }
+
+    #[test]
+    fn shallow_crouch_deepens_and_jog_leans_and_bounces() {
+        let block = |w: u32, h: u32| RgbaImage::from_pixel(w, h, Rgba([180, 40, 40, 255]));
+        // Chibi crouch: 100 -> 90 (10% dip) becomes a 30% dip; standing stays.
+        let mut c = vec![(block(40, 100), 0), (block(40, 95), 0), (block(42, 90), 0), (block(40, 100), 0)];
+        deepen_crouch(&mut c);
+        assert_eq!(c[0].0.dimensions(), (40, 100));
+        assert_eq!(c[2].0.height(), 70);
+        assert_eq!(c[1].0.height(), 85);
+        // Only the lower body is squashed: the head rows keep their shape.
+        let mut head = vec![(block(40, 100), 0), (block(40, 90), 0)];
+        for y in 0..10 {
+            for x in 0..40 {
+                head[1].0.put_pixel(x, y, Rgba([250, 220, 0, 255]));
+            }
+        }
+        deepen_crouch(&mut head);
+        assert_eq!(head[1].0.width(), 40);
+        assert!((0..10).all(|y| head[1].0.get_pixel(5, y)[0] == 250));
+        assert_eq!(head[1].0.get_pixel(5, 10)[0], 180);
+        // A real deep squat (31% dip) is left alone.
+        let mut deep = vec![(block(40, 100), 0), (block(40, 69), 0)];
+        deepen_crouch(&mut deep);
+        assert_eq!(deep[1].0.height(), 69);
+        // Upright jog: torso column with legs, alternating wide/narrow stride.
+        let runner = |spread: u32| {
+            let mut f = RgbaImage::new(40, 100);
+            for y in 0..70 {
+                for x in 15..25 {
+                    f.put_pixel(x, y, Rgba([180, 40, 40, 255]));
+                }
+            }
+            for y in 70..100 {
+                for x in [20 - spread / 2, 20 + spread / 2] {
+                    for dx in 0..3 {
+                        f.put_pixel((x + dx).min(39), y, Rgba([40, 40, 180, 255]));
+                    }
+                }
+            }
+            trim(&f, 0)
+        };
+        let mut r: Vec<(RgbaImage, u32)> = [30, 6, 30, 6].iter().map(|&s| (runner(s), 0)).collect();
+        assert!(exaggerate_run(&mut r, Some(1.0)));
+        assert_eq!(r.iter().map(|p| p.1).collect::<Vec<_>>(), vec![0, 5, 0, 5]);
+        // Leans right: the top row sits right of the bottom of the torso.
+        let img = &r[1].0;
+        let row_min = |y: u32| (0..img.width()).find(|&x| img.get_pixel(x, y)[3] > 127).unwrap();
+        assert!(row_min(0) >= row_min(69) + 10, "{} vs {}", row_min(0), row_min(69));
+        // Already airborne: no bounce added.
+        let mut air: Vec<(RgbaImage, u32)> = [30, 6, 30, 6].iter().enumerate().map(|(i, &s)| (runner(s), i as u32 * 3)).collect();
+        assert!(!exaggerate_run(&mut air, None));
+    }
+
+    #[test]
+    fn enclosed_plate_tint_is_keyed_but_figure_colours_stay() {
+        // Magenta plate, green figure ring with a pink (plate-blended) hole and a red gem.
+        let mut img = RgbaImage::from_pixel(40, 40, Rgba([240, 0, 240, 255]));
+        for y in 8..32 {
+            for x in 8..32 {
+                img.put_pixel(x, y, Rgba([40, 150, 60, 255]));
+            }
+        }
+        for y in 14..20 {
+            for x in 14..20 {
+                img.put_pixel(x, y, Rgba([219, 90, 138, 255]));
+            }
+        }
+        for y in 24..28 {
+            for x in 24..28 {
+                img.put_pixel(x, y, Rgba([200, 30, 30, 255]));
+            }
+        }
+        let keyed = chroma_key(&img, Some([240, 0, 240]), 52, 0, "smart");
+        assert_eq!(keyed.get_pixel(0, 0)[3], 0);
+        assert_eq!(keyed.get_pixel(16, 16)[3], 255, "strict key leaves the blended hole");
+        let fixed = remove_enclosed_chroma(&keyed, [240, 0, 240], 0.12);
+        assert_eq!(fixed.get_pixel(16, 16)[3], 0);
+        assert_eq!(fixed.get_pixel(10, 10)[3], 255);
+        assert_eq!(fixed.get_pixel(25, 25)[3], 255);
+        // Cyan plate: a cyan-blended hole goes, a blue-grey armour patch stays.
+        let mut c = RgbaImage::from_pixel(30, 30, Rgba([200, 40, 40, 255]));
+        for y in 10..16 {
+            for x in 10..16 {
+                c.put_pixel(x, y, Rgba([60, 170, 220, 255]));
+            }
+        }
+        for y in 20..24 {
+            for x in 20..24 {
+                c.put_pixel(x, y, Rgba([110, 120, 140, 255]));
+            }
+        }
+        let fixed = remove_enclosed_chroma(&c, [0, 180, 255], 0.12);
+        assert_eq!(fixed.get_pixel(12, 12)[3], 0);
+        assert_eq!(fixed.get_pixel(21, 21)[3], 255);
+        // Pale cyan dust goes grey; a saturated figure colour and a dark
+        // blue-grey stay.
+        let mut d = RgbaImage::from_pixel(3, 1, Rgba([170, 225, 240, 200]));
+        d.put_pixel(1, 0, Rgba([40, 150, 60, 255]));
+        d.put_pixel(2, 0, Rgba([60, 90, 140, 255]));
+        despill_pale(&mut d, [0, 180, 255]);
+        assert_eq!(*d.get_pixel(0, 0), Rgba([170, 170, 170, 200]));
+        assert_eq!(*d.get_pixel(1, 0), Rgba([40, 150, 60, 255]));
+        assert_eq!(*d.get_pixel(2, 0), Rgba([60, 90, 140, 255]));
+    }
 
     #[test]
     fn grid_slice_compose_and_turnaround_ref_mask_geometry() {

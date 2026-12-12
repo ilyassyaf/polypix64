@@ -207,6 +207,32 @@ pub struct PipelineSettings {
     pub custom_save_node: String,
     pub custom_video_workflow_json: String,
     pub custom_video_save_node: String,
+    /// Z-Image Fun ControlNet Union patch (models/model_patches) used by key-pose animation.
+    pub controlnet_patch: String,
+    pub controlnet_strength: f64,
+    /// Krea 2 Turbo image profile (`workflow_profile = "krea2"` or per request).
+    pub krea_unet: String,
+    pub krea_clip: String,
+    pub krea_vae: String,
+    pub krea_lora: String,
+    pub krea_lora_strength: f64,
+    pub krea_steps: u32,
+    pub krea_cfg: f64,
+    pub krea_sampler: String,
+    pub krea_scheduler: String,
+    /// Comma-separated asset kinds that use Krea 2 while the main profile
+    /// stays Z-Image, e.g. `tile,prop,item`. Empty = only when requested.
+    pub krea_kinds: String,
+    /// Key-pose attacks with a Krea anchor: denoise of the Krea img2img pass
+    /// over the Z-Image pose strip so the frames take the anchor's look.
+    /// 0 turns the pass off.
+    pub krea_refine_denoise: f64,
+    /// Posed stills for Wan crouch/run: denoise of the ControlNet pass over
+    /// the anchor drawn at the skeleton's place. Below 1 keeps the anchor's
+    /// side view, cape and colours; 1 lets the skeleton win alone (GPU round
+    /// 10: a front-view kneeling knight without its cape). 0.8 kept the
+    /// knight and its cape (round 11).
+    pub pose_still_denoise: f64,
 }
 
 impl Default for PipelineSettings {
@@ -253,6 +279,20 @@ impl Default for PipelineSettings {
             custom_save_node: String::new(),
             custom_video_workflow_json: String::new(),
             custom_video_save_node: String::new(),
+            controlnet_patch: "Z-Image-Turbo-Fun-Controlnet-Union.safetensors".to_string(),
+            controlnet_strength: 0.75,
+            krea_unet: "krea2_turbo-Q4_K_S.gguf".to_string(),
+            krea_clip: "qwen3vl_4b_fp8_scaled.safetensors".to_string(),
+            krea_vae: "qwen_image_vae.safetensors".to_string(),
+            krea_lora: "k2-pixel64.safetensors".to_string(),
+            krea_lora_strength: 1.0,
+            krea_steps: 8,
+            krea_cfg: 1.0,
+            krea_sampler: "euler".to_string(),
+            krea_scheduler: "simple".to_string(),
+            krea_kinds: String::new(),
+            krea_refine_denoise: 0.65,
+            pose_still_denoise: 0.8,
         }
     }
 }
@@ -524,6 +564,40 @@ impl AppConfig {
         }
         if let Some(v) = map.get("video_lora_strength").and_then(|v| v.as_f64()) {
             self.pipeline.video_lora_strength = v.clamp(-2.0, 2.0);
+        }
+        if let Some(v) = map.get("controlnet_patch").and_then(|v| v.as_str()) {
+            self.pipeline.controlnet_patch = v.to_string();
+        }
+        if let Some(v) = map.get("controlnet_strength").and_then(|v| v.as_f64()) {
+            self.pipeline.controlnet_strength = v.clamp(0.0, 2.0);
+        }
+        for (key, slot) in [
+            ("krea_unet", &mut self.pipeline.krea_unet),
+            ("krea_clip", &mut self.pipeline.krea_clip),
+            ("krea_vae", &mut self.pipeline.krea_vae),
+            ("krea_lora", &mut self.pipeline.krea_lora),
+            ("krea_sampler", &mut self.pipeline.krea_sampler),
+            ("krea_scheduler", &mut self.pipeline.krea_scheduler),
+            ("krea_kinds", &mut self.pipeline.krea_kinds),
+        ] {
+            if let Some(v) = map.get(key).and_then(|v| v.as_str()) {
+                *slot = v.trim().to_string();
+            }
+        }
+        if let Some(v) = map.get("krea_refine_denoise").and_then(|v| v.as_f64()) {
+            self.pipeline.krea_refine_denoise = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = map.get("pose_still_denoise").and_then(|v| v.as_f64()) {
+            self.pipeline.pose_still_denoise = v.clamp(0.3, 1.0);
+        }
+        if let Some(v) = map.get("krea_lora_strength").and_then(|v| v.as_f64()) {
+            self.pipeline.krea_lora_strength = v.clamp(-2.0, 2.0);
+        }
+        if let Some(v) = map.get("krea_steps").and_then(|v| v.as_u64()) {
+            self.pipeline.krea_steps = (v as u32).clamp(1, 60);
+        }
+        if let Some(v) = map.get("krea_cfg").and_then(|v| v.as_f64()) {
+            self.pipeline.krea_cfg = v.clamp(0.0, 20.0);
         }
         if let Some(v) = map.get("color_space").and_then(|v| v.as_str()) {
             if matches!(v, "oklab" | "rgb") {
@@ -891,6 +965,11 @@ mod tests {
                 "lora_strength": 5.0,
                 "key_tolerance": 500,
                 "erode_px": 99,
+                "krea_kinds": " tile,prop ",
+                "krea_steps": 0,
+                "krea_lora": "k2-pixel32.safetensors",
+                "controlnet_strength": 9.0,
+                "krea_refine_denoise": 1.7,
                 "comfy": {
                     "mode": "managed",
                     "url": "http://127.0.0.1:8199/",
@@ -910,6 +989,12 @@ mod tests {
         assert_eq!(reloaded.pipeline.lora_strength, 2.0);
         assert_eq!(reloaded.pipeline.key_tolerance, 180);
         assert_eq!(reloaded.pipeline.erode_px, 4);
+        assert_eq!(reloaded.pipeline.krea_kinds, "tile,prop");
+        assert_eq!(reloaded.pipeline.krea_steps, 1);
+        assert_eq!(reloaded.pipeline.krea_lora, "k2-pixel32.safetensors");
+        assert_eq!(reloaded.pipeline.krea_unet, "krea2_turbo-Q4_K_S.gguf");
+        assert_eq!(reloaded.pipeline.controlnet_strength, 2.0);
+        assert_eq!(reloaded.pipeline.krea_refine_denoise, 1.0);
         assert_eq!(reloaded.comfy.mode, ConnectionMode::Managed);
         assert_eq!(reloaded.comfy.url, "http://127.0.0.1:8199");
         assert_eq!(reloaded.comfy.comfy_dir, "E:\\ComfyUI");

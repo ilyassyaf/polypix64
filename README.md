@@ -2,7 +2,7 @@
 
 > **9999-in-1 Local AI Pixel Cartridge** — A standalone Rust pixel-art studio, CLI, and 33-tool MCP server with a self-aware 1990s bootleg console aesthetic. Describe a whole game in one `game.yaml` and build its characters, sprites, tiles, VFX and SFX in one command, with sounds and effects bound to animation frames. Runs on local ComfyUI or Cloud BYOK backends.
 
-[![Release v1.11.1](https://img.shields.io/badge/release-v1.11.1-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
+[![Release v1.12.0](https://img.shields.io/badge/release-v1.12.0-ffd026?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64/releases/latest)
 [![Landing Page](https://img.shields.io/badge/site-GitHub%20Pages-38d958?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/)
 [![Docs](https://img.shields.io/badge/docs-Guide-2980ff?style=flat-square&labelColor=15141f)](https://ilyassyaf.github.io/polypix64/guide.html)
 [![Built with Rust](https://img.shields.io/badge/rust-axum%20%2B%20tokio-e62e3d?style=flat-square&labelColor=15141f)](https://github.com/ilyassyaf/polypix64)
@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-38d958?style=flat-square&labelColor=15141f)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/donate-Buy%20Me%20a%20Coffee-38d958?style=flat-square&labelColor=15141f)](https://sociabuzz.com/ilyassyaf/tribe)
 
-**[Download `polypix64-v1.11.1-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~15 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
+**[Download `polypix64-v1.12.0-windows-x86_64.exe` from Releases](https://github.com/ilyassyaf/polypix64/releases/latest)** — single ~15 MB portable binary with the entire web Studio embedded (`rust-embed`), alongside prebuilt **macOS (`arm64` / `x86_64`)** and **Linux (`x86_64`)** `.tar.gz` archives. No Python runtime required unless you use Managed ComfyUI mode. Visit the **[PolyPix64 Landing Page](https://ilyassyaf.github.io/polypix64/)** for the full interactive gallery.
 
 ![Ember Keep: the knight's slash fires the slash VFX and the swing sound on its event frame](docs/screenshots/anim-ember-keep-scene.gif)
 
@@ -114,6 +114,8 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 - **Zero-GPU Procedural SFX**: Seeded retro sound synth (square/saw/triangle/sine/noise, pitch slide, vibrato, arpeggio, duty sweep, punchy envelope, low/high-pass, bit-crush) with 20 presets (coin, jump, hit, crit, explosion, laser, fireball, freeze, zap, heal, UI blips, ...). Describe a sound in words (`"deep 8-bit explosion"`) or pick a preset, get 1–16 variants as 16-bit WAV plus a params `.json` to reproduce or tweak it (`polypix64 sfx gen`, `generate_sfx`, `POST /api/sfx/generate`).
 - **Game Asset Manifest (`game.yaml`, `v1.11.0`)**: List a whole game's characters, sprites, tilesets, VFX and SFX in one file and build them with `polypix64 build` (or MCP `build_game`). Unchanged entries are cached, seeds are stable, and `game_index.json` binds VFX and SFX to animation frames (e.g. attack frame 3 plays slash + swing sound) for Phaser or Godot. See [docs/GAME_MANIFEST.md](docs/GAME_MANIFEST.md) and the [Ember Keep example](docs/showcase/game.yaml).
 - **Asset-First Studio Workspace (`v1.11.0`)**: The Studio opens on your `game.yaml` with a searchable rail of characters, sprites, tiles, VFX and SFX and a **Build game** button. Each type has its own workspace: characters play animations with sound and VFX, sprites and tiles preview on checker/dark/light backdrops, VFX and SFX rebuild in place, and frame events are edited directly on the frame strip.
+- **Krea 2 Turbo Image Profile (optional)**: A second image model next to Z-Image-Turbo: `krea2_turbo-Q4_K_S.gguf` (fits an 8 GB GPU with partial offload) + Qwen3-VL-4B text encoder + Qwen-Image VAE + the `e-n-v-y` Krea 2 pixel-art LoRA (`k2-pixel64` / `k2-pixel32`), all optional downloads in Settings → Models. Pick it per request (`image_model: "krea2"` in the Studio, REST, MCP `generate_sprite` / `make_tileset`, or `--image-model krea2`), set it as the main `workflow_profile`, or route asset kinds to it with **Settings → Krea 2 → Use Krea for** (`krea_kinds`, e.g. `tile,prop,item`) while characters stay on Z-Image. Its settings (`krea_*`) are separate, so switching never overwrites the Z-Image ones. Krea 2 weights and LoRAs are under the [Krea 2 Community License](https://krea.ai/krea-2-licensing) (free commercial use under US$1M annual revenue).
+- **Key-Pose Attack Animation (Skeleton + Fun ControlNet)**: Attack, cast and hurt animations come from authored key poses (windup → contact → follow-through → recover) on a small 3D stick rig, projected for `side` or `front` views and rendered as an OpenPose skeleton strip. The skeletons drive the **Z-Image-Turbo Fun ControlNet Union** (`models/model_patches/`, optional download in Settings → Models), so the model draws those exact poses in one pass, and per-key **holds** become frame durations for snappy timing. Templates: `slash`, `thrust`, `overhead`, `cast`, `hurt` (`GET /api/pose-templates`). Character packs use it with `attack_mode: "keyposes"` (the default is now `"video"`: Wan 2.2 from the anchor with a short timed-steps slash prompt, which kept the character's look best in GPU tests; both fall back to the layout sheet on error); `animate_sprite` / `polypix64 animate` take `pose_template` and `keypose_mode` (`strip` or `per_pose`); the pose guide is saved as `pose_guide.png` next to each result. Each key's prompt says where the weapon is, since the skeleton has no weapon limb. Wan keeps a chibi body upright from a standing anchor, so the packer deepens a shallow crouch and leans and bounces an upright run; a posed still from the same rig is opt-in (`pose_start: "crouch" | "run"`, `--pose-start`).
 - **One-Prompt Full Character Pack, Neutral Anchor & Pixel/Layout Guides (`v1.9.0`)**: Generate a clean **Neutral Anchor** (`neutral_pose` + B&W `grid_guide` to eliminate mixels), optional `4/8-dir` turnaround (`flip_east`), and hybrid **Idle / Walk / Attack** animations (`layout_guide` cell templates for sheets + clean-anchor Wan 2.2 / Seedance video for walks), bundled with `index.json` + `character_pack.zip` (`POST /api/character-pack`, `generate_character_pack`, `polypix64 character-pack`).
 - **Turnaround-Seeded 4-Dir / 8-Dir Packs & 1-Pass Grid Mode**: Generate consistent 4- or 8-direction packs in a single `2×2` / `4×2` Wan 2.2 pass (`grid_mode: true`) or Per-Dir HD (`--per-dir`) onto a shared locked palette with auto-populated timeline tags.
 - **Directional pack sources:** With **animate current turnaround timeline** checked, edited timeline pixels take precedence over the raw asset. `POST /api/animate-pack` requires matching `turnaround_labels` alongside `turnaround_frames_b64`: `south,east,north,west` (also `front,right,back,left`), `south,south_east,east,north_east,north,north_west,west,south_west`, or isometric `south_east,south_west,north_west,north_east`. Incompatible timelines are rejected, not regenerated.
@@ -160,15 +162,15 @@ Generated locally on an **NVIDIA GeForce RTX 4060 Laptop GPU (8 GB VRAM)** via *
 
 ### Option A: Prebuilt Portable Binary (Windows x86_64)
 
-1. Download `polypix64-v1.11.1-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
+1. Download `polypix64-v1.12.0-windows-x86_64.exe` (or the macOS/Linux `.tar.gz` archive) from [Releases](https://github.com/ilyassyaf/polypix64/releases/latest).
 2. Run it (double-click or from PowerShell):
 
 ```powershell
 # Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.11.1-windows-x86_64.exe serve
+.\polypix64-v1.12.0-windows-x86_64.exe serve
 
 # Or try offline without ComfyUI (9999-in-1 Demo Chip):
-.\polypix64-v1.11.1-windows-x86_64.exe serve --mock
+.\polypix64-v1.12.0-windows-x86_64.exe serve --mock
 ```
 
 ### Option B: Build from Source
@@ -194,12 +196,14 @@ polypix64 generate "a blue wizard holding a glowing staff" --size 64 --colors 24
 polypix64 animate "a knight in silver armour" --motion "walking cycle" --frames 6 -o knight.gif
 polypix64 edit wizard.png "give him a red cloak" --strength 0.55 -o wizard_red.png
 polypix64 tileset "mossy dungeon stone floor" --size 32 --mode offset_blend -o tile.png
+polypix64 tileset "lava rock floor" --size 32 --image-model krea2 -o lava_krea.png
 polypix64 tileset "emerald meadow grass" --iso --size 128 --thickness 28 -o iso_grass.png
 polypix64 tileset "mossy stone" --biome --size 32 -o biome.png
 polypix64 pixelate ./raw/*.png --out-dir ./out --size 48 --palette pico8 --dither-method floyd
 polypix64 repalette sprite.png --palette gameboy -o gb.png
 polypix64 export frame_00.png frame_01.png --format ase --fps 10 -o hero.ase
 polypix64 character-pack "arcane ranger" --attack-prompt "fires emerald arrow" --dirs 4 --flip-east -o ranger_pack.zip
+polypix64 animate "ember knight with a flame sword" --pose-template slash --view side -o knight_slash.gif   # --keypose-mode per_pose
 polypix64 vfx list | save <id> --file <path> | delete <id>
 polypix64 vfx render impacts/hit-spark --frames 12 --palette "#102040,#3080ff,#e0f0ff" -o fx/hit.png
 polypix64 build --init && polypix64 build game.yaml   # --check | --only hero,swing | --force | --mock

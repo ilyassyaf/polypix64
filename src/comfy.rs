@@ -790,7 +790,7 @@ impl ComfyManager {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct WorkflowParams {
     pub prompt: String,
     pub width: u32,
@@ -811,11 +811,19 @@ pub struct WorkflowParams {
     pub scheduler: Option<String>,
     pub shift: Option<f64>,
     pub negative_prompt: Option<String>,
+    /// Uploaded pose/control image name. Drives the Z-Image Fun ControlNet
+    /// (Z-Image / GGUF profiles only).
+    pub control_image: Option<String>,
+    pub control_strength: Option<f64>,
+    /// Per-request image profile override (e.g. `krea2`); `None` uses the
+    /// configured `workflow_profile`.
+    pub profile: Option<String>,
 }
 
 pub fn workflow_profiles_json() -> Value {
     json!([
         { "id": "z_image_turbo", "name": "Z-Image-Turbo (Default)" },
+        { "id": "krea2", "name": "Krea 2 Turbo (GGUF or fp8)" },
         { "id": "gguf", "name": "GGUF (UnetLoaderGGUF)" },
         { "id": "sdxl", "name": "SDXL Checkpoint + LoRA" },
         { "id": "flux", "name": "Flux (Dev / Schnell)" },
@@ -926,7 +934,11 @@ pub fn render_custom_workflow(raw_json: &str, cfg: &AppConfig, p: &WorkflowParam
 
 pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
     let s = &cfg.pipeline;
-    if s.workflow_profile == "custom" {
+    let profile = p.profile.as_deref().filter(|x| !x.trim().is_empty()).unwrap_or(&s.workflow_profile);
+    if profile == "krea2" {
+        return build_krea2_workflow(cfg, p);
+    }
+    if profile == "custom" {
         if let Some(custom_wf) = render_custom_workflow(&s.custom_workflow_json, cfg, p) {
             return custom_wf;
         }
@@ -952,7 +964,7 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
         .unwrap_or(&s.negative_prompt)
         .trim();
 
-    if s.workflow_profile == "sdxl" {
+    if profile == "sdxl" {
         let mut wf = json!({
             "1": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": unet_name } },
             "4": { "class_type": "CLIPTextEncode", "inputs": { "text": p.prompt, "clip": ["1", 1] } },
@@ -998,7 +1010,7 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
         return wf;
     }
 
-    if s.workflow_profile == "flux" {
+    if profile == "flux" {
         let clip_node = if !s.clip_2.trim().is_empty() {
             json!({ "class_type": "DualCLIPLoader", "inputs": { "clip_name1": clip_name, "clip_name2": s.clip_2, "type": "flux", "device": "default" } })
         } else {
@@ -1041,7 +1053,7 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
         return wf;
     }
 
-    let node_1 = if s.workflow_profile == "gguf" {
+    let node_1 = if profile == "gguf" || unet_name.trim().to_ascii_lowercase().ends_with(".gguf") {
         json!({ "class_type": "UnetLoaderGGUF", "inputs": { "unet_name": unet_name } })
     } else {
         json!({ "class_type": "UNETLoader", "inputs": { "unet_name": unet_name, "weight_dtype": "default" } })
@@ -1096,6 +1108,82 @@ pub fn build_image_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
         wf["7"]["inputs"]["model"] = json!(["11", 0]);
     }
 
+    attach_fun_controlnet(&mut wf, cfg, p);
+
+    wf
+}
+
+/// Z-Image Fun ControlNet Union (pose/canny/depth) as a model patch, matching
+/// ComfyUI's `image_z_image_turbo_fun_union_controlnet` template:
+/// ModelPatchLoader -> QwenImageDiffsynthControlnet(model, patch, vae, image).
+fn attach_fun_controlnet(wf: &mut Value, cfg: &AppConfig, p: &WorkflowParams) {
+    let Some(ctrl) = p.control_image.as_deref().filter(|x| !x.is_empty()) else {
+        return;
+    };
+    let patch = cfg.pipeline.controlnet_patch.trim();
+    if patch.is_empty() {
+        return;
+    }
+    let strength = p.control_strength.unwrap_or(cfg.pipeline.controlnet_strength);
+    let upstream = wf["7"]["inputs"]["model"].clone();
+    wf["30"] = json!({ "class_type": "ModelPatchLoader", "inputs": { "name": patch } });
+    wf["31"] = json!({ "class_type": "LoadImage", "inputs": { "image": ctrl } });
+    wf["32"] = json!({
+        "class_type": "QwenImageDiffsynthControlnet",
+        "inputs": { "model": upstream, "model_patch": ["30", 0], "vae": ["3", 0], "image": ["31", 0], "strength": strength }
+    });
+    wf["7"]["inputs"]["model"] = json!(["32", 0]);
+}
+
+/// Krea 2 Turbo, as in ComfyUI's `image_krea2_turbo_t2i` template: UNet
+/// (`.gguf` via UnetLoaderGGUF), Qwen3-VL-4B text encoder (`krea2` CLIP type),
+/// Qwen-Image VAE, 8 steps at cfg 1 with a zeroed negative. Uses the `krea_*`
+/// settings so switching profiles never overwrites the Z-Image ones; explicit
+/// per-request steps / cfg / LoRA strength still win.
+fn build_krea2_workflow(cfg: &AppConfig, p: &WorkflowParams) -> Value {
+    let s = &cfg.pipeline;
+    let lora_name = s.krea_lora.trim();
+    let lora_str = p.lora_strength.unwrap_or(s.krea_lora_strength);
+    let neg = p.negative_prompt.as_deref().unwrap_or("").trim();
+    let use_cfg = p.cfg.unwrap_or(s.krea_cfg);
+    let negative = if neg.is_empty() || use_cfg <= 1.0 {
+        json!({ "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["4", 0] } })
+    } else {
+        json!({ "class_type": "CLIPTextEncode", "inputs": { "text": neg, "clip": ["2", 0] } })
+    };
+    let mut wf = json!({
+        "1": unet_loader_node(&s.krea_unet),
+        "2": { "class_type": "CLIPLoader", "inputs": { "clip_name": s.krea_clip, "type": "krea2", "device": "default" } },
+        "3": { "class_type": "VAELoader", "inputs": { "vae_name": s.krea_vae } },
+        "4": { "class_type": "CLIPTextEncode", "inputs": { "text": p.prompt, "clip": ["2", 0] } },
+        "5": negative,
+        "6": { "class_type": "EmptyLatentImage", "inputs": { "width": p.width, "height": p.height, "batch_size": p.batch.clamp(1, 4) } },
+        "8": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": p.seed,
+                "steps": p.steps.unwrap_or(s.krea_steps),
+                "cfg": use_cfg,
+                "sampler_name": p.sampler.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.krea_sampler),
+                "scheduler": p.scheduler.as_deref().filter(|x| !x.is_empty()).unwrap_or(&s.krea_scheduler),
+                "denoise": p.denoise,
+                "model": ["1", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["6", 0]
+            }
+        },
+        "9": { "class_type": "VAEDecode", "inputs": { "samples": ["8", 0], "vae": ["3", 0] } },
+        "10": { "class_type": "SaveImage", "inputs": { "images": ["9", 0], "filename_prefix": "polypix64" } }
+    });
+    attach_init_mask(&mut wf, p);
+    if lora_str != 0.0 && !lora_name.is_empty() {
+        wf["11"] = json!({
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": { "lora_name": lora_name, "strength_model": lora_str, "model": ["1", 0] }
+        });
+        wf["8"]["inputs"]["model"] = json!(["11", 0]);
+    }
     wf
 }
 
@@ -1122,6 +1210,32 @@ pub fn build_wan_workflow(
     negative_prompt: Option<&str>,
     lock_end_frame: bool,
 ) -> Value {
+    build_wan_workflow_ex(
+        cfg, prompt, width, height, length, seed, init_image, steps, cfg_override, shift_override, negative_prompt,
+        lock_end_frame, None,
+    )
+}
+
+/// `end_image`: an explicit last frame (Wan 2.2 MoE first-last-frame), e.g. a
+/// posed still the clip must reach. `lock_end_frame` without it ends on the
+/// start image (loop lock).
+#[allow(clippy::too_many_arguments)]
+pub fn build_wan_workflow_ex(
+    cfg: &AppConfig,
+    prompt: &str,
+    width: u32,
+    height: u32,
+    length: u32,
+    seed: u64,
+    init_image: Option<&str>,
+    steps: Option<u32>,
+    cfg_override: Option<f64>,
+    shift_override: Option<f64>,
+    negative_prompt: Option<&str>,
+    lock_end_frame: bool,
+    end_image: Option<&str>,
+) -> Value {
+    let end_image = end_image.filter(|x| !x.is_empty());
     let s = &cfg.pipeline;
     let use_steps = steps.unwrap_or(s.video_steps).max(1);
     let use_cfg = cfg_override.unwrap_or(s.video_cfg);
@@ -1141,7 +1255,7 @@ pub fn build_wan_workflow(
                 ("{{height}}", json!(height)),
                 ("{{length}}", json!(length)),
                 ("{{image}}", json!(init_image.unwrap_or(""))),
-                ("{{end_image}}", json!(if lock_end_frame { init_image.unwrap_or("") } else { "" })),
+                ("{{end_image}}", json!(end_image.unwrap_or(if lock_end_frame { init_image.unwrap_or("") } else { "" }))),
                 ("{{steps}}", json!(use_steps)),
                 ("{{cfg}}", json!(use_cfg)),
                 ("{{shift}}", json!(use_shift)),
@@ -1168,7 +1282,7 @@ pub fn build_wan_workflow(
         };
         let split_step = (use_steps / 2).max(1).min(use_steps.saturating_sub(1).max(1));
         let valid_init = init_image.filter(|x| !x.is_empty());
-        let use_first_last = lock_end_frame && valid_init.is_some();
+        let use_first_last = (lock_end_frame || end_image.is_some()) && valid_init.is_some();
         let mut wf = json!({
             "1": unet_loader_node(&s.wan_unet),
             "1b": unet_loader_node(low_unet),
@@ -1192,7 +1306,10 @@ pub fn build_wan_workflow(
         if let Some(init_img) = valid_init {
             wf["20"] = json!({ "class_type": "LoadImage", "inputs": { "image": init_img } });
             wf["7"]["inputs"]["start_image"] = json!(["20", 0]);
-            if use_first_last {
+            if let Some(end) = end_image {
+                wf["21"] = json!({ "class_type": "LoadImage", "inputs": { "image": end } });
+                wf["7"]["inputs"]["end_image"] = json!(["21", 0]);
+            } else if use_first_last {
                 wf["7"]["inputs"]["end_image"] = json!(["20", 0]);
             }
         }
@@ -1679,6 +1796,7 @@ mod tests {
                 scheduler: None,
                 shift: None,
                 negative_prompt: None,
+                ..Default::default()
             },
         );
         assert_eq!(wf["11"]["class_type"], "LoraLoaderModelOnly");
@@ -1712,6 +1830,74 @@ mod tests {
         assert_eq!(parsed.checkpoints, vec!["sdxl_pixel.safetensors"]);
         assert!(parsed.missing_nodes.is_empty());
         assert!(parsed.checks.iter().all(|c| c.ok));
+    }
+
+    #[test]
+    fn krea2_profile_builds_the_krea_turbo_graph_from_its_own_settings() {
+        let cfg = AppConfig::default();
+        let p = WorkflowParams {
+            prompt: "pixel art mossy stone".into(),
+            width: 1024,
+            height: 1024,
+            seed: 5,
+            batch: 1,
+            denoise: 1.0,
+            profile: Some("krea2".into()),
+            ..Default::default()
+        };
+        let wf = build_image_workflow(&cfg, &p);
+        assert_eq!(wf["1"]["class_type"], "UnetLoaderGGUF");
+        assert_eq!(wf["1"]["inputs"]["unet_name"], "krea2_turbo-Q4_K_S.gguf");
+        assert_eq!(wf["2"]["inputs"]["type"], "krea2");
+        assert_eq!(wf["2"]["inputs"]["clip_name"], "qwen3vl_4b_fp8_scaled.safetensors");
+        assert_eq!(wf["3"]["inputs"]["vae_name"], "qwen_image_vae.safetensors");
+        assert_eq!(wf["5"]["class_type"], "ConditioningZeroOut");
+        assert_eq!(wf["6"]["class_type"], "EmptyLatentImage");
+        assert_eq!(wf["8"]["inputs"]["steps"], json!(8));
+        assert_eq!(wf["8"]["inputs"]["cfg"], json!(1.0));
+        assert_eq!(wf["8"]["inputs"]["sampler_name"], "euler");
+        assert_eq!(wf["11"]["inputs"]["lora_name"], "k2-pixel64.safetensors");
+        assert_eq!(wf["8"]["inputs"]["model"], json!(["11", 0]));
+        // Z-Image settings are untouched and still drive the default profile.
+        let z = build_image_workflow(&cfg, &WorkflowParams { profile: None, ..p.clone() });
+        assert_eq!(z["2"]["inputs"]["type"], "lumina2");
+        assert_eq!(z["1"]["inputs"]["unet_name"], json!(cfg.pipeline.unet));
+
+        // fp8 safetensors use the plain UNet loader; LoRA strength 0 drops the LoRA; img2img works.
+        let mut fp8 = AppConfig::default();
+        fp8.pipeline.krea_unet = "krea2_turbo_fp8_scaled.safetensors".into();
+        let wf = build_image_workflow(
+            &fp8,
+            &WorkflowParams { lora_strength: Some(0.0), init_image: Some("in.png".into()), denoise: 0.6, ..p },
+        );
+        assert_eq!(wf["1"]["class_type"], "UNETLoader");
+        assert!(wf.get("11").is_none());
+        assert_eq!(wf["8"]["inputs"]["latent_image"], json!(["21", 0]));
+        assert_eq!(wf["8"]["inputs"]["denoise"], json!(0.6));
+    }
+
+    #[test]
+    fn pose_control_image_attaches_fun_controlnet_patch() {
+        let cfg = AppConfig::default();
+        let base = WorkflowParams { prompt: "knight".into(), width: 1536, height: 512, seed: 1, batch: 1, denoise: 1.0, ..Default::default() };
+        let plain = build_image_workflow(&cfg, &base);
+        assert!(plain.get("32").is_none());
+
+        let p = WorkflowParams { control_image: Some("pose.png".into()), control_strength: Some(0.7), ..base };
+        let wf = build_image_workflow(&cfg, &p);
+        assert_eq!(wf["30"]["class_type"], "ModelPatchLoader");
+        assert_eq!(wf["30"]["inputs"]["name"], json!(cfg.pipeline.controlnet_patch));
+        assert_eq!(wf["31"]["inputs"]["image"], "pose.png");
+        assert_eq!(wf["32"]["class_type"], "QwenImageDiffsynthControlnet");
+        assert_eq!(wf["32"]["inputs"]["strength"], json!(0.7));
+        assert_eq!(wf["32"]["inputs"]["vae"], json!(["3", 0]));
+        // LoRA -> ControlNet patch -> AuraFlow shift -> sampler.
+        assert_eq!(wf["32"]["inputs"]["model"], json!(["11", 0]));
+        assert_eq!(wf["7"]["inputs"]["model"], json!(["32", 0]));
+
+        let mut no_patch = AppConfig::default();
+        no_patch.pipeline.controlnet_patch.clear();
+        assert!(build_image_workflow(&no_patch, &p).get("32").is_none());
     }
 
     #[test]
@@ -1791,6 +1977,7 @@ mod tests {
             scheduler: None,
             shift: None,
             negative_prompt: Some("blur".into()),
+            ..Default::default()
         };
 
         cfg.pipeline.workflow_profile = "gguf".into();
@@ -1873,6 +2060,11 @@ mod tests {
         assert_eq!(wf_unlocked["7"]["inputs"]["start_image"], json!(["20", 0]));
         assert!(wf_unlocked["7"]["inputs"].get("end_image").is_none());
 
+        // A posed end frame: first-last-frame with its own image.
+        let wf_pose = build_wan_workflow_ex(&cfg, "crouch", 512, 512, 21, 99, Some("start.png"), None, None, None, None, false, Some("pose.png"));
+        assert_eq!(wf_pose["7"]["class_type"], "WanFirstLastFrameToVideo");
+        assert_eq!(wf_pose["7"]["inputs"]["end_image"], json!(["21", 0]));
+        assert_eq!(wf_pose["21"]["inputs"]["image"], "pose.png");
         let wf_no_init = build_wan_workflow(&cfg, "walk", 512, 512, 21, 99, None, None, None, None, None, true);
         assert_eq!(wf_no_init["7"]["class_type"], "WanImageToVideo");
         assert!(wf_no_init["7"]["inputs"].get("end_image").is_none());

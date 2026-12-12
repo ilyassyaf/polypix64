@@ -93,7 +93,7 @@ pub async fn handle_rpc(req: Value, ctx: &McpContext) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "polypix64",
-                    "version": "1.11.1"
+                    "version": "1.12.0"
                 },
                 "instructions": "PolyPix64 local AI pixel-art cartridge studio. generate_sprite creates a game-ready sprite on a real pixel grid with a fixed palette and transparent background. edit_sprite repaints an existing sprite from an instruction. animate_sprite returns a sprite sheet plus per-frame PNGs and a GIF. Use list_presets, list_models, get_settings, update_settings, and export_asset for full configuration and game-engine export (.ase, .webp, .apng, .zip, atlas JSON)."
             }))
@@ -211,6 +211,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 negative_prompt: s_opt(&args, "negative_prompt"),
                 neutral_pose: b_opt(&args, "neutral_pose").unwrap_or(false),
                 grid_guide: b_opt(&args, "grid_guide").unwrap_or(false),
+                image_model: s_opt(&args, "image_model"),
                 ..Default::default()
             };
             let rec = ctx.studio.generate_sprite(req).await?;
@@ -241,6 +242,7 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 band: f_opt(&args, "band").unwrap_or(0.22) as f32,
                 era: s_opt(&args, "era").unwrap_or_else(|| "16bit".into()),
                 seed: args.get("seed").and_then(|v| v.as_u64()),
+                image_model: s_opt(&args, "image_model"),
                 ..Default::default()
             };
             let rec = ctx.studio.tileset(req).await?;
@@ -364,6 +366,13 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 anti_boil: f_opt(&args, "anti_boil").unwrap_or(0.0) as f32,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                 layout_guide: b_opt(&args, "layout_guide").unwrap_or(false),
+                pose_template: s_opt(&args, "pose_template").unwrap_or_default(),
+                keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
+                weapon_guide: b_opt(&args, "weapon_guide"),
+                reference_cell: b_opt(&args, "reference_cell"),
+                refine_model: s_opt(&args, "refine_model"),
+                pose_control: b_opt(&args, "pose_control"),
+                image_model: s_opt(&args, "image_model"),
                 ..Default::default()
             };
             let rec = ctx.studio.animate(req).await?;
@@ -408,6 +417,9 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 use_video_for_walk: b_opt(&args, "use_video_for_walk").unwrap_or(true),
                 layout_guide: b_opt(&args, "layout_guide").unwrap_or(true),
                 grid_guide: b_opt(&args, "grid_guide").unwrap_or(true),
+                attack_mode: s_opt(&args, "attack_mode").unwrap_or_else(|| "video".into()),
+                keypose_mode: s_opt(&args, "keypose_mode").unwrap_or_else(|| "strip".into()),
+                image_model: s_opt(&args, "image_model"),
                 source_asset_id: s_opt(&args, "source_asset_id"),
                 image_bytes,
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
@@ -512,6 +524,10 @@ async fn call_tool(name: &str, args: Value, ctx: &McpContext) -> anyhow::Result<
                 non_humanoid: b_opt(&args, "non_humanoid").unwrap_or(false),
                 source_asset_id: None,
                 iso_diagonals: false,
+                body_px: None,
+                pose_start: s_opt(&args, "pose_start"),
+                image_model: s_opt(&args, "image_model"),
+                pose_only: false,
             };
             let rec = ctx.studio.animate_video(req).await?;
             let sheet = std::fs::read(abs_path(&assets_dir, rec["sheet_url"].as_str().unwrap_or(""))?)?;
@@ -953,6 +969,7 @@ fn tool_schemas() -> Value {
             "type": "object",
             "properties": {
                 "prompt": { "type": "string" },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model; default follows settings (pipeline.krea_kinds)" },
                 "style": { "type": "string" },
                 "view": { "type": "string" },
                 "size": { "type": "integer" },
@@ -971,6 +988,7 @@ fn tool_schemas() -> Value {
             "type": "object",
             "properties": {
                 "prompt": { "type": "string" },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model; default follows settings (pipeline.krea_kinds)" },
                 "size": { "type": "integer" },
                 "colors": { "type": "integer" },
                 "palette": { "type": "string" },
@@ -1060,7 +1078,16 @@ fn tool_schemas() -> Value {
                 "anti_boil": { "type": "number" },
                 "non_humanoid": { "type": "boolean" },
                 "layout_guide": { "type": "boolean" },
-                "count": { "type": "integer" }
+                "count": { "type": "integer" },
+                "view": { "type": "string", "enum": ["side", "front"] },
+                "pose_start": { "type": "string", "enum": ["crouch", "run"], "description": "Video mode: draw this pose with the key-pose ControlNet first; crouch goes from the anchor down into it and back up, run loops on it (deeper crouch and a leaning run on chibi characters)" },
+                "pose_template": { "type": "string", "enum": ["slash", "thrust", "overhead", "cast", "hurt"], "description": "Key-pose animation: authored skeletons drive the Z-Image Fun ControlNet (needs the controlnet patch); frames = key poses, holds set timing" },
+                "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
+                "weapon_guide": { "type": "boolean" },
+                "reference_cell": { "type": "boolean", "description": "Key poses with a source sprite: experimental, lock the sprite in a first cell beside the poses (default false)" },
+                "refine_model": { "type": "string", "enum": ["krea2"], "description": "Key poses: light img2img pass with this model so the frames take a Krea anchor's look (strength = settings krea_refine_denoise)" },
+                "pose_control": { "type": "boolean", "description": "Key poses: false = prompt-only (no skeleton), each key drawn from its written cue by image_model" },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model for prompt-only key poses" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),
@@ -1292,7 +1319,10 @@ fn tool_schemas() -> Value {
                 "layout_guide": { "type": "boolean" },
                 "grid_guide": { "type": "boolean" },
                 "image_path": { "type": "string" },
-                "non_humanoid": { "type": "boolean" }
+                "non_humanoid": { "type": "boolean" },
+                "attack_mode": { "type": "string", "enum": ["keyposes", "prompt", "video", "sheet"], "description": "video (default): Wan 2.2 image-to-video from the anchor with a timed-steps attack prompt; keyposes: authored key-pose skeletons drive the ControlNet for attack/cast/hurt; prompt: the same key poses from written cues only, drawn by the anchor's model (Krea with image_model krea2);; sheet: legacy layout-guide sheet" },
+                "keypose_mode": { "type": "string", "enum": ["strip", "per_pose"] },
+                "image_model": { "type": "string", "enum": ["z_image", "krea2"], "description": "Image model for the neutral anchor; default follows settings" }
             },
             "required": ["prompt"]
         }), tool_annotations(false, false, false, true)),

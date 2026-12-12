@@ -11,6 +11,7 @@ mod meta;
 mod mock;
 mod palettes;
 mod pipeline;
+mod poses;
 mod pp64;
 mod prompt;
 mod server;
@@ -36,7 +37,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "polypix64",
-    version = "1.11.1",
+    version = "1.12.0",
     about = "PolyPix64 — 9999-in-1 Local AI Pixel Cartridge"
 )]
 struct Cli {
@@ -130,6 +131,9 @@ struct GenerateArgs {
     neutral_pose: bool,
     #[arg(long)]
     grid_guide: bool,
+    /// Image model: z_image or krea2 (default follows settings)
+    #[arg(long)]
+    image_model: Option<String>,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -177,6 +181,45 @@ struct AnimateArgs {
     per_dir: bool,
     #[arg(long)]
     layout_guide: bool,
+    /// Key-pose animation template: slash, thrust, overhead, cast, hurt
+    #[arg(long)]
+    pose_template: Option<String>,
+    /// Key-pose generation: strip (one pass) or per_pose
+    #[arg(long, default_value = "strip")]
+    keypose_mode: String,
+    /// Key poses from written cues only (no skeleton / ControlNet)
+    #[arg(long)]
+    prompt_only: bool,
+    /// Image model for --prompt-only key poses: z_image or krea2
+    #[arg(long)]
+    image_model: Option<String>,
+    /// side or front (used by key-pose skeletons)
+    #[arg(long, default_value = "side")]
+    view: String,
+    /// --video: start from this asset id (e.g. a character pack anchor)
+    #[arg(long)]
+    source: Option<String>,
+    /// --video: start from this image file
+    #[arg(long)]
+    init_image: Option<PathBuf>,
+    /// --video: use this exact Wan prompt instead of the built one
+    #[arg(long)]
+    video_prompt: Option<String>,
+    /// --video: negative prompt override
+    #[arg(long)]
+    video_negative: Option<String>,
+    /// --video: play once (attacks) instead of looping
+    #[arg(long)]
+    no_loop: bool,
+    /// --video: pin frame 0's figure to this height in px (one scale per character)
+    #[arg(long)]
+    body_px: Option<u32>,
+    /// --video: draw this pose first (crouch|run) and let Wan animate from it
+    #[arg(long)]
+    pose_start: Option<String>,
+    /// --video --pose-start: only make the posed still (tuning), no clip
+    #[arg(long)]
+    pose_only: bool,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -237,6 +280,14 @@ struct CharacterPackArgs {
     seed: Option<u64>,
     #[arg(long)]
     no_video_walk: bool,
+    /// Attack/cast/hurt animation: keyposes (skeleton + ControlNet), prompt
+    /// (same key poses from written cues, drawn by the anchor model), video
+    /// (Wan 2.2 image-to-video from the anchor) or sheet
+    #[arg(long, default_value = "video")]
+    attack_mode: String,
+    /// Image model for the neutral anchor: z_image or krea2
+    #[arg(long)]
+    image_model: Option<String>,
     #[arg(long)]
     no_layout_guide: bool,
     #[arg(long)]
@@ -304,6 +355,9 @@ struct TileArgs {
     power_of_two: bool,
     #[arg(long)]
     seed: Option<u64>,
+    /// Image model: z_image or krea2 (default follows settings)
+    #[arg(long)]
+    image_model: Option<String>,
     #[arg(long)]
     mock: bool,
     #[arg(short = 'o', long = "out")]
@@ -794,6 +848,7 @@ async fn main() -> anyhow::Result<()> {
                     count: args.count,
                     neutral_pose: args.neutral_pose,
                     grid_guide: args.grid_guide,
+                    image_model: args.image_model.clone(),
                     ..Default::default()
                 })
                 .await?;
@@ -840,10 +895,23 @@ async fn main() -> anyhow::Result<()> {
                         anchor: args.anchor,
                         impact: !args.no_impact,
                         stabilize: !args.no_stabilize,
-                        loop_lock: args.loop_lock,
+                        loop_lock: args.loop_lock && !args.no_loop,
+                        loop_anim: !args.no_loop,
                         anti_boil: args.anti_boil,
                         non_humanoid: args.non_humanoid,
                         count: args.count,
+                        view: args.view.clone(),
+                        source_asset_id: args.source.clone(),
+                        init_bytes: match args.init_image.as_ref() {
+                            Some(p) => Some(std::fs::read(p)?),
+                            None => None,
+                        },
+                        custom_prompt: args.video_prompt.clone().unwrap_or_default(),
+                        negative_prompt: args.video_negative.clone(),
+                        body_px: args.body_px,
+                        pose_start: args.pose_start.clone(),
+                        image_model: args.image_model.clone(),
+                        pose_only: args.pose_only,
                         ..Default::default()
                     })
                     .await?
@@ -866,6 +934,11 @@ async fn main() -> anyhow::Result<()> {
                         non_humanoid: args.non_humanoid,
                         layout_guide: args.layout_guide,
                         count: args.count,
+                        view: args.view,
+                        pose_template: args.pose_template.unwrap_or_default(),
+                        keypose_mode: args.keypose_mode,
+                        pose_control: args.prompt_only.then_some(false),
+                        image_model: args.image_model,
                         ..Default::default()
                     })
                     .await?
@@ -960,6 +1033,8 @@ async fn main() -> anyhow::Result<()> {
                     layout_guide: !args.no_layout_guide,
                     grid_guide: !args.no_grid_guide,
                     non_humanoid: args.non_humanoid,
+                    attack_mode: args.attack_mode,
+                    image_model: args.image_model,
                     ..Default::default()
                 })
                 .await?;
@@ -1046,6 +1121,7 @@ async fn main() -> anyhow::Result<()> {
                         mode: args.mode,
                         band: args.band,
                         seed: args.seed,
+                        image_model: args.image_model.clone(),
                         ..Default::default()
                     })
                     .await?;

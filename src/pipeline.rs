@@ -3069,9 +3069,11 @@ pub fn pick_video_keyframe_indices(
 /// Deepens a shallow crouch: Wan keeps a chibi body and only bends the
 /// knees a little (82-88% of standing height, GPU rounds 6-9), while a
 /// long-legged character drops to 69%. When the deepest frame dips less
-/// than 25%, every lowered frame is squashed toward the feet so the deepest
-/// reaches a 30% dip, a little wider to keep the volume. Frame 0 is the
-/// standing anchor. Pieces are trimmed frames with their elevations.
+/// than 25%, the lower body (below the chest, the bottom 60% of the frame)
+/// of every lowered frame is squashed toward the feet so the deepest
+/// reaches a 30% dip. Squashing the whole figure flattened the head, helmet
+/// and face (GPU round 14). Frame 0 is the standing anchor. Pieces are
+/// trimmed frames with their elevations.
 pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
     let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
     if h0 < 8.0 {
@@ -3089,65 +3091,75 @@ pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
         if d <= 0.01 || w == 0 {
             continue;
         }
-        let target = h0 * (1.0 - gain * d);
-        let s = target / h as f32;
-        let nw = ((w as f32 * (1.0 + 0.35 * (1.0 - s))).round() as u32).max(1);
-        let nh = (target.round() as u32).max(1);
-        *img = imageops::resize(img, nw, nh, FilterType::Nearest);
+        let target = (h0 * (1.0 - gain * d)).round() as u32;
+        let top_h = (h as f32 * 0.4).round() as u32;
+        let bot_h = h - top_h;
+        let new_bot = target.saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
+        let top = imageops::crop_imm(img, 0, 0, w, top_h).to_image();
+        let bot = imageops::crop_imm(img, 0, top_h, w, bot_h).to_image();
+        let bot = imageops::resize(&bot, w, new_bot, FilterType::Nearest);
+        let mut out = RgbaImage::new(w, top_h + new_bot);
+        imageops::overlay(&mut out, &top, 0, 0);
+        imageops::overlay(&mut out, &bot, 0, top_h as i64);
+        *img = out;
     }
 }
 
 /// Run that Wan plays as an upright jog on chibi characters (GPU rounds
-/// 6-9): leans the figure forward to about 12 degrees with a shear when it
-/// leans less, and lifts the passing frames (narrow leg spread) a little so
-/// the run bounces. `facing` is +1 right / -1 left; without it (front/back
-/// views) only the bounce is added. Returns true when it set elevations, so
-/// the caller keeps them.
+/// 6-9): leans the figure forward to about 12 degrees with a shear when its
+/// head sits less than 9 degrees ahead of its hips, and bounces it twice a
+/// cycle. `facing` is +1 right / -1 left; without it (front/back views)
+/// only the bounce is added. Returns true when it set elevations, so the
+/// caller keeps them (heights are evened here, since the caller then skips
+/// its own height normalisation).
 pub fn exaggerate_run(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) -> bool {
-    if pieces.len() < 4 {
+    let n = pieces.len();
+    if n < 4 {
         return false;
     }
     let mut hs: Vec<u32> = pieces.iter().map(|p| p.0.height()).collect();
     hs.sort_unstable();
-    let h0 = hs[hs.len() / 2] as f32;
+    let h0 = hs[n / 2] as f32;
     if h0 < 8.0 {
         return false;
     }
     let opaque = |img: &RgbaImage, x: u32, y: u32| img.get_pixel(x, y)[3] > 127;
-    let band_cx = |img: &RgbaImage, y0: u32, y1: u32| -> Option<f32> {
-        let (mut s, mut n) = (0f32, 0f32);
+    // Median x of a band of rows: a sword held out front or a trailing cape
+    // pulled the mean and read an upright knight as leaning 14 deg (round 14).
+    let band_mx = |img: &RgbaImage, y0: u32, y1: u32| -> Option<f32> {
+        let mut xs: Vec<u32> = Vec::new();
         for y in y0..y1.min(img.height()) {
             for x in 0..img.width() {
                 if opaque(img, x, y) {
-                    s += x as f32;
-                    n += 1.0;
+                    xs.push(x);
                 }
             }
         }
-        (n > 0.0).then(|| s / n)
+        xs.sort_unstable();
+        xs.get(xs.len() / 2).map(|&x| x as f32)
     };
     if let Some(f) = facing {
         let mut leans: Vec<f32> = pieces
             .iter()
             .filter_map(|(img, _)| {
                 let h = img.height();
-                let top = band_cx(img, 0, (h as f32 * 0.4) as u32)?;
-                let bot = band_cx(img, (h as f32 * 0.6) as u32, h)?;
-                Some(((top - bot) * f).atan2(h as f32 * 0.6).to_degrees())
+                let head = band_mx(img, 0, (h as f32 * 0.2) as u32)?;
+                let hip = band_mx(img, (h as f32 * 0.5) as u32, (h as f32 * 0.65) as u32)?;
+                Some(((head - hip) * f).atan2(h as f32 * 0.42).to_degrees())
             })
             .collect();
         leans.sort_by(|a, b| a.total_cmp(b));
         let lean = leans.get(leans.len() / 2).copied().unwrap_or(0.0);
         if lean < 9.0 {
-            let t = (12.0 - lean).to_radians().tan();
+            let t = (12.0 - lean.max(0.0)).to_radians().tan();
             for (img, _) in pieces.iter_mut() {
                 let (w, h) = img.dimensions();
                 let extra = ((h.saturating_sub(1)) as f32 * t).ceil() as u32;
                 let mut out = RgbaImage::new(w + extra, h);
                 for y in 0..h {
                     // Rows above the feet move toward the facing side.
-                    let up = (h - 1 - y) as f32 * t;
-                    let shift = if f > 0.0 { up.round() as u32 } else { extra - up.round() as u32 };
+                    let up = ((h - 1 - y) as f32 * t).round() as u32;
+                    let shift = if f > 0.0 { up } else { extra - up.min(extra) };
                     for x in 0..w {
                         let p = *img.get_pixel(x, y);
                         if p[3] > 0 {
@@ -3159,10 +3171,25 @@ pub fn exaggerate_run(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) -> b
             }
         }
     }
-    if pieces.iter().any(|p| p.1 > 1) {
-        return false; // already airborne somewhere: keep Wan's motion
+    // Already airborne (a real flight phase, over 5% of the height): keep Wan's motion.
+    if pieces.iter().any(|p| p.1 as f32 > h0 * 0.05) {
+        return false;
     }
-    let strides: Vec<u32> = pieces
+    // Even out heights first (the caller skips its normalisation when it
+    // keeps elevations; heights jumped 100-110% in round 14).
+    for (img, _) in pieces.iter_mut() {
+        let (w, h) = img.dimensions();
+        let s = (h0 / h.max(1) as f32).clamp(0.9, 1.1);
+        if (s - 1.0).abs() > 0.03 {
+            let nw = ((w as f32 * s).round() as u32).max(1);
+            let nh = ((h as f32 * s).round() as u32).max(1);
+            *img = imageops::resize(img, nw, nh, FilterType::Nearest);
+        }
+    }
+    // Two bounces per cycle on a regular beat: each half-cycle lifts its
+    // middle frames. The phase follows the leg spread (narrow = passing =
+    // up); lifting "every narrow frame" gave 0 4 4 4 0 0 0 4 (round 14).
+    let strides: Vec<f32> = pieces
         .iter()
         .map(|(img, _)| {
             let h = img.height();
@@ -3175,21 +3202,26 @@ pub fn exaggerate_run(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) -> b
                     }
                 }
             }
-            hi.saturating_sub(lo)
+            hi.saturating_sub(lo) as f32
         })
         .collect();
-    let mut sorted = strides.clone();
-    sorted.sort_unstable();
-    let med = sorted[sorted.len() / 2];
+    let mean = strides.iter().sum::<f32>() / n as f32;
+    let half = (n / 2).max(2);
+    let lifted = |phase: usize, i: usize| {
+        let k = (i + phase) % half;
+        k >= half / 4 && k < half / 4 + half.div_ceil(2)
+    };
+    let best_phase = (0..half)
+        .max_by(|&a, &b| {
+            let score = |p: usize| (0..n).map(|i| if lifted(p, i) { mean - strides[i] } else { strides[i] - mean }).sum::<f32>();
+            score(a).total_cmp(&score(b))
+        })
+        .unwrap_or(0);
     let lift = (h0 * 0.05).round().max(1.0) as u32;
-    let mut any = false;
-    for ((_, e), &s) in pieces.iter_mut().zip(&strides) {
-        if s < med {
-            *e = lift;
-            any = true;
-        }
+    for (i, (_, e)) in pieces.iter_mut().enumerate() {
+        *e = if lifted(best_phase, i) { lift } else { 0 };
     }
-    any
+    true
 }
 
 pub fn compute_frame_elevations(keyed_frames: &[RgbaImage]) -> Vec<u32> {
@@ -4067,8 +4099,18 @@ mod tests {
         deepen_crouch(&mut c);
         assert_eq!(c[0].0.dimensions(), (40, 100));
         assert_eq!(c[2].0.height(), 70);
-        assert!(c[2].0.width() > 42, "wider when squashed");
         assert_eq!(c[1].0.height(), 85);
+        // Only the lower body is squashed: the head rows keep their shape.
+        let mut head = vec![(block(40, 100), 0), (block(40, 90), 0)];
+        for y in 0..10 {
+            for x in 0..40 {
+                head[1].0.put_pixel(x, y, Rgba([250, 220, 0, 255]));
+            }
+        }
+        deepen_crouch(&mut head);
+        assert_eq!(head[1].0.width(), 40);
+        assert!((0..10).all(|y| head[1].0.get_pixel(5, y)[0] == 250));
+        assert_eq!(head[1].0.get_pixel(5, 10)[0], 180);
         // A real deep squat (31% dip) is left alone.
         let mut deep = vec![(block(40, 100), 0), (block(40, 69), 0)];
         deepen_crouch(&mut deep);

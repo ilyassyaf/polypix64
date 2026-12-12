@@ -1298,7 +1298,7 @@ dependencies = [
 
 [[package]]
 name = "polypix64"
-version = "1.12.0"
+version = "1.12.1"
 dependencies = [
  "anyhow",
  "axum",

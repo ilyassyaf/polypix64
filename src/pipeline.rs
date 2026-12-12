@@ -1652,6 +1652,44 @@ pub fn keep_main(img: &RgbaImage, min_ratio: f32) -> RgbaImage {
     out
 }
 
+/// `keep_main` that also keeps pieces of at least `near_ratio` of the main
+/// body lying within `near_px` of it. The magenta key's hue rule takes Wan's
+/// dark violet outline around a crossguard, which cut the elf's pale blade
+/// off its hand (5-7% of the body) and `keep_main` then dropped it (GPU
+/// round 19).
+pub fn keep_main_near(img: &RgbaImage, min_ratio: f32, near_px: u32, near_ratio: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let (wu, hu) = (w as usize, h as usize);
+    let mask: Vec<bool> = img.pixels().map(|p| p[3] > 0).collect();
+    let mut comps = components(&mask, wu, hu);
+    if comps.len() <= 1 {
+        return img.clone();
+    }
+    comps.sort_by_key(|c| std::cmp::Reverse(c.len()));
+    let max_len = comps[0].len();
+    // Main body grown by near_px (square neighbourhood).
+    let r = near_px as usize;
+    let mut near = vec![false; wu * hu];
+    for &(x, y) in &comps[0] {
+        for ny in y.saturating_sub(r)..(y + r + 1).min(hu) {
+            for nx in x.saturating_sub(r)..(x + r + 1).min(wu) {
+                near[ny * wu + nx] = true;
+            }
+        }
+    }
+    let mut out = img.clone();
+    for c in comps.into_iter().skip(1) {
+        let small = (c.len() as f32) < (max_len as f32) * min_ratio;
+        let attached = (c.len() as f32) >= (max_len as f32) * near_ratio && c.iter().any(|&(x, y)| near[y * wu + x]);
+        if small && !attached {
+            for (x, y) in c {
+                out.put_pixel(x as u32, y as u32, Rgba([0, 0, 0, 0]));
+            }
+        }
+    }
+    out
+}
+
 pub fn despeckle(img: &RgbaImage, strength: u32) -> RgbaImage {
     let mut out = img.clone();
     if strength == 0 {
@@ -3080,7 +3118,8 @@ pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
 }
 
 /// `deepen_crouch` with the deepest frame lowered by `target` of the
-/// standing height (a dodge ducks less than a crouch).
+/// standing height (a dodge ducks less than a crouch). Runs when the
+/// deepest dip is 3% to `target` - 5%.
 pub fn deepen_crouch_to(pieces: &mut [(RgbaImage, u32)], target: f32) {
     let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
     if h0 < 8.0 {
@@ -4153,12 +4192,37 @@ pub fn move_check(raw: &[RgbaImage], motion: &str, facing: Option<f32>) -> Optio
 #[cfg(test)]
 mod tests {
     #[test]
+    fn keep_main_near_keeps_a_cut_off_blade_but_not_far_debris() {
+        let mut img = RgbaImage::new(100, 100);
+        let red = Rgba([180, 40, 40, 255]);
+        for y in 30..90 {
+            for x in 30..60 {
+                img.put_pixel(x, y, red); // body, 1800 px
+            }
+        }
+        for i in 0..40 {
+            for t in 0..3 {
+                img.put_pixel(62 + i / 2, 28 - (i / 2).min(27) + t, red); // blade 2 px off the body
+            }
+        }
+        for y in 0..10 {
+            for x in 85..95 {
+                img.put_pixel(x, y, red); // far debris, 100 px
+            }
+        }
+        let k = keep_main_near(&img, 0.12, 3, 0.02);
+        assert!(k.get_pixel(62, 28)[3] > 0, "blade kept");
+        assert_eq!(k.get_pixel(90, 5)[3], 0, "debris dropped");
+        assert_eq!(keep_main(&img, 0.12).get_pixel(62, 28)[3], 0);
+    }
+
+    #[test]
     fn dodge_ducks_and_leans_back_away_from_facing() {
         // Upright 20x100 column; the middle frame ducks 10%.
         let col = |h: u32| (RgbaImage::from_pixel(20, h, Rgba([180, 40, 40, 255])), 0u32);
         let mut p = vec![col(100), col(95), col(90), col(95), col(100)];
-        deepen_crouch_to(&mut p, 0.22);
-        assert_eq!(p[2].0.height(), 78);
+        deepen_crouch_to(&mut p, 0.18);
+        assert_eq!(p[2].0.height(), 82);
         assert_eq!(p[0].0.height(), 100);
         lean_dodge(&mut p, Some(1.0));
         // Start stance untouched; the deepest frame leans back ~15 degrees.

@@ -8444,7 +8444,11 @@ fn pack_video_selection_scaled(
                 pipeline::strip_floor_line(&keyed)
             };
             let df = pipeline::defringe_matte(&pipeline::defringe_matte(&no_floor, fk, 0.95), fk, 0.75);
-            let km = pipeline::keep_main(&df, keep_frac);
+            let km = if is_destroy {
+                pipeline::keep_main(&df, keep_frac)
+            } else {
+                pipeline::keep_main_near(&df, keep_frac, 3, 0.02)
+            };
             pipeline::drop_islands(&km, island_frac)
         })
         .collect();
@@ -8482,9 +8486,10 @@ fn pack_video_selection_scaled(
     if has_w(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) && !is_jump {
         pipeline::deepen_crouch(&mut pieces_pos);
     }
-    // Duck-back dodge (round 18): duck a little deeper and lean back.
+    // Duck-back dodge (rounds 18-19): duck a little deeper and lean back;
+    // 22% read as a deep squat on the cloaked elf.
     if has_w(&["dodge", "dodging", "evade", "evading", "backstep"]) && !is_jump && !is_destroy {
-        pipeline::deepen_crouch_to(&mut pieces_pos, 0.22);
+        pipeline::deepen_crouch_to(&mut pieces_pos, 0.18);
         pipeline::lean_dodge(&mut pieces_pos, facing);
     }
     let run_bounce = has_w(&["run", "running", "sprint", "sprinting", "dash"])

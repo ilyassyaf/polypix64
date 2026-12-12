@@ -3159,39 +3159,55 @@ pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
 /// standing height (a dodge ducks less than a crouch). Runs when the
 /// deepest dip is 3% to `target` - 5%.
 pub fn deepen_crouch_to(pieces: &mut [(RgbaImage, u32)], target: f32) {
-    let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
+    let Some(h0) = pieces.first().map(|p| body_height(&p.0) as f32) else { return };
     if h0 < 8.0 {
         return;
     }
     let dip = |h: u32| 1.0 - h as f32 / h0;
-    let dmax = pieces.iter().map(|p| dip(p.0.height())).fold(0f32, f32::max);
+    let dmax = pieces.iter().map(|p| dip(body_height(&p.0))).fold(0f32, f32::max);
     if !(0.03..target - 0.05).contains(&dmax) {
         return;
     }
     let gain = (target / dmax).min(4.0);
     for (img, _) in pieces.iter_mut() {
-        let (w, h) = img.dimensions();
-        let d = dip(h);
-        if d <= 0.01 || w == 0 {
+        let d = dip(body_height(img));
+        if d <= 0.01 || img.width() == 0 {
             continue;
         }
         squash_lower(img, h0, (h0 * (1.0 - gain * d)).round() as u32);
     }
 }
 
-/// Lowers a frame to `target` rows by squashing only the part below the
-/// chin, measured from the standing height `h0`: the head keeps its rows
-/// from the top while the body lowers. 40% and 50% of the lowered frame cut
-/// into the elf's jaw (GPU rounds 15-16; its chin sits at 51% of standing
-/// height).
+/// First row of the body proper: the first row at least a quarter as wide
+/// as the widest row. A sword raised above the head (a few px a row) is not
+/// body; counting it made a dodge frame read as standing tall and squashed
+/// its legs to a kneel (GPU round 21).
+fn body_top(img: &RgbaImage) -> u32 {
+    let (w, h) = img.dimensions();
+    let widths: Vec<u32> = (0..h).map(|y| (0..w).filter(|&x| img.get_pixel(x, y)[3] > 127).count() as u32).collect();
+    let wmax = widths.iter().copied().max().unwrap_or(0);
+    widths.iter().position(|&c| c > 0 && c * 4 >= wmax).unwrap_or(0) as u32
+}
+
+/// Body height without a raised weapon (see `body_top`).
+fn body_height(img: &RgbaImage) -> u32 {
+    img.height().saturating_sub(body_top(img))
+}
+
+/// Lowers a frame's body to `target` rows by squashing only the part below
+/// the chin, measured from the standing body height `h0`: the head keeps its
+/// rows from the top while the body lowers. 40% and 50% of the lowered
+/// frame cut into the elf's jaw (GPU rounds 15-16; its chin sits at 51% of
+/// standing height). Rows above the body (a raised sword) stay as they are.
 fn squash_lower(img: &mut RgbaImage, h0: f32, target: u32) {
     let (w, h) = img.dimensions();
-    if w == 0 || target >= h {
+    let bt = body_top(img);
+    if w == 0 || target >= h - bt {
         return;
     }
-    let top_h = ((h0 * 0.55).round() as u32).min(h.saturating_sub(2));
+    let top_h = (bt + (h0 * 0.55).round() as u32).min(h.saturating_sub(2));
     let bot_h = h - top_h;
-    let new_bot = target.saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
+    let new_bot = (bt + target).saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
     let top = imageops::crop_imm(img, 0, 0, w, top_h).to_image();
     let bot = imageops::crop_imm(img, 0, top_h, w, bot_h).to_image();
     let bot = imageops::resize(&bot, w, new_bot, FilterType::Nearest);
@@ -3207,11 +3223,11 @@ fn squash_lower(img: &mut RgbaImage, h0: f32, target: u32) {
 /// over the clip instead of Wan's own dip. Frames already lower stay.
 pub fn duck_dodge(pieces: &mut [(RgbaImage, u32)], target: f32) {
     let n = pieces.len();
-    let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
+    let Some(h0) = pieces.first().map(|p| body_height(&p.0) as f32) else { return };
     if n < 3 || h0 < 8.0 {
         return;
     }
-    let dips: Vec<f32> = pieces.iter().map(|p| (1.0 - p.0.height() as f32 / h0).max(0.0)).collect();
+    let dips: Vec<f32> = pieces.iter().map(|p| (1.0 - body_height(&p.0) as f32 / h0).max(0.0)).collect();
     let dmax = dips.iter().copied().fold(0f32, f32::max);
     if dmax >= target {
         return;
@@ -3236,11 +3252,11 @@ pub fn duck_dodge(pieces: &mut [(RgbaImage, u32)], target: f32) {
 pub fn lean_dodge(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) {
     let Some(f) = facing else { return };
     let n = pieces.len();
-    let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
+    let Some(h0) = pieces.first().map(|p| body_height(&p.0) as f32) else { return };
     if n < 3 || h0 < 8.0 {
         return;
     }
-    let dips: Vec<f32> = pieces.iter().map(|p| (1.0 - p.0.height() as f32 / h0).max(0.0)).collect();
+    let dips: Vec<f32> = pieces.iter().map(|p| (1.0 - body_height(&p.0) as f32 / h0).max(0.0)).collect();
     let dmax = dips.iter().copied().fold(0f32, f32::max);
     let weights: Vec<f32> = if dmax >= 0.03 {
         dips.iter().map(|d| d / dmax).collect()
@@ -4315,6 +4331,20 @@ mod tests {
         duck_dodge(&mut p, 0.18);
         assert_eq!(p[2].0.height(), 82);
         assert_eq!(p[1].0.height(), 91);
+        // A sword raised above the head is not body height: Wan's 10% duck
+        // is deepened from the body, and the blade rows keep their shape.
+        let raised = |h: u32| {
+            let mut f = RgbaImage::new(20, h + 30);
+            for y in 0..30 {
+                f.put_pixel(10, y, Rgba([200, 220, 230, 255]));
+            }
+            image::imageops::overlay(&mut f, &col(h).0, 0, 30);
+            (f, 0u32)
+        };
+        let mut sw = vec![col(100), raised(95), raised(90), col(100)];
+        duck_dodge(&mut sw, 0.18);
+        assert_eq!(body_height(&sw[2].0), 82);
+        assert_eq!(sw[2].0.height(), 112);
         // Wan barely ducks: a sine duck over the clip.
         let mut flat = vec![col(100), col(100), col(99), col(100), col(100)];
         duck_dodge(&mut flat, 0.18);

@@ -1724,6 +1724,57 @@ pub fn reattach_near(raw: &RgbaImage, keyed: &RgbaImage, key: Rgb, tol: u32, min
                 }
             }
         }
+        // Still apart (the gap was plate-coloured: a 2 px gap stayed in 4 of
+        // 96 elf frames, round 23): run the blade into the hand along the
+        // shortest way down the distance field, 2 px wide, in its own colour.
+        let opaque = |o: &RgbaImage, k: usize| o.get_pixel((k % wu) as u32, (k / wu) as u32)[3] > 0;
+        let mut seen = vec![false; wu * hu];
+        let mut q: VecDeque<usize> = c.iter().map(|&(x, y)| y * wu + x).collect();
+        for &k in &q {
+            seen[k] = true;
+        }
+        let mut joined = false;
+        while let Some(k) = q.pop_front() {
+            if d_main[k] == 0 {
+                joined = true;
+                break;
+            }
+            let (x, y) = (k % wu, k / wu);
+            for ny in y.saturating_sub(1)..(y + 2).min(hu) {
+                for nx in x.saturating_sub(1)..(x + 2).min(wu) {
+                    let nk = ny * wu + nx;
+                    if !seen[nk] && d_main[nk] <= r && opaque(&out, nk) {
+                        seen[nk] = true;
+                        q.push_back(nk);
+                    }
+                }
+            }
+        }
+        if joined {
+            continue;
+        }
+        let Some(&(sx, sy)) = c.iter().min_by_key(|&&(x, y)| d_main[y * wu + x]) else { continue };
+        let col = *keyed.get_pixel(sx as u32, sy as u32);
+        let (mut x, mut y) = (sx, sy);
+        while d_main[y * wu + x] > 0 {
+            let mut next = (x, y);
+            for ny in y.saturating_sub(1)..(y + 2).min(hu) {
+                for nx in x.saturating_sub(1)..(x + 2).min(wu) {
+                    if d_main[ny * wu + nx] < d_main[next.1 * wu + next.0] {
+                        next = (nx, ny);
+                    }
+                }
+            }
+            if next == (x, y) {
+                break;
+            }
+            (x, y) = next;
+            for (px, py) in [(x, y), (x + 1, y), (x, y + 1)] {
+                if px < wu && py < hu && !opaque(&out, py * wu + px) {
+                    out.put_pixel(px as u32, py as u32, col);
+                }
+            }
+        }
     }
     out
 }
@@ -4324,6 +4375,24 @@ mod tests {
         let m = components(&k.pixels().map(|p| p[3] > 0).collect::<Vec<_>>(), 100, 100);
         assert_eq!(m.len(), 1);
         assert_eq!(keep_main(&keyed, 0.12).get_pixel(70, 41)[3], 0);
+        // A plate-coloured gap: the blade is run into the hand.
+        let mut gap = keyed.clone();
+        for x in 60..62 {
+            for y in 40..44 {
+                gap.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+            }
+        }
+        let mut raw2 = raw.clone();
+        for x in 60..62 {
+            for y in 40..44 {
+                raw2.put_pixel(x, y, Rgba([key[0], key[1], key[2], 255]));
+            }
+        }
+        let g = reattach_near(&raw2, &gap, key, 68, 0.12, 0.02);
+        assert!(g.get_pixel(70, 41)[3] > 0);
+        assert_eq!(*g.get_pixel(61, 40), Rgba([150, 185, 195, 255]), "joined in the blade's colour");
+        let gm = components(&g.pixels().map(|p| p[3] > 0).collect::<Vec<_>>(), 100, 100);
+        assert_eq!(gm.len(), 1);
     }
 
     #[test]

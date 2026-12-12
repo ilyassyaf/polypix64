@@ -1250,6 +1250,7 @@ async function generate() {
       steps: $('genSteps').value ? parseInt($('genSteps').value, 10) : null,
       cfg: $('genCfg').value ? parseFloat($('genCfg').value) : null,
       lora_strength: $('genLoraStr').value ? parseFloat($('genLoraStr').value) : null,
+      image_model: $('genImageModel')?.value || null,
       seed: $('genSeed').value ? parseInt($('genSeed').value, 10) : null,
     };
     const rec = await api.generate(body);
@@ -1776,7 +1777,8 @@ async function animate() {
         seed: $('animSeed').value ? parseInt($('animSeed').value, 10) : null,
         use_video_for_walk: $('cpVideoWalk')?.checked ?? true,
         layout_guide: $('cpLayoutGuide')?.checked ?? true,
-        attack_mode: ($('cpKeyposes')?.checked ?? true) ? 'keyposes' : 'sheet',
+        attack_mode: $('cpAttackMode')?.value || 'video',
+        image_model: $('genImageModel')?.value || null,
         grid_guide: $('genGridGuide')?.checked || false,
         image_b64: $('cpFromCanvas')?.checked ? frameDataURL() : null,
         source_asset_id: ($('cpFromCanvas')?.checked && state.activeAsset?.id) ? state.activeAsset.id : null,
@@ -3653,6 +3655,13 @@ function wireModals() {
     if ($('setCustomSaveNode')) $('setCustomSaveNode').value = s.custom_save_node || '';
     syncWorkflowVisibility();
     $('setLoraStr').value = s.lora_strength;
+    if ($('setKreaUnet')) $('setKreaUnet').value = s.krea_unet || '';
+    if ($('setKreaLora')) $('setKreaLora').value = s.krea_lora || '';
+    if ($('setKreaLoraStr')) $('setKreaLoraStr').value = s.krea_lora_strength ?? 1.0;
+    if ($('setKreaKinds')) $('setKreaKinds').value = s.krea_kinds || '';
+    if ($('setControlnetPatch')) $('setControlnetPatch').value = s.controlnet_patch || '';
+    if ($('setControlnetStr')) $('setControlnetStr').value = s.controlnet_strength ?? 0.75;
+    if ($('setKreaRefine')) $('setKreaRefine').value = s.krea_refine_denoise ?? 0.65;
     $('setSteps').value = s.steps;
     $('setCfg').value = s.cfg;
     $('setShift').value = s.shift;
@@ -3721,6 +3730,13 @@ function wireModals() {
       vae: $('setVae')?.value || undefined,
       lora: $('setLora').value,
       lora_strength: parseFloat($('setLoraStr').value),
+      krea_unet: $('setKreaUnet')?.value.trim() || undefined,
+      krea_lora: $('setKreaLora')?.value.trim() ?? undefined,
+      krea_lora_strength: $('setKreaLoraStr')?.value ? parseFloat($('setKreaLoraStr').value) : undefined,
+      krea_kinds: $('setKreaKinds')?.value.trim() ?? undefined,
+      controlnet_patch: $('setControlnetPatch')?.value.trim() || undefined,
+      controlnet_strength: $('setControlnetStr')?.value ? parseFloat($('setControlnetStr').value) : undefined,
+      krea_refine_denoise: $('setKreaRefine')?.value ? parseFloat($('setKreaRefine').value) : undefined,
       steps: parseInt($('setSteps').value, 10),
       cfg: parseFloat($('setCfg').value),
       sampler: $('setSampler').value,

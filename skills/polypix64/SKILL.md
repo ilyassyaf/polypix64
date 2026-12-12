@@ -18,7 +18,7 @@ Use PolyPix64's local MCP server (`polypix64 mcp`, 33 tools + `polypix64://guide
 ## Prerequisites & Install (Standalone)
 
 If `polypix64` is not yet installed in your environment:
-- **Prebuilt Binary**: Download the latest release from [GitHub Releases](https://github.com/ilyassyaf/polypix64/releases/latest) (`polypix64-v1.11.1-windows-x86_64.exe` or platform build) and place `polypix64` on your `PATH`.
+- **Prebuilt Binary**: Download the latest release from [GitHub Releases](https://github.com/ilyassyaf/polypix64/releases/latest) (`polypix64-v1.12.0-windows-x86_64.exe` or platform build) and place `polypix64` on your `PATH`.
 - **Build from Source (Rust)**:
   ```bash
   git clone https://github.com/ilyassyaf/polypix64.git
@@ -73,7 +73,7 @@ When the user asks for a playable 2D character with multiple animations:
    - `flip_east`: `true` if West/East symmetry is acceptable for speed.
    - `use_video_for_walk`: `true` (uses Wan 2.2 / Seedance video for fluid walk strides).
    - `layout_guide`: `true` (uses a 3×2 / 4×2 cell layout template for crisp Idle sheets).
-   - `attack_mode`: `"keyposes"` (default) draws attack / cast / hurt from authored key-pose skeletons through the Fun ControlNet; `"sheet"` uses the layout sheet.
+   - `attack_mode`: `"video"` (default) animates attack / cast / hurt with Wan 2.2 image-to-video from the anchor (8+ frames, plays once, falls back to the layout sheet on error); `"keyposes"` draws them from authored key-pose skeletons through the Fun ControlNet; `"sheet"` uses the layout sheet. In video mode a shallow crouch is squashed deeper and an upright run gets a forward lean and bounce after Wan. `animate_sprite` can also build crouch or run around a posed still (`pose_start`: `crouch` or `run`, drawn with the key-pose ControlNet), though that can change the character's look.
    - `grid_guide`: `true` (applies pixel-grid discipline to the neutral anchor).
 2. Read the returned `index_json_url` / `zip_url` and wire the sheets into your game engine.
 

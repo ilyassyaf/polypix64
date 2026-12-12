@@ -280,6 +280,16 @@
             <label class="field"><span class="label">CFG</span><input id="genCfg" placeholder="default" inputmode="decimal" /></label>
             <label class="field"><span class="label">LoRA</span><input id="genLoraStr" placeholder="default" inputmode="decimal" /></label>
           </div>
+          <div class="row2">
+            <label class="field" title="Krea 2 Turbo uses the Krea settings in Settings → Krea 2; default follows the Krea kinds list there">
+              <span class="label">Image model</span>
+              <select id="genImageModel">
+                <option value="">default</option>
+                <option value="z_image">Z-Image-Turbo</option>
+                <option value="krea2">Krea 2 Turbo</option>
+              </select>
+            </label>
+          </div>
           <button class="btn ghost tiny" id="btnPreviewPrompt" type="button">Preview compiled prompt</button>
           <p class="hint" id="promptPreviewText" hidden></p>
         </div>
@@ -435,7 +445,13 @@
           <div class="toggles">
             <label class="check"><input type="checkbox" id="cpVideoWalk" checked /> Video for Walk</label>
             <label class="check"><input type="checkbox" id="cpLayoutGuide" checked /> Layout Guide (Idle/Attack)</label>
-            <label class="check" title="Attack / cast / hurt from authored key-pose skeletons + Fun ControlNet (falls back to the layout sheet if the ControlNet patch is missing)"><input type="checkbox" id="cpKeyposes" checked /> Key-Pose Attack</label>
+            <label class="field" title="Attack / cast / hurt: Wan 2.2 video from the anchor (default), key-pose skeletons + Fun ControlNet, or the layout sheet. Falls back to the layout sheet on error."><span class="label">Attack</span>
+              <select id="cpAttackMode">
+                <option value="video" selected>Wan 2.2 video</option>
+                <option value="keyposes">Key poses</option>
+                <option value="sheet">Layout sheet</option>
+              </select>
+            </label>
             <label class="check"><input type="checkbox" id="cpFromCanvas" /> From Canvas Anchor</label>
           </div>
           <div id="charPackExportLinks" class="row2" style="margin-top:4px" hidden>
@@ -1274,6 +1290,22 @@
         <label class="field"><span class="label">Global Prompt Suffix</span>
           <input id="setPromptSuffix" placeholder="e.g. game-ready sprite" />
         </label>
+      </div>
+      <div class="sec-head">Krea 2 Turbo</div>
+      <div class="row2">
+        <label class="field" title="models/unet (.gguf) or models/diffusion_models"><span class="label">Krea UNet</span><input id="setKreaUnet" placeholder="krea2_turbo-Q4_K_S.gguf" /></label>
+        <label class="field"><span class="label">Krea pixel LoRA</span><input id="setKreaLora" placeholder="k2-pixel64.safetensors" /></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Krea LoRA str</span><input type="number" id="setKreaLoraStr" step="0.05" min="-2" max="2" /></label>
+        <label class="field" title="Asset kinds that use Krea 2 while the main profile stays Z-Image, e.g. tile,prop,item (or all). Empty = only when picked per request."><span class="label">Use Krea for</span><input id="setKreaKinds" placeholder="tile,prop,item" /></label>
+      </div>
+      <div class="row2">
+        <label class="field"><span class="label">Controlnet patch (key poses)</span><input id="setControlnetPatch" placeholder="Z-Image-Turbo-Fun-Controlnet-Union.safetensors" /></label>
+        <label class="field"><span class="label">Pose strength</span><input type="number" id="setControlnetStr" step="0.05" min="0" max="2" /></label>
+      </div>
+      <div class="row2">
+        <label class="field" title="Key-pose attacks with a Krea 2 anchor: a light Krea pass over the pose frames so they take the anchor's look. 0 = off."><span class="label">Krea refine (key poses)</span><input type="number" id="setKreaRefine" step="0.05" min="0" max="1" /></label>
       </div>
       <div class="row2">
         <label class="field"><span class="label">Video Profile</span>

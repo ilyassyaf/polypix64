@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports &amp; MCP Guide</title>
-  <meta name="description" content="Complete PolyPix64 v1.11.1 documentation: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI setup, WebGPU BEN3 eraser, CLI, and 33-tool MCP server." />
+  <meta name="description" content="Complete PolyPix64 v1.12.0 documentation: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio (MIT pixelfx), 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI setup, WebGPU BEN3 eraser, CLI, and 33-tool MCP server." />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="google-site-verification" content="VADD3tFtNaocwCu0d7c7hbZ3Y-5gITJeHt0xERDN9yQ" />
   <meta name="theme-color" content="#15141f" />
@@ -14,14 +14,14 @@
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="PolyPix64" />
   <meta property="og:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
-  <meta property="og:description" content="Step-by-step guide for PolyPix64 v1.11.1: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio, 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI models, WebGPU BEN3 eraser, CLI, and 33-tool MCP." />
+  <meta property="og:description" content="Step-by-step guide for PolyPix64 v1.12.0: One-Prompt Character Packs, Zero-GPU Procedural VFX Studio, 360° Wan 2.2 turntables, 2:1 isometric tiles, ComfyUI models, WebGPU BEN3 eraser, CLI, and 33-tool MCP." />
   <meta property="og:url" content="https://ilyassyaf.github.io/polypix64/guide.html" />
   <meta property="og:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="PolyPix64 Docs — Setup, Wan 2.2 Animation, BEN3 &amp; MCP Guide" />
-  <meta name="twitter:description" content="Complete PolyPix64 v1.11.1 setup, Character Packs, Zero-GPU Procedural VFX, 360° turntables, 2:1 isometric tiles, ComfyUI models, BEN3 WebGPU eraser, CLI &amp; 33-tool MCP reference." />
+  <meta name="twitter:description" content="Complete PolyPix64 v1.12.0 setup, Character Packs, Zero-GPU Procedural VFX, 360° turntables, 2:1 isometric tiles, ComfyUI models, BEN3 WebGPU eraser, CLI &amp; 33-tool MCP reference." />
   <meta name="twitter:image" content="https://ilyassyaf.github.io/polypix64/screenshots/og-card.png" />
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -35,11 +35,11 @@
       {
         "@type": "TechArticle",
         "headline": "PolyPix64 Docs — ComfyUI Setup, Wan 2.2 Animation, BEN3, Exports & MCP Guide",
-        "description": "Complete setup and workflow documentation for PolyPix64 v1.11.1.",
+        "description": "Complete setup and workflow documentation for PolyPix64 v1.12.0.",
         "url": "https://ilyassyaf.github.io/polypix64/guide.html",
         "image": "https://ilyassyaf.github.io/polypix64/screenshots/og-card.png",
         "author": { "@type": "Person", "name": "ilyassyaf" },
-        "about": { "@type": "SoftwareApplication", "name": "PolyPix64", "softwareVersion": "1.11.1" }
+        "about": { "@type": "SoftwareApplication", "name": "PolyPix64", "softwareVersion": "1.12.0" }
       },
       {
         "@type": "BreadcrumbList",
@@ -426,7 +426,7 @@
           <option value="brick9999">9999-in-1 Brick</option>
           <option value="gameboy">Pocket Boy</option>
         </select>
-        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.11.1</a>
+        <a class="btn btn-primary" href="https://github.com/ilyassyaf/polypix64/releases/latest">Download v1.12.0</a>
       </div>
     </div>
   </header>
@@ -450,20 +450,20 @@
 
     <main class="doc-main">
       <div class="doc-hero">
-        <h1>PolyPix64 v1.11.1 Documentation</h1>
+        <h1>PolyPix64 v1.12.0 Documentation</h1>
         <p>Everything you need to install the ~15 MB binary, build a whole game from one <code>game.yaml</code>, generate One-Prompt Character Packs, create Zero-GPU Procedural VFX (MIT <code>pixelfx</code>), generate 360° Wan 2.2 turntables, build <code>2:1</code> isometric tiles &amp; extruded blocks, erase backgrounds with WebGPU BEN3 ONNX, and export directly to Godot, Tiled, Unity, RPG Maker, or Aseprite.</p>
       </div>
 
       <section class="doc-section" id="quickstart">
         <h2>1. Quickstart &amp; Engine Modes</h2>
-        <p>Download the prebuilt binary for Windows (<code>polypix64-v1.11.1-windows-x86_64.exe</code>), macOS (<code>arm64</code> / <code>x86_64</code>), or Linux (<code>x86_64</code>) from <a href="https://github.com/ilyassyaf/polypix64/releases/latest">GitHub Releases</a>.</p>
+        <p>Download the prebuilt binary for Windows (<code>polypix64-v1.12.0-windows-x86_64.exe</code>), macOS (<code>arm64</code> / <code>x86_64</code>), or Linux (<code>x86_64</code>) from <a href="https://github.com/ilyassyaf/polypix64/releases/latest">GitHub Releases</a>.</p>
         <div class="code-wrap">
           <div class="code-bar"><span>PowerShell / Terminal</span><button type="button" class="copy-btn">📋 Copy</button></div>
           <pre># Start Studio on http://127.0.0.1:8000 (opens browser automatically)
-.\polypix64-v1.11.1-windows-x86_64.exe serve
+.\polypix64-v1.12.0-windows-x86_64.exe serve
 
 # Or run 100% offline without ComfyUI using the built-in 9999-in-1 Demo Chip:
-.\polypix64-v1.11.1-windows-x86_64.exe serve --mock</pre>
+.\polypix64-v1.12.0-windows-x86_64.exe serve --mock</pre>
         </div>
         <ul>
           <li><strong>Managed ComfyUI</strong>: Point the <strong>Cartridge Setup Wizard</strong> at a local ComfyUI folder + Python venv; PolyPix64 starts/stops ComfyUI automatically and streams live WebSocket step progress.</li>
@@ -640,7 +640,7 @@ sfx: [{ id: swing, preset: swing }, { id: step, preset: footstep }]</pre>
 
   <footer>
     <div class="footer-inner">
-      <span>PolyPix64 v1.11.1 · Local-First Open Source Pixel-Art Cartridge</span>
+      <span>PolyPix64 v1.12.0 · Local-First Open Source Pixel-Art Cartridge</span>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="https://github.com/ilyassyaf/polypix64/releases/latest">Releases</a>

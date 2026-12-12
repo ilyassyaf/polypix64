@@ -374,6 +374,9 @@ pub struct VideoIn {
     pub non_humanoid: bool,
     pub source_asset_id: Option<String>,
     pub iso_diagonals: bool,
+    /// "crouch" or "run": draw that pose first and let Wan animate from it.
+    pub pose_start: Option<String>,
+    pub image_model: Option<String>,
 }
 
 impl Default for VideoIn {
@@ -417,6 +420,8 @@ impl Default for VideoIn {
             non_humanoid: false,
             source_asset_id: None,
             iso_diagonals: false,
+            pose_start: None,
+            image_model: None,
         }
     }
 }
@@ -463,6 +468,9 @@ pub struct AnimateIn {
     pub keypose_mode: String,
     pub weapon_guide: Option<bool>,
     pub reference_cell: Option<bool>,
+    pub refine_model: Option<String>,
+    pub pose_control: Option<bool>,
+    pub image_model: Option<String>,
     pub image_b64: Option<String>,
 }
 
@@ -508,6 +516,9 @@ impl Default for AnimateIn {
             keypose_mode: "strip".into(),
             weapon_guide: None,
             reference_cell: None,
+            refine_model: None,
+            pose_control: None,
+            image_model: None,
             image_b64: None,
         }
     }
@@ -542,6 +553,7 @@ pub struct CharacterPackIn {
     pub anti_boil: f32,
     pub attack_mode: String,
     pub keypose_mode: String,
+    pub image_model: Option<String>,
 }
 
 impl Default for CharacterPackIn {
@@ -571,8 +583,9 @@ impl Default for CharacterPackIn {
             image_b64: None,
             non_humanoid: false,
             anti_boil: 0.25,
-            attack_mode: "keyposes".into(),
+            attack_mode: "video".into(),
             keypose_mode: "strip".into(),
+            image_model: None,
         }
     }
 }
@@ -1331,6 +1344,9 @@ async fn api_animate(
             keypose_mode: body.keypose_mode,
             weapon_guide: body.weapon_guide,
             reference_cell: body.reference_cell,
+            refine_model: body.refine_model,
+            pose_control: body.pose_control,
+            image_model: body.image_model,
             ref_image_bytes,
         })
         .await
@@ -1377,6 +1393,7 @@ async fn api_character_pack(
             anti_boil: body.anti_boil,
             attack_mode: body.attack_mode,
             keypose_mode: body.keypose_mode,
+            image_model: body.image_model,
         })
         .await
         .map(Json)
@@ -1431,6 +1448,10 @@ async fn api_animate_video(
             non_humanoid: body.non_humanoid,
             source_asset_id: body.source_asset_id,
             iso_diagonals: body.iso_diagonals,
+            body_px: None,
+            pose_start: body.pose_start,
+            image_model: body.image_model,
+            pose_only: false,
         })
         .await
         .map(Json)
@@ -1554,6 +1575,7 @@ struct AutotileIn {
     steps: Option<u32>,
     cfg: Option<f64>,
     lora_strength: Option<f64>,
+    pub image_model: Option<String>,
     image_b64: Option<String>,
 }
 
@@ -1581,6 +1603,7 @@ impl Default for AutotileIn {
             steps: None,
             cfg: None,
             lora_strength: None,
+            image_model: None,
             image_b64: None,
         }
     }
@@ -1611,6 +1634,7 @@ pub struct IsoTileIn {
     pub steps: Option<u32>,
     pub cfg: Option<f64>,
     pub lora_strength: Option<f64>,
+    pub image_model: Option<String>,
     pub image_b64: Option<String>,
 }
 
@@ -1639,6 +1663,7 @@ impl Default for IsoTileIn {
             steps: None,
             cfg: None,
             lora_strength: None,
+            image_model: None,
             image_b64: None,
         }
     }
@@ -1685,6 +1710,7 @@ async fn api_iso_tile(
             steps: body.steps,
             cfg: body.cfg,
             lora_strength: body.lora_strength,
+            image_model: body.image_model,
             image_bytes,
         })
         .await
@@ -1732,6 +1758,7 @@ async fn api_autotile(
             steps: body.steps,
             cfg: body.cfg,
             lora_strength: body.lora_strength,
+            image_model: body.image_model,
             image_bytes,
         })
         .await

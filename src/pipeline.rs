@@ -3179,14 +3179,17 @@ pub fn deepen_crouch_to(pieces: &mut [(RgbaImage, u32)], target: f32) {
 }
 
 /// First row of the body proper: the first row at least a quarter as wide
-/// as the widest row. A sword raised above the head (a few px a row) is not
+/// as the median row. A sword raised above the head (a few px a row) is not
 /// body; counting it made a dodge frame read as standing tall and squashed
-/// its legs to a kneel (GPU round 21).
+/// its legs to a kneel (GPU round 21). A quarter of the widest row skipped
+/// the hood and helmet, since a level sword is the widest row (round 22).
 fn body_top(img: &RgbaImage) -> u32 {
     let (w, h) = img.dimensions();
     let widths: Vec<u32> = (0..h).map(|y| (0..w).filter(|&x| img.get_pixel(x, y)[3] > 127).count() as u32).collect();
-    let wmax = widths.iter().copied().max().unwrap_or(0);
-    widths.iter().position(|&c| c > 0 && c * 4 >= wmax).unwrap_or(0) as u32
+    let mut nz: Vec<u32> = widths.iter().copied().filter(|&c| c > 0).collect();
+    nz.sort_unstable();
+    let med = nz.get(nz.len() / 2).copied().unwrap_or(0);
+    widths.iter().position(|&c| c > 0 && c * 4 >= med).unwrap_or(0) as u32
 }
 
 /// Body height without a raised weapon (see `body_top`).
@@ -4341,6 +4344,15 @@ mod tests {
             image::imageops::overlay(&mut f, &col(h).0, 0, 30);
             (f, 0u32)
         };
+        // A level sword is the widest row; a narrow hood on top is still body.
+        let mut hooded = RgbaImage::new(60, 100);
+        for y in 0..100 {
+            let (x0, x1) = if y < 12 { (25, 31) } else if y == 50 { (0, 60) } else { (20, 40) };
+            for x in x0..x1 {
+                hooded.put_pixel(x, y, Rgba([180, 40, 40, 255]));
+            }
+        }
+        assert_eq!(body_top(&hooded), 0);
         let mut sw = vec![col(100), raised(95), raised(90), col(100)];
         duck_dodge(&mut sw, 0.18);
         assert_eq!(body_height(&sw[2].0), 82);

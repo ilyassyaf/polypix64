@@ -1652,38 +1652,76 @@ pub fn keep_main(img: &RgbaImage, min_ratio: f32) -> RgbaImage {
     out
 }
 
-/// `keep_main` that also keeps pieces of at least `near_ratio` of the main
-/// body lying within `near_px` of it. The magenta key's hue rule takes Wan's
-/// dark violet outline around a crossguard, which cut the elf's pale blade
-/// off its hand (5-7% of the body) and `keep_main` then dropped it (GPU
-/// round 19).
-pub fn keep_main_near(img: &RgbaImage, min_ratio: f32, near_px: u32, near_ratio: f32) -> RgbaImage {
-    let (w, h) = img.dimensions();
+/// `keep_main` for video frames: also keeps pieces of at least
+/// `near_ratio` of the main body that lie within 5% of its height (3 px at
+/// least), and bridges the gap with the raw frame's pixels that are not
+/// plate by colour distance. The magenta key's hue rule takes Wan's dark
+/// violet hilt and crossguard, leaving a raised pale blade 4-14 px off the
+/// hand (5-7% of the body), which `keep_main` then dropped (GPU rounds
+/// 19-20). Debris near the body was at most 0.8% of it.
+pub fn reattach_near(raw: &RgbaImage, keyed: &RgbaImage, key: Rgb, tol: u32, min_ratio: f32, near_ratio: f32) -> RgbaImage {
+    let (w, h) = keyed.dimensions();
     let (wu, hu) = (w as usize, h as usize);
-    let mask: Vec<bool> = img.pixels().map(|p| p[3] > 0).collect();
+    let mask: Vec<bool> = keyed.pixels().map(|p| p[3] > 0).collect();
     let mut comps = components(&mask, wu, hu);
     if comps.len() <= 1 {
-        return img.clone();
+        return keyed.clone();
     }
     comps.sort_by_key(|c| std::cmp::Reverse(c.len()));
     let max_len = comps[0].len();
-    // Main body grown by near_px (square neighbourhood).
-    let r = near_px as usize;
-    let mut near = vec![false; wu * hu];
-    for &(x, y) in &comps[0] {
-        for ny in y.saturating_sub(r)..(y + r + 1).min(hu) {
-            for nx in x.saturating_sub(r)..(x + r + 1).min(wu) {
-                near[ny * wu + nx] = true;
+    let (top, bot) = comps[0].iter().fold((usize::MAX, 0), |(t, b), &(_, y)| (t.min(y), b.max(y)));
+    let r = ((bot.saturating_sub(top) + 1) as f32 * 0.05).round().max(3.0) as u16;
+    // Chessboard distance from a set of pixels, up to r.
+    let dist_from = |seed: &[(usize, usize)]| {
+        let mut d = vec![u16::MAX; wu * hu];
+        let mut q = VecDeque::new();
+        for &(x, y) in seed {
+            d[y * wu + x] = 0;
+            q.push_back((x, y));
+        }
+        while let Some((x, y)) = q.pop_front() {
+            let dv = d[y * wu + x];
+            if dv >= r {
+                continue;
+            }
+            for ny in y.saturating_sub(1)..(y + 2).min(hu) {
+                for nx in x.saturating_sub(1)..(x + 2).min(wu) {
+                    let k = ny * wu + nx;
+                    if d[k] == u16::MAX {
+                        d[k] = dv + 1;
+                        q.push_back((nx, ny));
+                    }
+                }
             }
         }
-    }
-    let mut out = img.clone();
-    for c in comps.into_iter().skip(1) {
-        let small = (c.len() as f32) < (max_len as f32) * min_ratio;
-        let attached = (c.len() as f32) >= (max_len as f32) * near_ratio && c.iter().any(|&(x, y)| near[y * wu + x]);
-        if small && !attached {
-            for (x, y) in c {
+        d
+    };
+    let d_main = dist_from(&comps[0]);
+    let same_size = raw.dimensions() == keyed.dimensions();
+    let tol_sq = (tol * tol) as i32;
+    let mut out = keyed.clone();
+    for c in comps.iter().skip(1) {
+        if c.len() as f32 >= max_len as f32 * min_ratio {
+            continue;
+        }
+        let near = c.len() as f32 >= max_len as f32 * near_ratio && c.iter().any(|&(x, y)| d_main[y * wu + x] <= r);
+        if !near {
+            for &(x, y) in c {
                 out.put_pixel(x as u32, y as u32, Rgba([0, 0, 0, 0]));
+            }
+            continue;
+        }
+        if !same_size {
+            continue;
+        }
+        let d_piece = dist_from(c);
+        for k in 0..wu * hu {
+            if !mask[k] && d_main[k] <= r && d_piece[k] <= r {
+                let (x, y) = ((k % wu) as u32, (k / wu) as u32);
+                let p = raw.get_pixel(x, y);
+                if rgb_dist_sq([p[0], p[1], p[2]], key) > tol_sq {
+                    out.put_pixel(x, y, Rgba([p[0], p[1], p[2], 255]));
+                }
             }
         }
     }
@@ -3137,21 +3175,56 @@ pub fn deepen_crouch_to(pieces: &mut [(RgbaImage, u32)], target: f32) {
         if d <= 0.01 || w == 0 {
             continue;
         }
-        let target = (h0 * (1.0 - gain * d)).round() as u32;
-        // Split below the chin, measured from the standing frame: the head
-        // keeps its rows from the top while the body lowers. 40% and 50% of
-        // the lowered frame cut into the elf's jaw (GPU rounds 15-16; its
-        // chin sits at 51% of standing height).
-        let top_h = ((h0 * 0.55).round() as u32).min(h.saturating_sub(2));
-        let bot_h = h - top_h;
-        let new_bot = target.saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
-        let top = imageops::crop_imm(img, 0, 0, w, top_h).to_image();
-        let bot = imageops::crop_imm(img, 0, top_h, w, bot_h).to_image();
-        let bot = imageops::resize(&bot, w, new_bot, FilterType::Nearest);
-        let mut out = RgbaImage::new(w, top_h + new_bot);
-        imageops::overlay(&mut out, &top, 0, 0);
-        imageops::overlay(&mut out, &bot, 0, top_h as i64);
-        *img = out;
+        squash_lower(img, h0, (h0 * (1.0 - gain * d)).round() as u32);
+    }
+}
+
+/// Lowers a frame to `target` rows by squashing only the part below the
+/// chin, measured from the standing height `h0`: the head keeps its rows
+/// from the top while the body lowers. 40% and 50% of the lowered frame cut
+/// into the elf's jaw (GPU rounds 15-16; its chin sits at 51% of standing
+/// height).
+fn squash_lower(img: &mut RgbaImage, h0: f32, target: u32) {
+    let (w, h) = img.dimensions();
+    if w == 0 || target >= h {
+        return;
+    }
+    let top_h = ((h0 * 0.55).round() as u32).min(h.saturating_sub(2));
+    let bot_h = h - top_h;
+    let new_bot = target.saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
+    let top = imageops::crop_imm(img, 0, 0, w, top_h).to_image();
+    let bot = imageops::crop_imm(img, 0, top_h, w, bot_h).to_image();
+    let bot = imageops::resize(&bot, w, new_bot, FilterType::Nearest);
+    let mut out = RgbaImage::new(w, top_h + new_bot);
+    imageops::overlay(&mut out, &top, 0, 0);
+    imageops::overlay(&mut out, &bot, 0, top_h as i64);
+    *img = out;
+}
+
+/// Duck for a dodge: the deepest frame goes down to `target` of frame 0's
+/// height. Wan ducks only 3-8% and sometimes not at all (round 20, seed
+/// 505 at 3% read as standing), so below a 6% dip the duck follows a sine
+/// over the clip instead of Wan's own dip. Frames already lower stay.
+pub fn duck_dodge(pieces: &mut [(RgbaImage, u32)], target: f32) {
+    let n = pieces.len();
+    let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
+    if n < 3 || h0 < 8.0 {
+        return;
+    }
+    let dips: Vec<f32> = pieces.iter().map(|p| (1.0 - p.0.height() as f32 / h0).max(0.0)).collect();
+    let dmax = dips.iter().copied().fold(0f32, f32::max);
+    if dmax >= target {
+        return;
+    }
+    let weights: Vec<f32> = if dmax >= 0.06 {
+        dips.iter().map(|d| d / dmax).collect()
+    } else {
+        (0..n).map(|i| (std::f32::consts::PI * i as f32 / (n - 1) as f32).sin()).collect()
+    };
+    for ((img, _), wt) in pieces.iter_mut().zip(weights) {
+        if wt > 0.05 {
+            squash_lower(img, h0, (h0 * (1.0 - target * wt)).round() as u32);
+        }
     }
 }
 
@@ -4192,28 +4265,46 @@ pub fn move_check(raw: &[RgbaImage], motion: &str, facing: Option<f32>) -> Optio
 #[cfg(test)]
 mod tests {
     #[test]
-    fn keep_main_near_keeps_a_cut_off_blade_but_not_far_debris() {
-        let mut img = RgbaImage::new(100, 100);
+    fn reattach_near_bridges_a_cut_off_blade_but_drops_far_debris() {
+        let key = [238u8, 10, 234];
+        let mut raw = RgbaImage::from_pixel(100, 100, Rgba([key[0], key[1], key[2], 255]));
         let red = Rgba([180, 40, 40, 255]);
+        let hilt = Rgba([94, 0, 121, 255]); // dark violet, taken by the hue rule
         for y in 30..90 {
             for x in 30..60 {
-                img.put_pixel(x, y, red); // body, 1800 px
+                raw.put_pixel(x, y, red); // body, 1800 px
             }
         }
-        for i in 0..40 {
-            for t in 0..3 {
-                img.put_pixel(62 + i / 2, 28 - (i / 2).min(27) + t, red); // blade 2 px off the body
+        // 60 rows tall: reach is 3 px.
+        for x in 60..62 {
+            for y in 40..44 {
+                raw.put_pixel(x, y, hilt);
+            }
+        }
+        for x in 62..84 {
+            for y in 40..43 {
+                raw.put_pixel(x, y, Rgba([150, 185, 195, 255])); // pale blade, 60 px
             }
         }
         for y in 0..10 {
             for x in 85..95 {
-                img.put_pixel(x, y, red); // far debris, 100 px
+                raw.put_pixel(x, y, red); // far debris, 100 px
             }
         }
-        let k = keep_main_near(&img, 0.12, 3, 0.02);
-        assert!(k.get_pixel(62, 28)[3] > 0, "blade kept");
+        let mut keyed = raw.clone();
+        for p in keyed.pixels_mut() {
+            if *p == Rgba([key[0], key[1], key[2], 255]) || *p == hilt {
+                *p = Rgba([0, 0, 0, 0]);
+            }
+        }
+        let k = reattach_near(&raw, &keyed, key, 68, 0.12, 0.02);
+        assert!(k.get_pixel(70, 41)[3] > 0, "blade kept");
+        assert_eq!(*k.get_pixel(61, 41), hilt, "hilt bridged");
+        assert_eq!(k.get_pixel(61, 50)[3], 0, "plate stays keyed");
         assert_eq!(k.get_pixel(90, 5)[3], 0, "debris dropped");
-        assert_eq!(keep_main(&img, 0.12).get_pixel(62, 28)[3], 0);
+        let m = components(&k.pixels().map(|p| p[3] > 0).collect::<Vec<_>>(), 100, 100);
+        assert_eq!(m.len(), 1);
+        assert_eq!(keep_main(&keyed, 0.12).get_pixel(70, 41)[3], 0);
     }
 
     #[test]
@@ -4221,8 +4312,14 @@ mod tests {
         // Upright 20x100 column; the middle frame ducks 10%.
         let col = |h: u32| (RgbaImage::from_pixel(20, h, Rgba([180, 40, 40, 255])), 0u32);
         let mut p = vec![col(100), col(95), col(90), col(95), col(100)];
-        deepen_crouch_to(&mut p, 0.18);
+        duck_dodge(&mut p, 0.18);
         assert_eq!(p[2].0.height(), 82);
+        assert_eq!(p[1].0.height(), 91);
+        // Wan barely ducks: a sine duck over the clip.
+        let mut flat = vec![col(100), col(100), col(99), col(100), col(100)];
+        duck_dodge(&mut flat, 0.18);
+        let hs: Vec<u32> = flat.iter().map(|q| q.0.height()).collect();
+        assert_eq!(hs, vec![100, 87, 82, 87, 100]);
         assert_eq!(p[0].0.height(), 100);
         lean_dodge(&mut p, Some(1.0));
         // Start stance untouched; the deepest frame leans back ~15 degrees.

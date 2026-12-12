@@ -8444,12 +8444,14 @@ fn pack_video_selection_scaled(
                 pipeline::strip_floor_line(&keyed)
             };
             let df = pipeline::defringe_matte(&pipeline::defringe_matte(&no_floor, fk, 0.95), fk, 0.75);
-            let km = if is_destroy {
-                pipeline::keep_main(&df, keep_frac)
+            if is_destroy {
+                pipeline::drop_islands(&pipeline::keep_main(&df, keep_frac), island_frac)
             } else {
-                pipeline::keep_main_near(&df, keep_frac, 3, 0.02)
-            };
-            pipeline::drop_islands(&km, island_frac)
+                // Keeps and re-joins a blade the hue key cut off; drop_islands
+                // (0.4% of the frame) dropped a 1005 px one (round 20) and
+                // adds nothing once pieces under 12% must sit by the body.
+                pipeline::reattach_near(f, &df, fk, use_tol, keep_frac, 0.02)
+            }
         })
         .collect();
     let mut keyed_frames = keyed_frames;
@@ -8489,7 +8491,7 @@ fn pack_video_selection_scaled(
     // Duck-back dodge (rounds 18-19): duck a little deeper and lean back;
     // 22% read as a deep squat on the cloaked elf.
     if has_w(&["dodge", "dodging", "evade", "evading", "backstep"]) && !is_jump && !is_destroy {
-        pipeline::deepen_crouch_to(&mut pieces_pos, 0.18);
+        pipeline::duck_dodge(&mut pieces_pos, 0.18);
         pipeline::lean_dodge(&mut pieces_pos, facing);
     }
     let run_bounce = has_w(&["run", "running", "sprint", "sprinting", "dash"])

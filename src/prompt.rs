@@ -441,6 +441,13 @@ pub fn compute_beat_durations(motion: &str, frames: usize, fps: u32, impact: boo
         .collect()
 }
 
+/// One-shot moves that should end back on the start frame: Wan's
+/// first-last-frame mode keeps the weapon and stance (dodge, cast).
+pub fn is_return_move(m_low: &str) -> bool {
+    has_word(m_low, &["dodge", "dodging", "evade", "evading", "backstep", "sidestep", "cast", "casting", "spell", "fireball", "conjure"])
+        && !has_word(m_low, &["channel", "channeling", "channelling"])
+}
+
 fn has_word(haystack: &str, words: &[&str]) -> bool {
     haystack
         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -984,9 +991,10 @@ pub fn character_motion_steps(m_low: &str, view: &str) -> Option<String> {
     } else if w(&["land", "landing", "lands"]) {
         "lands from a high jump: first they are just above the ground with legs bent and arms raised for balance; then their feet hit the ground and they drop into a deep crouch absorbing the impact, a small puff of dust at the feet; finally they straighten back up to the starting stance. Same outfit throughout.".to_string()
     } else if w(&["dodge", "dodging", "evade", "evading", "backstep", "sidestep"]) {
-        // GPU tests: the first wording made the knight swing and lunge, and
-        // "held upright ... never swung" still swung it overhead.
-        format!("performs one quick backward dodge: they lean their upper body back and hop a short step backward {away}, the sword kept lowered at their side with the tip pointing at the ground, never raised and never swung; they land on both feet in a low crouch; then they straighten back up into the starting stance. Still facing right the whole time, same outfit throughout.")
+        // GPU tests: the first wording made the knight swing and lunge,
+        // "held upright ... never swung" still swung it overhead, and "hop"
+        // made the elf step forward and kick.
+        format!("performs one quick backward dodge: they shift their weight onto the back foot and sway the whole body back {away}, sliding a short step backward with both feet low on the ground, knees bent and torso leaning back; the front leg stays bent under the body and never kicks or lifts forward; the sword stays lowered at their side with the tip pointing at the ground, never raised and never swung; then they slide back into the starting stance. Still facing right the whole time, same outfit throughout.")
     } else if w(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) {
         "crouches down: first they drop into a deep low crouch, knees fully bent and thighs level with the ground, back hunched and head ducked so the whole body is only about half its standing height, weapon held close to the body; they hold the deep crouch for a moment; finally they rise back up to the starting stance. Same outfit throughout.".to_string()
     } else if w(&["hurt", "hit", "recoil", "stagger", "damage", "damaged"]) {
@@ -1468,7 +1476,7 @@ mod tests {
         assert!(pose_video_prompt("knight", "run", "side", "run").unwrap().contains("runs fast in place"));
         assert!(pose_video_prompt("knight", "slash", "side", "slash").is_none());
         for (m, want) in [
-            ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "hop a short step backward to the left"),
+            ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "sway the whole body back to the left"),
             ("crouch", "low crouch"), ("channeling", "small glowing orb"), ("casting a fireball", "thrust that open palm forward toward the right"),
             ("hurt", "jolts backward"), ("idle", "breathing gently"), ("attacking: fires glowing emerald arrow", ""),
         ] {

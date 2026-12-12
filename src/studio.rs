@@ -1024,6 +1024,9 @@ fn image_profile(cfg: &AppConfig, kind: &str, requested: Option<&str>) -> Option
         .then(|| "krea2".to_string())
 }
 
+/// Extra seeds tried when a clip fails `pipeline::move_check`.
+const MOVE_CHECK_RETRIES: usize = 2;
+
 fn random_seed(seed: Option<u64>) -> u64 {
     seed.unwrap_or_else(|| {
         let b = Uuid::new_v4().into_bytes();
@@ -3765,6 +3768,11 @@ impl StudioService {
         };
         let count = req.count.clamp(1, 4);
         let use_end_lock = is_moe && req.loop_lock && eff_loop && !is_destroy && cond_img.is_some();
+        // One-shot dodge and cast end on the start frame, so the weapon and
+        // stance come back (a cast lost its sword on one seed).
+        let use_return_lock = is_moe && !eff_loop && pose_mode.is_none() && cond_img.is_some() && prompt::is_return_move(&m_low);
+        // Side-view video prompts say "facing right".
+        let facing = (req.view == "side").then_some(1.0f32);
 
         let mut base_fixed_pal = get_palette(&data_dir, req.palette.as_deref());
         let mut palette_locked = false;
@@ -3809,8 +3817,10 @@ impl StudioService {
                     .set_batch_stage(idx + 1, count, &format!("Take {}", idx + 1))
                     .await;
             }
-            let take_seed = seed.wrapping_add(idx as u64);
-
+            let mut take_seed = seed.wrapping_add(idx as u64);
+            let mut check_fails: Vec<String> = Vec::new();
+            let mut check_failed = false;
+            let raw_frames = loop {
             let raw_frames = if cfg.comfy.mode == ConnectionMode::Mock {
                 mock::generate_video(&p, video_size, video_size, length, Some(take_seed), cond_img)
             } else if cfg.comfy.mode == ConnectionMode::Cloud {
@@ -3832,7 +3842,7 @@ impl StudioService {
                     req.video_cfg,
                     Some(eff_shift),
                     eff_vid_neg.as_deref(),
-                    use_end_lock && !pose_is_end,
+                    (use_end_lock || use_return_lock) && !pose_is_end,
                     uploaded_end_name.as_deref(),
                 );
                 let save_id = detect_save_node(&wf, &cfg.pipeline.custom_video_save_node);
@@ -3842,6 +3852,21 @@ impl StudioService {
                     v.push(pipeline::decode(&b)?);
                 }
                 v
+            };
+            // Dodges that kick or step forward get new seeds (elf, GPU tests).
+            match pipeline::move_check(&raw_frames, &req.motion, facing) {
+                Some(why) if check_fails.len() < MOVE_CHECK_RETRIES && !self.comfy.is_cancelled() => {
+                    tracing::info!("seed {take_seed}: {why}; trying another seed");
+                    check_fails.push(format!("seed {take_seed}: {why}"));
+                    take_seed = take_seed.wrapping_add(7919);
+                }
+                Some(why) => {
+                    check_fails.push(format!("seed {take_seed}: {why}"));
+                    check_failed = true;
+                    break raw_frames;
+                }
+                None => break raw_frames,
+            }
             };
 
             // Run and channel loops start from the standing anchor and build up;
@@ -3897,8 +3922,7 @@ impl StudioService {
                 0,
                 0,
                 eff_body_px,
-                // Side-view video prompts say "facing right".
-                (req.view == "side").then_some(1.0),
+                facing,
             )?;
             let fw = out_frames.first().map(|f| f.width()).unwrap_or(size);
             let fh = out_frames.first().map(|f| f.height()).unwrap_or(size);
@@ -3958,6 +3982,13 @@ impl StudioService {
                     "elapsed": (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0,
             });
             vmeta["pose_start"] = json!(pose_mode);
+            vmeta["return_lock"] = json!(use_return_lock);
+            if !check_fails.is_empty() {
+                vmeta["move_check"] = json!(check_fails);
+                if check_failed {
+                    vmeta["warnings"] = json!([format!("Every seed tried failed the move check: {}", check_fails.join("; "))]);
+                }
+            }
             let rec = self.store(&cfg, &aid, "animation", &req.prompt, file_refs, vmeta)?;
             records.push(rec);
         }

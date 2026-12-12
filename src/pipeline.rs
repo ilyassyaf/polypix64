@@ -4004,8 +4004,115 @@ pub fn compose_turnaround_ref_and_mask(
     (plate, mask)
 }
 
+/// Silhouette checks for one-shot moves that Wan gets wrong on some seeds,
+/// run on the raw clip before packing. Frame 0 is the start stance and the
+/// camera is fixed, so reaches are measured against it. Returns why the
+/// clip fails, or `None` when it passes or the move has no check.
+///
+/// Dodge (side view only, `facing` +1 right / -1 left): the elf came out
+/// stepping forward and kicking. Fails when the legs reach forward more
+/// than 15% of the standing height past where they started, or the body's
+/// centre moves forward more than 10%.
+pub fn move_check(raw: &[RgbaImage], motion: &str, facing: Option<f32>) -> Option<String> {
+    let m = motion.to_ascii_lowercase();
+    let is_dodge = m
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| matches!(w, "dodge" | "dodging" | "evade" | "evading" | "backstep"));
+    let dir = facing?;
+    if !is_dodge || raw.len() < 4 {
+        return None;
+    }
+    let masks: Vec<(Vec<bool>, usize, usize)> = raw
+        .iter()
+        .map(|f| {
+            let bg = dominant_border_color(f);
+            let k = keep_main(&chroma_key(f, Some(bg), 68, 0, "global"), 0.12);
+            (k.pixels().map(|p| p[3] > 127).collect(), k.width() as usize, k.height() as usize)
+        })
+        .collect();
+    let (m0, w, h) = &masks[0];
+    let (w, h) = (*w, *h);
+    let rows: Vec<usize> = (0..h).filter(|&y| (0..w).any(|x| m0[y * w + x])).collect();
+    let (&top, &bot) = (rows.first()?, rows.last()?);
+    let h0 = (bot - top + 1) as f32;
+    if h0 < 16.0 {
+        return None;
+    }
+    // Forward is +x when facing right; flip x for a left-facing clip.
+    let fx = |x: usize| if dir < 0.0 { (w - 1 - x) as f32 } else { x as f32 };
+    let band = (bot as f32 - 0.45 * h0).max(0.0) as usize;
+    let front = |mk: &[bool]| {
+        (band..h)
+            .flat_map(|y| (0..w).filter(move |&x| mk[y * w + x]))
+            .map(fx)
+            .fold(f32::NAN, f32::max)
+    };
+    let centre = |mk: &[bool]| {
+        let (mut sx, mut n) = (0f32, 0f32);
+        for (k, _) in mk.iter().enumerate().filter(|(_, &v)| v) {
+            sx += fx(k % w);
+            n += 1.0;
+        }
+        (n > 0.0).then(|| sx / n)
+    };
+    let (f0, c0) = (front(m0), centre(m0)?);
+    let mut reach = 0f32;
+    let mut ahead = 0f32;
+    for (mk, mw, mh) in &masks[1..] {
+        if *mw != w || *mh != h {
+            continue;
+        }
+        let f = front(mk);
+        if f.is_finite() && f0.is_finite() {
+            reach = reach.max((f - f0) / h0);
+        }
+        if let Some(c) = centre(mk) {
+            ahead = ahead.max((c - c0) / h0);
+        }
+    }
+    if reach > 0.15 {
+        Some(format!("dodge kicks forward ({:.0}% of height)", reach * 100.0))
+    } else if ahead > 0.10 {
+        Some(format!("dodge steps forward ({:.0}% of height)", ahead * 100.0))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dodge_check_flags_kicks_and_forward_steps() {
+        // Green plate, red figure 20 wide x 60 tall with feet at y=70.
+        let frame = |dx: i32, kick: bool| {
+            let mut f = RgbaImage::from_pixel(100, 80, Rgba([0, 230, 64, 255]));
+            for y in 10..70 {
+                for x in 40..60 {
+                    f.put_pixel((x + dx) as u32, y, Rgba([180, 40, 40, 255]));
+                }
+            }
+            if kick {
+                for y in 55..62 {
+                    for x in 60..75 {
+                        f.put_pixel((x + dx) as u32, y, Rgba([180, 40, 40, 255]));
+                    }
+                }
+            }
+            f
+        };
+        let back: Vec<_> = [0, -4, -8, -6, -2, 0].iter().map(|&d| frame(d, false)).collect();
+        assert_eq!(move_check(&back, "dodge", Some(1.0)), None);
+        let kick: Vec<_> = (0..6).map(|i| frame(0, i == 3)).collect();
+        assert!(move_check(&kick, "dodge", Some(1.0)).unwrap().contains("kicks"));
+        let fwd: Vec<_> = [0, 4, 8, 8, 4, 0].iter().map(|&d| frame(d, false)).collect();
+        assert!(move_check(&fwd, "dodge", Some(1.0)).unwrap().contains("steps forward"));
+        // Facing left, moving right is backward.
+        assert_eq!(move_check(&fwd, "dodge", Some(-1.0)), None);
+        // No side view or another move: no check.
+        assert_eq!(move_check(&kick, "dodge", None), None);
+        assert_eq!(move_check(&kick, "slash", Some(1.0)), None);
+    }
+
     use super::*;
 
     #[test]

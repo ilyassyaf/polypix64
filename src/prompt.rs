@@ -993,8 +993,10 @@ pub fn character_motion_steps(m_low: &str, view: &str) -> Option<String> {
     } else if w(&["dodge", "dodging", "evade", "evading", "backstep", "sidestep"]) {
         // GPU tests: the first wording made the knight swing and lunge,
         // "held upright ... never swung" still swung it overhead, and "hop"
-        // made the elf step forward and kick.
-        format!("performs one quick backward dodge: they shift their weight onto the back foot and sway the whole body back {away}, sliding a short step backward with both feet low on the ground, knees bent and torso leaning back; the front leg stays bent under the body and never kicks or lifts forward; the sword stays lowered at their side with the tip pointing at the ground, never raised and never swung; then they slide back into the starting stance. Still facing right the whole time, same outfit throughout.")
+        // or "slide back" made the elf lift and kick its front leg (round 18,
+        // 4 of 6). Ducking back in place keeps both feet down; the packer
+        // deepens the dip and the backward lean.
+        format!("performs one quick duck-back dodge in place: they bend both knees into a low crouch while leaning the upper body and head far back {away}, as if dodging a blow aimed at the face; both feet stay flat on the ground and never step, lift or kick; the sword stays lowered at their side with the tip pointing at the ground; they hold the lean for a moment; then they straighten back up into the starting stance. Still facing right the whole time, same outfit throughout.")
     } else if w(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) {
         "crouches down: first they drop into a deep low crouch, knees fully bent and thighs level with the ground, back hunched and head ducked so the whole body is only about half its standing height, weapon held close to the body; they hold the deep crouch for a moment; finally they rise back up to the starting stance. Same outfit throughout.".to_string()
     } else if w(&["hurt", "hit", "recoil", "stagger", "damage", "damaged"]) {
@@ -1476,7 +1478,7 @@ mod tests {
         assert!(pose_video_prompt("knight", "run", "side", "run").unwrap().contains("runs fast in place"));
         assert!(pose_video_prompt("knight", "slash", "side", "slash").is_none());
         for (m, want) in [
-            ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "sway the whole body back to the left"),
+            ("jump", "spring straight up"), ("landing", "feet hit the ground"), ("dodge", "leaning the upper body and head far back to the left"),
             ("crouch", "low crouch"), ("channeling", "small glowing orb"), ("casting a fireball", "thrust that open palm forward toward the right"),
             ("hurt", "jolts backward"), ("idle", "breathing gently"), ("attacking: fires glowing emerald arrow", ""),
         ] {

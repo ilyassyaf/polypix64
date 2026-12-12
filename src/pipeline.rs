@@ -3076,16 +3076,22 @@ pub fn pick_video_keyframe_indices(
 /// and face (GPU round 14). Frame 0 is the standing anchor. Pieces are
 /// trimmed frames with their elevations.
 pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
+    deepen_crouch_to(pieces, 0.30);
+}
+
+/// `deepen_crouch` with the deepest frame lowered by `target` of the
+/// standing height (a dodge ducks less than a crouch).
+pub fn deepen_crouch_to(pieces: &mut [(RgbaImage, u32)], target: f32) {
     let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
     if h0 < 8.0 {
         return;
     }
     let dip = |h: u32| 1.0 - h as f32 / h0;
     let dmax = pieces.iter().map(|p| dip(p.0.height())).fold(0f32, f32::max);
-    if !(0.03..0.25).contains(&dmax) {
+    if !(0.03..target - 0.05).contains(&dmax) {
         return;
     }
-    let gain = (0.30 / dmax).min(4.0);
+    let gain = (target / dmax).min(4.0);
     for (img, _) in pieces.iter_mut() {
         let (w, h) = img.dimensions();
         let d = dip(h);
@@ -3106,6 +3112,69 @@ pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
         let mut out = RgbaImage::new(w, top_h + new_bot);
         imageops::overlay(&mut out, &top, 0, 0);
         imageops::overlay(&mut out, &bot, 0, top_h as i64);
+        *img = out;
+    }
+}
+
+/// Duck-back dodge: leans each frame back, away from `facing` (+1 right,
+/// -1 left), toward 15 degrees on the deepest frame and none on the start
+/// stance. The weight follows the dip from frame 0's height, or a sine over
+/// the clip when Wan barely ducks. Only adds what the frame's own lean
+/// (head band vs hip band) lacks, and never leans a frame forward.
+pub fn lean_dodge(pieces: &mut [(RgbaImage, u32)], facing: Option<f32>) {
+    let Some(f) = facing else { return };
+    let n = pieces.len();
+    let Some(h0) = pieces.first().map(|p| p.0.height() as f32) else { return };
+    if n < 3 || h0 < 8.0 {
+        return;
+    }
+    let dips: Vec<f32> = pieces.iter().map(|p| (1.0 - p.0.height() as f32 / h0).max(0.0)).collect();
+    let dmax = dips.iter().copied().fold(0f32, f32::max);
+    let weights: Vec<f32> = if dmax >= 0.03 {
+        dips.iter().map(|d| d / dmax).collect()
+    } else {
+        (0..n).map(|i| (std::f32::consts::PI * i as f32 / (n - 1) as f32).sin()).collect()
+    };
+    let band_mx = |img: &RgbaImage, y0: u32, y1: u32| -> Option<f32> {
+        let mut xs: Vec<u32> = Vec::new();
+        for y in y0..y1.min(img.height()) {
+            for x in 0..img.width() {
+                if img.get_pixel(x, y)[3] > 127 {
+                    xs.push(x);
+                }
+            }
+        }
+        xs.sort_unstable();
+        xs.get(xs.len() / 2).map(|&x| x as f32)
+    };
+    for ((img, _), wt) in pieces.iter_mut().zip(weights) {
+        let (w, h) = img.dimensions();
+        let lean = match (
+            band_mx(img, (h as f32 * 0.06) as u32, (h as f32 * 0.24) as u32),
+            band_mx(img, (h as f32 * 0.5) as u32, (h as f32 * 0.65) as u32),
+        ) {
+            (Some(head), Some(hip)) => ((head - hip) * f).atan2(h as f32 * 0.42).to_degrees(),
+            _ => 0.0,
+        };
+        // Degrees to add backward.
+        let add = (15.0 * wt + lean).clamp(0.0, 20.0);
+        if add < 2.0 {
+            continue;
+        }
+        let t = add.to_radians().tan();
+        let extra = ((h.saturating_sub(1)) as f32 * t).ceil() as u32;
+        let mut out = RgbaImage::new(w + extra, h);
+        for y in 0..h {
+            // Rows above the feet move away from the facing side.
+            let up = ((h - 1 - y) as f32 * t).round() as u32;
+            let shift = if f > 0.0 { extra - up.min(extra) } else { up };
+            for x in 0..w {
+                let p = *img.get_pixel(x, y);
+                if p[3] > 0 {
+                    out.put_pixel(x + shift, y, p);
+                }
+            }
+        }
         *img = out;
     }
 }
@@ -4010,9 +4079,9 @@ pub fn compose_turnaround_ref_and_mask(
 /// clip fails, or `None` when it passes or the move has no check.
 ///
 /// Dodge (side view only, `facing` +1 right / -1 left): the elf came out
-/// stepping forward and kicking. Fails when the legs reach forward more
-/// than 15% of the standing height past where they started, or the body's
-/// centre moves forward more than 10%.
+/// stepping forward and kicking. Fails when the shins and feet reach
+/// forward more than 15% of the standing height past where they started, or
+/// the body's centre moves forward more than 10%.
 pub fn move_check(raw: &[RgbaImage], motion: &str, facing: Option<f32>) -> Option<String> {
     let m = motion.to_ascii_lowercase();
     let is_dodge = m
@@ -4040,7 +4109,9 @@ pub fn move_check(raw: &[RgbaImage], motion: &str, facing: Option<f32>) -> Optio
     }
     // Forward is +x when facing right; flip x for a left-facing clip.
     let fx = |x: usize| if dir < 0.0 { (w - 1 - x) as f32 } else { x as f32 };
-    let band = (bot as f32 - 0.45 * h0).max(0.0) as usize;
+    // Shins and feet only: at 45% a sword held at the hip was the front
+    // edge, hiding real kicks and flagging the blade as one (round 18).
+    let band = (bot as f32 - 0.30 * h0).max(0.0) as usize;
     let front = |mk: &[bool]| {
         (band..h)
             .flat_map(|y| (0..w).filter(move |&x| mk[y * w + x]))
@@ -4081,6 +4152,32 @@ pub fn move_check(raw: &[RgbaImage], motion: &str, facing: Option<f32>) -> Optio
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dodge_ducks_and_leans_back_away_from_facing() {
+        // Upright 20x100 column; the middle frame ducks 10%.
+        let col = |h: u32| (RgbaImage::from_pixel(20, h, Rgba([180, 40, 40, 255])), 0u32);
+        let mut p = vec![col(100), col(95), col(90), col(95), col(100)];
+        deepen_crouch_to(&mut p, 0.22);
+        assert_eq!(p[2].0.height(), 78);
+        assert_eq!(p[0].0.height(), 100);
+        lean_dodge(&mut p, Some(1.0));
+        // Start stance untouched; the deepest frame leans back ~15 degrees.
+        assert_eq!(p[0].0.width(), 20);
+        let (w, h) = p[2].0.dimensions();
+        assert!(w > 20 + 15, "{w}");
+        let first_x = |img: &RgbaImage, y: u32| (0..img.width()).find(|&x| img.get_pixel(x, y)[3] > 0).unwrap();
+        // Facing right: the top sits left of the feet.
+        assert!(first_x(&p[2].0, 0) + 15 < first_x(&p[2].0, h - 1));
+        // Facing left mirrors it; a figure already leaning back is left alone.
+        let mut q = vec![col(100), col(80), col(100)];
+        lean_dodge(&mut q, Some(-1.0));
+        let (_, qh) = q[1].0.dimensions();
+        assert!(first_x(&q[1].0, 0) > first_x(&q[1].0, qh - 1) + 15);
+        let mut r = vec![col(100), q[1].clone(), col(100)];
+        lean_dodge(&mut r, Some(-1.0));
+        assert_eq!(r[1].0.dimensions(), q[1].0.dimensions());
+    }
+
     #[test]
     fn dodge_check_flags_kicks_and_forward_steps() {
         // Green plate, red figure 20 wide x 60 tall with feet at y=70.

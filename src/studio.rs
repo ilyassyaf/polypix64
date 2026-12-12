@@ -8482,6 +8482,11 @@ fn pack_video_selection_scaled(
     if has_w(&["crouch", "crouching", "duck", "ducking", "kneel", "kneeling"]) && !is_jump {
         pipeline::deepen_crouch(&mut pieces_pos);
     }
+    // Duck-back dodge (round 18): duck a little deeper and lean back.
+    if has_w(&["dodge", "dodging", "evade", "evading", "backstep"]) && !is_jump && !is_destroy {
+        pipeline::deepen_crouch_to(&mut pieces_pos, 0.22);
+        pipeline::lean_dodge(&mut pieces_pos, facing);
+    }
     let run_bounce = has_w(&["run", "running", "sprint", "sprinting", "dash"])
         && !is_jump
         && !is_destroy

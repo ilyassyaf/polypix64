@@ -3069,7 +3069,8 @@ pub fn pick_video_keyframe_indices(
 /// Deepens a shallow crouch: Wan keeps a chibi body and only bends the
 /// knees a little (82-88% of standing height, GPU rounds 6-9), while a
 /// long-legged character drops to 69%. When the deepest frame dips less
-/// than 25%, the lower body (below the head, the bottom half of the frame)
+/// than 25%, the lower body (below the chin: rows past 55% of the standing
+/// height)
 /// of every lowered frame is squashed toward the feet so the deepest
 /// reaches a 30% dip. Squashing the whole figure flattened the head, helmet
 /// and face (GPU round 14). Frame 0 is the standing anchor. Pieces are
@@ -3092,9 +3093,11 @@ pub fn deepen_crouch(pieces: &mut [(RgbaImage, u32)]) {
             continue;
         }
         let target = (h0 * (1.0 - gain * d)).round() as u32;
-        // Chibi heads reach ~45% down a lowered frame: a 40% split cut into
-        // the elf's face (GPU round 15).
-        let top_h = (h as f32 * 0.5).round() as u32;
+        // Split below the chin, measured from the standing frame: the head
+        // keeps its rows from the top while the body lowers. 40% and 50% of
+        // the lowered frame cut into the elf's jaw (GPU rounds 15-16; its
+        // chin sits at 51% of standing height).
+        let top_h = ((h0 * 0.55).round() as u32).min(h.saturating_sub(2));
         let bot_h = h - top_h;
         let new_bot = target.saturating_sub(top_h).max((bot_h as f32 * 0.3).round() as u32).max(1);
         let top = imageops::crop_imm(img, 0, 0, w, top_h).to_image();
